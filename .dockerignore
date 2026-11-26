@@ -1,0 +1,24 @@
+# Installed / generated files (rebuilt inside the container)
+node_modules
+.next
+out
+build
+coverage
+*.tsbuildinfo
+next-env.d.ts
+
+# Private environment files (only the template may be included)
+.env*
+!.env.example
+
+# Git, editor and OS files
+.git
+.github
+.vscode
+.DS_Store
+npm-debug.log*
+
+# Docker files themselves
+Dockerfile
+docker-compose.yml
+.dockerignore

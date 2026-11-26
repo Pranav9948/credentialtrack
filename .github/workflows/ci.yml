@@ -1,0 +1,76 @@
+# Continuous Integration: runs automatically on every push to main and on every pull request.
+# If any step fails, the run is marked red (❌) on GitHub.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Cancel an older run on the same branch when a newer commit is pushed.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Read-only access is all CI needs.
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint, typecheck, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Safe placeholder values (.env.local is not in Git). Validated by src/lib/env.ts.
+      NEXT_PUBLIC_APP_NAME: CredentialTrack
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      NEXT_TELEMETRY_DISABLED: 1
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Smoke test (/api/health)
+        run: |
+          npm run start -- --port 3000 &
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:3000/api/health > /dev/null && break
+            sleep 1
+          done
+          response=$(curl -fsS http://localhost:3000/api/health)
+          echo "Response: $response"
+          echo "$response" | grep -q '"status":"ok"' || { echo "Health check did not return status ok"; exit 1; }
+
+  docker:
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Build development image
+        run: docker build --target dev -t credentialtrack:ci .

@@ -1,0 +1,37 @@
+# Local development with Docker.
+#   Start:  docker compose up --build
+#   Stop:   Ctrl+C, then  docker compose down
+# App: http://localhost:3000   Health check: http://localhost:3000/api/health
+
+services:
+  web:
+    build:
+      context: .
+      target: dev
+    ports:
+      - "3000:3000"
+    environment:
+      # Windows -> Linux folder links do not send "file changed" signals,
+      # so the dev server checks for changes every second instead (see next.config.ts).
+      WATCH_POLLING: "true"
+      WATCHPACK_POLLING: "true"
+    volumes:
+      # Link your source code into the container so edits show up immediately.
+      # .env.local is read from here at runtime (it is never baked into the image).
+      - .:/app
+      # Keep the container's own Linux node_modules and Next.js build cache
+      # (do not use the Windows versions from your computer).
+      - /app/node_modules
+      - /app/.next
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://localhost:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
