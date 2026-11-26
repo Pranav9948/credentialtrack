@@ -11,7 +11,7 @@ export async function GET() {
   await connection();
 
   return NextResponse.json({
-    status: "okayy",
+    status: "ok",
     timestamp: new Date().toISOString(),
   });
 }

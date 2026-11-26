@@ -1,0 +1,13 @@
+# Store and check out all text files with LF line endings on every OS.
+# (Matches Prettier's "endOfLine": "lf" so format checks pass on Windows and CI.)
+* text=auto eol=lf
+
+# Binary files: never modify.
+*.ico binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.woff binary
+*.woff2 binary
