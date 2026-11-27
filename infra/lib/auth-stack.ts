@@ -109,6 +109,18 @@ export class AuthStack extends Stack {
         logoutUrls: [appUrl],
       },
       supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
+      // Explicit allowlists: users may only write email + name (needed for sign-up and the
+      // profile page). Any attribute added later (e.g. custom:role, custom:organizationId)
+      // is NOT user-writable unless deliberately added here.
+      readAttributes: new cognito.ClientAttributes().withStandardAttributes({
+        email: true,
+        emailVerified: true,
+        fullname: true,
+      }),
+      writeAttributes: new cognito.ClientAttributes().withStandardAttributes({
+        email: true,
+        fullname: true,
+      }),
       preventUserExistenceErrors: true,
       enableTokenRevocation: true,
       accessTokenValidity: Duration.hours(1),

@@ -50,6 +50,10 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
+      - name: Test
+        # Unit + integration tests with synthetic data and mocked Cognito (no AWS access).
+        run: npm test
+
       - name: Build
         run: npm run build
 
@@ -63,6 +67,34 @@ jobs:
           response=$(curl -fsS http://localhost:3000/api/health)
           echo "Response: $response"
           echo "$response" | grep -q '"status":"ok"' || { echo "Health check did not return status ok"; exit 1; }
+
+  infra:
+    name: Infrastructure (CDK) checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Synthesize CloudFormation template
+        # No AWS credentials in CI: synth only, never deploy. Uses a placeholder domain suffix.
+        run: npx cdk synth --quiet
 
   docker:
     name: Docker image builds
