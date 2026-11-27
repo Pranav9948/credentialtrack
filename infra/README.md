@@ -1,0 +1,21 @@
+# infra
+
+AWS infrastructure for CredentialTrack, written with the AWS CDK (TypeScript).
+
+All commands run from this folder and use the `credentialtrack` AWS CLI profile.
+Region is fixed to `ap-southeast-2`.
+
+| Command                                          | What it does                                          |
+| ------------------------------------------------ | ----------------------------------------------------- |
+| `npm install`                                    | Install CDK packages (first time only)                |
+| `npm run typecheck`                              | Check the TypeScript                                  |
+| `npm run synth -- --profile credentialtrack`     | Generate the CloudFormation template (no AWS changes) |
+| `npm run bootstrap -- --profile credentialtrack` | One-time CDK setup for the account/region             |
+| `npm run diff -- --profile credentialtrack`      | Show what a deploy would change                       |
+| `npm run deploy -- --profile credentialtrack`    | Create / update the resources                         |
+| `npm run destroy -- --profile credentialtrack`   | Delete the dev resources                              |
+
+## Stacks
+
+- `CredentialTrack-Auth-dev`: Cognito User Pool, Managed Login domain, app client,
+  and the `credentialtrack/dev/auth` secret in Secrets Manager.

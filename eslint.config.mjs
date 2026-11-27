@@ -15,6 +15,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // AWS CDK project (has its own TypeScript setup).
+    "infra/**",
   ]),
 ]);
 

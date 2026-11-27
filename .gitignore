@@ -34,6 +34,11 @@ yarn-error.log*
 .env*
 !.env.example
 
+# aws cdk (infra/)
+/infra/node_modules
+/infra/cdk.out
+/infra/cdk.context.json
+
 # vercel
 .vercel
 
