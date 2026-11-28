@@ -19,14 +19,35 @@ permissions:
 
 jobs:
   checks:
-    name: Lint, typecheck, build
+    name: Lint, typecheck, test (PostgreSQL), build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+
+    # Throwaway PostgreSQL 17 (same image as local docker-compose), destroyed after the job.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          # CI-only bootstrap superuser for an ephemeral container (not a real secret).
+          # Used ONLY by `npm run db:bootstrap`; the app and tests never use it as their role.
+          POSTGRES_PASSWORD: ci-only-throwaway-superuser
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     env:
       # Safe placeholder values (.env.local is not in Git). Validated by src/lib/env.ts.
       NEXT_PUBLIC_APP_NAME: CredentialTrack
       NEXT_PUBLIC_APP_URL: http://localhost:3000
       NEXT_TELEMETRY_DISABLED: 1
+      # Database tests must RUN in CI: a missing database fails the job instead of skipping.
+      REQUIRE_DATABASE_TESTS: "1"
 
     steps:
       - name: Check out code
@@ -50,9 +71,53 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
-      - name: Test
-        # Unit + integration tests with synthetic data and mocked Cognito (no AWS access).
-        run: npm test
+      - name: Generate database role passwords (random, per run)
+        # Same two roles as local development. Values are masked in logs and never committed.
+        # The bootstrap superuser URL is set here rather than in job `env` (GitHub prints job
+        # env in every step's log header) and masked for all later output. Its password is a
+        # PUBLIC throwaway (it is in this file) for a container that exists only on the runner
+        # during this job; the app and the tests never use the superuser as their role.
+        run: |
+          echo "::add-mask::ci-only-throwaway-superuser"
+          owner="$(openssl rand -hex 24)"
+          app="$(openssl rand -hex 24)"
+          echo "::add-mask::$owner"
+          echo "::add-mask::$app"
+          {
+            # Bootstrap superuser (creates roles/databases, loads test fixtures) - never the app's role.
+            echo "DATABASE_ADMIN_URL=postgres://postgres:ci-only-throwaway-superuser@localhost:5432/postgres"
+            echo "CT_OWNER_DB_PASSWORD=$owner"
+            echo "CT_APP_DB_PASSWORD=$app"
+            # Owner role: migrations only.
+            echo "DATABASE_MIGRATION_URL=postgres://credentialtrack_owner:$owner@localhost:5432/credentialtrack"
+            echo "DATABASE_TEST_MIGRATION_URL=postgres://credentialtrack_owner:$owner@localhost:5432/credentialtrack_test"
+            # Restricted app role: db:check and every database test.
+            echo "DATABASE_URL=postgres://credentialtrack_app:$app@localhost:5432/credentialtrack"
+            echo "DATABASE_TEST_URL=postgres://credentialtrack_app:$app@localhost:5432/credentialtrack_test"
+          } >> "$GITHUB_ENV"
+
+      - name: Create database roles and databases
+        # credentialtrack_owner, credentialtrack_app (NOSUPERUSER, NOBYPASSRLS),
+        # credentialtrack_rls (helper), plus the credentialtrack and credentialtrack_test databases.
+        run: npm run db:bootstrap
+
+      - name: Run migrations (owner role)
+        run: |
+          npm run db:migrate
+          npm run db:migrate:test
+
+      - name: Verify the app role is restricted
+        # Connects as credentialtrack_app: not superuser, no BYPASSRLS, RLS forced on all tables.
+        run: npm run db:check
+
+      - name: Test (unit + database integration, as credentialtrack_app)
+        # Synthetic data, mocked Cognito, no AWS. Writes a JSON report for the guard below.
+        run: npx vitest run --reporter=default --reporter=json --outputFile=vitest-report.json
+
+      - name: Fail if any test was skipped
+        # Every tests/db/*.test.ts file must have run tests; nothing may be skipped.
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/assert-tests-ran.mjs vitest-report.json
 
       - name: Build
         run: npm run build
