@@ -30,14 +30,18 @@ describe("server environment validation", () => {
     expect(() => getServerEnv()).toThrow();
   });
 
-  it("rejects a missing client secret and does not print secret values", async () => {
+  it("rejects a missing client secret and logs the variable NAME, never secret values", async () => {
     delete process.env.COGNITO_CLIENT_SECRET;
-    const errorSpy = vi.mocked(console.error);
     const { getServerEnv } = await import("@/server/env");
-    expect(() => getServerEnv()).toThrow();
-    const printed = errorSpy.mock.calls.flat().join(" ");
-    expect(printed).toContain("COGNITO_CLIENT_SECRET");
-    expect(printed).not.toContain("test-session-secret");
+    const { captureLogs } = await import("@/server/log/logger");
+    const { lines, text } = await captureLogs(() => {
+      expect(() => getServerEnv()).toThrow();
+    });
+    expect(lines).toEqual([
+      expect.objectContaining({ level: "error", msg: "Invalid server environment variables" }),
+    ]);
+    expect(text).toContain("COGNITO_CLIENT_SECRET");
+    expect(text).not.toContain("test-session-secret");
   });
 
   it("strips a trailing slash from the Cognito domain", async () => {

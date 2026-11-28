@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { requireUserSession } from "@/server/auth/current-user";
-import { errorName } from "@/server/auth/refresh";
+import { requestLogger } from "@/server/log/request";
 import {
   SlugTakenError,
   createOrganization,
@@ -55,7 +55,10 @@ export async function createOrganizationAction(
         values,
       };
     }
-    console.error("Organization creation failed:", errorName(error));
+    (await requestLogger({ action: "createOrganization" })).error(
+      { err: error },
+      "Organization creation failed",
+    );
     return {
       status: "error",
       message: "Could not create the organization. Please try again.",

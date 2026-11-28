@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { refreshSession } from "@/server/auth/refresh";
 import { clearSession, needsRefresh, readSession, writeSession } from "@/server/auth/session";
+import { logger } from "@/server/log/logger";
+import { REQUEST_ID_HEADER, requestIdFrom } from "@/server/log/request-id";
 
 /**
  * The "door guard": runs before every protected page (see `config.matcher`).
@@ -13,13 +15,20 @@ import { clearSession, needsRefresh, readSession, writeSession } from "@/server/
  * expose protected data on its own.
  */
 export async function proxy(request: NextRequest) {
+  // One request ID for this request: forwarded to the page / Server Action (request header)
+  // and returned to the browser (response header) so support can match it to log lines.
+  const requestId = requestIdFrom(request.headers);
+  request.headers.set(REQUEST_ID_HEADER, requestId);
+
   const session = await readSession(request.cookies);
-  if (!session) return redirectToLogin(request);
+  if (!session) return withRequestId(redirectToLogin(request), requestId);
 
-  if (!needsRefresh(session)) return NextResponse.next();
+  if (!needsRefresh(session)) {
+    return withRequestId(NextResponse.next({ request: { headers: request.headers } }), requestId);
+  }
 
-  const renewed = await refreshSession(session);
-  if (!renewed) return redirectToLogin(request);
+  const renewed = await refreshSession(session, logger.child({ requestId }));
+  if (!renewed) return withRequestId(redirectToLogin(request), requestId);
 
   // Update the cookie for this request (so the page sees the new session) and for the browser.
   const requestWriter = {
@@ -35,6 +44,11 @@ export async function proxy(request: NextRequest) {
   await writeSession(requestWriter, original, renewed);
   const response = NextResponse.next({ request: { headers: request.headers } });
   await writeSession(response.cookies, original, renewed);
+  return withRequestId(response, requestId);
+}
+
+function withRequestId(response: NextResponse, requestId: string): NextResponse {
+  response.headers.set(REQUEST_ID_HEADER, requestId);
   return response;
 }
 

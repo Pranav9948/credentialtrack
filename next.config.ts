@@ -32,6 +32,8 @@ const nextConfig: NextConfig = {
   ...(process.env.WATCH_POLLING === "true" && { watchOptions: { pollIntervalMs: 1000 } }),
   cacheComponents: true,
   partialPrefetching: true,
+  // Do not let `next dev` write a generic AGENTS.md when an AI coding agent runs it.
+  agentRules: false,
   turbopack: {
     rules: {
       "*.css": {

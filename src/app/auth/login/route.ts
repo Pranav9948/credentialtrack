@@ -3,9 +3,9 @@ import * as oidc from "openid-client";
 import { env } from "@/lib/env";
 import { SCOPES, callbackUrl, getOidcConfig } from "@/server/auth/config";
 import { writeFlow } from "@/server/auth/flow";
-import { errorName } from "@/server/auth/refresh";
 import { safeReturnTo } from "@/server/auth/return-to";
 import { readSession } from "@/server/auth/session";
+import { loggerFor, requestIdFrom } from "@/server/log/request";
 
 /**
  * GET /auth/login?returnTo=/dashboard[&screen=signup]
@@ -14,6 +14,7 @@ import { readSession } from "@/server/auth/session";
  * then redirects the browser to Cognito Managed Login (sign-in, or sign-up with screen=signup).
  */
 export async function GET(request: NextRequest) {
+  const log = loggerFor(requestIdFrom(request.headers), { route: "/auth/login" });
   const params = request.nextUrl.searchParams;
   const returnTo = safeReturnTo(params.get("returnTo"));
 
@@ -29,7 +30,7 @@ export async function GET(request: NextRequest) {
   try {
     config = await getOidcConfig();
   } catch (error) {
-    console.error("Cognito configuration unavailable:", errorName(error));
+    log.error({ err: error }, "Cognito configuration unavailable");
     return noStore(NextResponse.redirect(errorUrl("unavailable"), 303));
   }
 

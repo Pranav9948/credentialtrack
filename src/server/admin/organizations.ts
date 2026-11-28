@@ -4,6 +4,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { PlatformAdmin } from "@/server/authz/platform-admin";
 import { withDbContext } from "@/server/db/context";
+import { AppError, databaseError, type ErrorCode } from "@/server/errors";
 import {
   auditEvents,
   invitations,
@@ -27,15 +28,11 @@ import { SlugTakenError, organizationInputSchema } from "@/server/orgs/organizat
  * see organizations and member lists only, and viewing a member list is audited.
  */
 
-export class AdminActionError extends Error {
-  constructor(message: string) {
-    super(message);
+export class AdminActionError extends AppError {
+  constructor(message: string, code: ErrorCode = "RULE_VIOLATION") {
+    super(code, message);
     this.name = "AdminActionError";
   }
-}
-
-function pgError(error: unknown): { code?: string; constraint?: string } {
-  return ((error as { cause?: unknown })?.cause ?? error) as { code?: string; constraint?: string };
 }
 
 const idSchema = z.uuid({ message: "Invalid organization." });
@@ -120,9 +117,10 @@ export async function createOrganizationForProvider(
       ]);
     });
   } catch (error) {
-    const pg = pgError(error);
-    if (pg.code === "23505" && pg.constraint === "organizations_slug_key")
+    const db = databaseError(error);
+    if (db?.code === "23505" && db.constraint === "organizations_slug_key") {
       throw new SlugTakenError();
+    }
     throw error;
   }
   return { id, slug: input.slug };

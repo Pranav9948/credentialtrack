@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { OrgAccess } from "@/server/authz/org-access";
 import { hasPermission } from "@/server/authz/permissions";
 import { withDbContext } from "@/server/db/context";
+import { AppError, databaseErrorCode, type ErrorCode } from "@/server/errors";
 import {
   MEMBER_ROLES,
   auditEvents,
@@ -26,20 +27,15 @@ import {
 export const INVITATION_LIFETIME_DAYS = 14;
 
 /** A refusal that is safe to show to the user. */
-export class MemberActionError extends Error {
-  constructor(message: string) {
-    super(message);
+export class MemberActionError extends AppError {
+  constructor(message: string, code: ErrorCode = "RULE_VIOLATION") {
+    super(code, message);
     this.name = "MemberActionError";
   }
 }
 
 const ctx = (access: OrgAccess) => ({ userId: access.user.id, organizationId: access.org.id });
 const canManageOwners = (access: OrgAccess) => hasPermission(access.role, "members:manage-owners");
-
-function pgCode(error: unknown): string | undefined {
-  const cause = (error as { cause?: { code?: string } })?.cause ?? error;
-  return (cause as { code?: string })?.code;
-}
 
 /**
  * Row-level security refuses UPDATE/DELETE by silently matching zero rows. Treat that as a
@@ -178,9 +174,12 @@ export async function inviteMember(
       return created;
     });
   } catch (error) {
-    if (error instanceof MemberActionError) throw error;
-    if (pgCode(error) === "23505") {
-      throw new MemberActionError("There is already an open invitation for that email address.");
+    if (error instanceof AppError) throw error;
+    if (databaseErrorCode(error) === "23505") {
+      throw new MemberActionError(
+        "There is already an open invitation for that email address.",
+        "CONFLICT",
+      );
     }
     throw error;
   }
@@ -241,13 +240,18 @@ async function loadTarget(
   return target;
 }
 
+/**
+ * Membership-specific messages for database refusals. In this context a check violation is
+ * always the last-owner rule (guard trigger); other errors go to the shared translator.
+ */
 function mapGuardError(error: unknown): never {
-  if (error instanceof MemberActionError) throw error;
-  if (pgCode(error) === "23514") {
+  if (error instanceof AppError) throw error;
+  const code = databaseErrorCode(error);
+  if (code === "23514") {
     throw new MemberActionError("An organization must keep at least one active owner.");
   }
-  if (pgCode(error) === "42501") {
-    throw new MemberActionError("You do not have permission to make that change.");
+  if (code === "42501") {
+    throw new MemberActionError("You do not have permission to make that change.", "FORBIDDEN");
   }
   throw error;
 }
@@ -394,10 +398,10 @@ export async function acceptInvitation(
       });
     });
   } catch (error) {
-    if (pgCode(error) === "23505") {
-      throw new MemberActionError("You are already a member of this organization.");
+    if (databaseErrorCode(error) === "23505") {
+      throw new MemberActionError("You are already a member of this organization.", "CONFLICT");
     }
-    if (pgCode(error) === "42501") throw unavailable; // e.g. expired or revoked meanwhile
+    if (databaseErrorCode(error) === "42501") throw unavailable; // e.g. expired or revoked meanwhile
     throw error;
   }
   return { orgSlug: invitation.org.slug };

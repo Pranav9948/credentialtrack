@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { withDbContext } from "@/server/db/context";
+import { ConflictError, databaseError } from "@/server/errors";
 import { auditEvents, memberships, organizations, type MemberRole } from "@/server/db/schema";
 import { SLUG_PATTERN } from "./slug";
 
@@ -48,18 +49,19 @@ export const organizationInputSchema = z.object({
 
 export type OrganizationInput = z.infer<typeof organizationInputSchema>;
 
-export class SlugTakenError extends Error {
+export class SlugTakenError extends ConflictError {
   constructor() {
-    super("Organization slug is already taken");
+    super("That URL is already taken. Please choose another.", {
+      fieldErrors: { slug: "That URL is already taken. Please choose another." },
+    });
     this.name = "SlugTakenError";
   }
 }
 
 /** PostgreSQL unique violation on a specific constraint (Drizzle wraps the driver error). */
 function isUniqueViolation(error: unknown, constraint: string): boolean {
-  const cause = (error as { cause?: { code?: string; constraint?: string } })?.cause ?? error;
-  const pgError = cause as { code?: string; constraint?: string };
-  return pgError?.code === "23505" && pgError.constraint === constraint;
+  const db = databaseError(error);
+  return db?.code === "23505" && db.constraint === constraint;
 }
 
 /**

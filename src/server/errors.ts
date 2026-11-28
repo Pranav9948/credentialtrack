@@ -1,0 +1,221 @@
+/**
+ * Shared error system (Stage 6.1).
+ *
+ * - `AppError` (and its subclasses) are errors whose `message` is SAFE to show to users.
+ *   Anything else is treated as internal: users only ever see a generic message.
+ * - `fromDatabaseError` is the ONE place that translates PostgreSQL errors (raised through
+ *   Drizzle) into AppErrors. Raw database messages contain SQL and query parameters and are
+ *   never shown or logged.
+ * - `toErrorResponse` builds the JSON error body used by route handlers (Step 6.2 API).
+ */
+
+export const ERROR_STATUS = {
+  VALIDATION_FAILED: 400,
+  UNAUTHENTICATED: 401,
+  FORBIDDEN: 403,
+  NOT_FOUND: 404,
+  CONFLICT: 409,
+  RULE_VIOLATION: 422,
+  INTERNAL: 500,
+} as const;
+
+export type ErrorCode = keyof typeof ERROR_STATUS;
+
+export interface AppErrorOptions {
+  cause?: unknown;
+  /** Per-field messages for validation errors, e.g. { slug: "Already taken." }. */
+  fieldErrors?: Record<string, string>;
+}
+
+export class AppError extends Error {
+  readonly code: ErrorCode;
+  readonly status: number;
+  readonly fieldErrors?: Record<string, string>;
+
+  constructor(code: ErrorCode, message: string, options: AppErrorOptions = {}) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.name = "AppError";
+    this.code = code;
+    this.status = ERROR_STATUS[code];
+    this.fieldErrors = options.fieldErrors;
+  }
+}
+
+export class ValidationError extends AppError {
+  constructor(message = "The request is invalid.", options?: AppErrorOptions) {
+    super("VALIDATION_FAILED", message, options);
+    this.name = "ValidationError";
+  }
+}
+
+export class UnauthenticatedError extends AppError {
+  constructor(message = "Please sign in.", options?: AppErrorOptions) {
+    super("UNAUTHENTICATED", message, options);
+    this.name = "UnauthenticatedError";
+  }
+}
+
+export class ForbiddenError extends AppError {
+  constructor(message = "You do not have permission to do that.", options?: AppErrorOptions) {
+    super("FORBIDDEN", message, options);
+    this.name = "ForbiddenError";
+  }
+}
+
+export class NotFoundError extends AppError {
+  constructor(message = "Not found.", options?: AppErrorOptions) {
+    super("NOT_FOUND", message, options);
+    this.name = "NotFoundError";
+  }
+}
+
+export class ConflictError extends AppError {
+  constructor(message = "That conflicts with existing data.", options?: AppErrorOptions) {
+    super("CONFLICT", message, options);
+    this.name = "ConflictError";
+  }
+}
+
+export class RuleViolationError extends AppError {
+  constructor(message = "That change is not allowed.", options?: AppErrorOptions) {
+    super("RULE_VIOLATION", message, options);
+    this.name = "RuleViolationError";
+  }
+}
+
+export class InternalError extends AppError {
+  constructor(message = "Something went wrong. Please try again.", options?: AppErrorOptions) {
+    super("INTERNAL", message, options);
+    this.name = "InternalError";
+  }
+}
+
+// ----------------------------------------------------------------------- database errors
+
+export interface DatabaseErrorInfo {
+  /** PostgreSQL SQLSTATE, e.g. "23505". */
+  code: string;
+  constraint?: string;
+  /** Raw database message - may contain SQL details. Never show or log it. */
+  rawMessage?: string;
+}
+
+// 5-character SQLSTATE. No PostgreSQL class starts with "E", which excludes Node.js system
+// error codes such as "EPIPE".
+const SQLSTATE = /^[0-9A-DF-Z][0-9A-Z]{4}$/;
+
+/** Extracts PostgreSQL error details, unwrapping Drizzle's `DrizzleQueryError` (`cause`). */
+export function databaseError(error: unknown): DatabaseErrorInfo | null {
+  for (let current = error, depth = 0; current && depth < 3; depth++) {
+    const e = current as {
+      code?: unknown;
+      constraint?: unknown;
+      message?: unknown;
+      severity?: unknown;
+      cause?: unknown;
+    };
+    if (typeof e.code === "string" && SQLSTATE.test(e.code)) {
+      return {
+        code: e.code,
+        constraint: typeof e.constraint === "string" ? e.constraint : undefined,
+        rawMessage: typeof e.message === "string" ? e.message : undefined,
+      };
+    }
+    current = e.cause;
+  }
+  return null;
+}
+
+/** Just the SQLSTATE, or undefined. */
+export function databaseErrorCode(error: unknown): string | undefined {
+  return databaseError(error)?.code;
+}
+
+/**
+ * Messages raised by our own guard triggers (drizzle/*.sql) that are safe and useful for
+ * users, mapped to the exact text shown. Anything not listed gets a generic message.
+ */
+const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
+  "An organization must keep at least one active owner":
+    "An organization must keep at least one active owner.",
+  "Invitations can be valid for at most 30 days": "Invitations can be valid for at most 30 days.",
+};
+
+/**
+ * The ONE translation from PostgreSQL errors to AppErrors. Returns null for errors that are
+ * not database errors (callers decide), never exposes raw database text.
+ */
+export function fromDatabaseError(error: unknown): AppError | null {
+  const db = databaseError(error);
+  if (!db) return null;
+  const options = { cause: error };
+
+  switch (db.code) {
+    case "23505": // unique_violation
+      return new ConflictError("That already exists.", options);
+    case "23503": // foreign_key_violation
+      return new ValidationError("A related record does not exist.", options);
+    case "23502": // not_null_violation
+      return new ValidationError("A required value is missing.", options);
+    case "22P02": // invalid_text_representation (e.g. bad uuid)
+    case "22007": // invalid_datetime_format
+    case "22008": // datetime_field_overflow
+    case "22003": // numeric_value_out_of_range
+    case "22001": // string_data_right_truncation
+      return new ValidationError("A value has an invalid format.", options);
+    case "23514": // check_violation - our guard triggers and CHECK constraints
+      return new RuleViolationError(
+        (db.rawMessage && SAFE_RULE_MESSAGES[db.rawMessage]) ?? "That change is not allowed.",
+        options,
+      );
+    case "42501": // insufficient_privilege - RLS refusals and guard triggers
+      return new ForbiddenError("You do not have permission to make that change.", options);
+    case "40001": // serialization_failure
+    case "40P01": // deadlock_detected
+      return new ConflictError(
+        "The data was changed at the same time by someone else. Please try again.",
+        options,
+      );
+    case "57014": // query_canceled (statement timeout)
+      return new InternalError("The request took too long. Please try again.", options);
+    default:
+      return null;
+  }
+}
+
+/** Any thrown value -> an AppError whose message is safe to show. */
+export function toAppError(error: unknown): AppError {
+  if (error instanceof AppError) return error;
+  return fromDatabaseError(error) ?? new InternalError(undefined, { cause: error });
+}
+
+export interface ErrorResponseBody {
+  error: {
+    code: ErrorCode;
+    message: string;
+    requestId: string;
+    fieldErrors?: Record<string, string>;
+  };
+}
+
+/**
+ * HTTP status + JSON body for an error. Only safe fields are included: never SQL, stack
+ * traces, causes, constraint names or secrets.
+ */
+export function toErrorResponse(
+  error: unknown,
+  requestId: string,
+): { status: number; body: ErrorResponseBody } {
+  const app = toAppError(error);
+  return {
+    status: app.status,
+    body: {
+      error: {
+        code: app.code,
+        message: app.message,
+        requestId,
+        ...(app.fieldErrors ? { fieldErrors: app.fieldErrors } : {}),
+      },
+    },
+  };
+}

@@ -4,7 +4,7 @@ import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { checkOrgPermission, type OrgAccess } from "@/server/authz/org-access";
-import { errorName } from "@/server/auth/refresh";
+import { requestLogger } from "@/server/log/request";
 import {
   MemberActionError,
   changeMemberRole,
@@ -58,7 +58,10 @@ async function run(
     if (error instanceof z.ZodError) {
       return { status: "error", message: "Invalid request." };
     }
-    console.error("Member action failed:", errorName(error));
+    (await requestLogger({ action: "members", slug })).error(
+      { err: error },
+      "Member action failed",
+    );
     return { status: "error", message: "Something went wrong. Please try again." };
   }
 }

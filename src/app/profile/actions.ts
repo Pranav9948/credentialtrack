@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { updateUserName } from "@/server/auth/cognito-user";
 import { requireSession, saveSession } from "@/server/auth/current-user";
-import { errorName } from "@/server/auth/refresh";
+import { requestLogger } from "@/server/log/request";
 import { updateUserNameInDb } from "@/server/users/sync";
 
 export interface ProfileFormState {
@@ -37,7 +37,7 @@ export async function updateNameAction(
   try {
     await updateUserName(session.accessToken, name);
   } catch (error) {
-    console.error("Profile update failed:", errorName(error));
+    (await requestLogger({ action: "updateName" })).error({ err: error }, "Profile update failed");
     return { status: "error", message: "Could not update your name. Please try again." };
   }
 
@@ -46,7 +46,10 @@ export async function updateNameAction(
   try {
     await updateUserNameInDb(session.user.sub, name);
   } catch (error) {
-    console.warn("Profile name DB sync failed (will re-sync at next sign-in):", errorName(error));
+    (await requestLogger({ action: "updateName" })).warn(
+      { err: error },
+      "Profile name DB sync failed (will re-sync at next sign-in)",
+    );
   }
 
   await saveSession({ ...session, user: { ...session.user, name } });

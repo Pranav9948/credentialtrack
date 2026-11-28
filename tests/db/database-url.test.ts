@@ -38,12 +38,17 @@ describe("getDatabaseUrl (runtime database role guard)", () => {
     expect(await load("mysql://u:p@localhost/db").then((fn) => () => fn())).toThrow();
   });
 
-  it("never prints the password when refusing", async () => {
-    const errorSpy = vi.mocked(console.error);
+  it("logs the refusal but never the password", async () => {
     const getDatabaseUrl = await load(
       "postgres://credentialtrack_owner:super-secret-pw@localhost/db",
     );
-    expect(() => getDatabaseUrl()).toThrow();
-    expect(errorSpy.mock.calls.flat().join(" ")).not.toContain("super-secret-pw");
+    const { captureLogs } = await import("@/server/log/logger");
+    const { lines, text } = await captureLogs(() => {
+      expect(() => getDatabaseUrl()).toThrow();
+    });
+    expect(lines).toEqual([
+      expect.objectContaining({ level: "error", msg: "Invalid DATABASE_URL" }),
+    ]);
+    expect(text).not.toContain("super-secret-pw");
   });
 });

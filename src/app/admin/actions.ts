@@ -9,7 +9,7 @@ import {
   providerOrgSchema,
   setOrganizationStatus,
 } from "@/server/admin/organizations";
-import { errorName } from "@/server/auth/refresh";
+import { requestLogger } from "@/server/log/request";
 import { checkPlatformAdmin, type PlatformAdmin } from "@/server/authz/platform-admin";
 import { SlugTakenError } from "@/server/orgs/organizations";
 
@@ -34,13 +34,16 @@ async function authorize(): Promise<PlatformAdmin | AdminActionState> {
 
 const isAdmin = (v: PlatformAdmin | AdminActionState): v is PlatformAdmin => "user" in v;
 
-function failure(error: unknown, what: string): AdminActionState {
+async function failure(error: unknown, what: string): Promise<AdminActionState> {
   if (error instanceof AdminActionError) return { status: "error", message: error.message };
   if (error instanceof SlugTakenError) {
     return { status: "error", message: "That URL is already taken. Please choose another." };
   }
   if (error instanceof z.ZodError) return { status: "error", message: "Invalid request." };
-  console.error(`Admin ${what} failed:`, errorName(error));
+  (await requestLogger({ action: "admin", operation: what })).error(
+    { err: error },
+    "Admin action failed",
+  );
   return { status: "error", message: "Something went wrong. Please try again." };
 }
 
@@ -61,7 +64,7 @@ export async function createProviderOrgAction(
   try {
     await createOrganizationForProvider(admin, parsed.data);
   } catch (error) {
-    return failure(error, "organization creation");
+    return await failure(error, "organization creation");
   }
   refresh();
   return {
@@ -83,7 +86,7 @@ export async function setOrgStatusAction(
       z.enum(["active", "suspended"]).parse(status),
     );
   } catch (error) {
-    return failure(error, "status change");
+    return await failure(error, "status change");
   }
   refresh();
   return { status: "success", message: status === "suspended" ? "Suspended." : "Reactivated." };

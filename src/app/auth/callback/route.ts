@@ -3,8 +3,9 @@ import * as oidc from "openid-client";
 import { env } from "@/lib/env";
 import { getOidcConfig } from "@/server/auth/config";
 import { clearFlow, readFlow } from "@/server/auth/flow";
-import { errorName } from "@/server/auth/refresh";
+import { oauthErrorCode } from "@/server/auth/refresh";
 import { sessionFromTokens, writeSession } from "@/server/auth/session";
+import { loggerFor, requestIdFrom } from "@/server/log/request";
 import { syncUserFromCognito } from "@/server/users/sync";
 
 /**
@@ -17,6 +18,7 @@ import { syncUserFromCognito } from "@/server/users/sync";
  * 4. Creates the encrypted HttpOnly session cookie and redirects to the original page.
  */
 export async function GET(request: NextRequest) {
+  const log = loggerFor(requestIdFrom(request.headers), { route: "/auth/callback" });
   const params = request.nextUrl.searchParams;
   const appUrl = env.NEXT_PUBLIC_APP_URL;
 
@@ -59,7 +61,7 @@ export async function GET(request: NextRequest) {
     await writeSession(response.cookies, request.cookies, session);
     return finish(response);
   } catch (error) {
-    console.error("Sign-in callback failed:", errorName(error));
+    log.error({ err: error, ...oauthErrorCode(error) }, "Sign-in callback failed");
     return finish(NextResponse.redirect(new URL("/auth/error?reason=failed", appUrl), 303));
   }
 }

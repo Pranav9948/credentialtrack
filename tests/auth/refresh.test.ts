@@ -35,19 +35,35 @@ describe("refreshSession (silent renewal)", () => {
     expect(renewed?.user).toEqual(old.user);
   });
 
-  it("returns null when Cognito refuses (revoked/expired token, disabled user)", async () => {
+  it("returns null when Cognito refuses, and the log line never contains the token", async () => {
     const { oidc, refreshSession } = await load();
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.mocked(oidc.refreshTokenGrant).mockRejectedValue(new Error("invalid_grant"));
+    const { captureLogs } = await import("@/server/log/logger");
+    // Worst case: the error message itself echoes the (realistic, JWE-shaped) refresh token.
+    const refreshToken = "eyJjdHkiOiJKV1QiLCJlbmMiOiJBMjU2R0NNIn0.QmFkVG9rZW4.aXY.Y2lwaGVy.dGFn";
+    vi.mocked(oidc.refreshTokenGrant).mockRejectedValue(
+      new Error(`invalid_grant for token ${refreshToken} and Bearer abc.def.ghi`),
+    );
 
-    expect(await refreshSession(makeSession())).toBeNull();
-    // Logs the error type, never the refresh token.
-    expect(warn.mock.calls.flat().join(" ")).not.toContain("synthetic-refresh-token");
+    const { result, lines, text } = await captureLogs(() =>
+      refreshSession(makeSession({ refreshToken })),
+    );
+
+    expect(result).toBeNull();
+    expect(lines).toEqual([
+      expect.objectContaining({
+        level: "warn",
+        msg: "Session refresh failed",
+        err: expect.objectContaining({ type: "Error" }),
+      }),
+    ]);
+    expect(text).not.toContain(refreshToken);
+    expect(text).not.toContain("QmFkVG9rZW4"); // no fragment of it either
+    expect(text).not.toContain("abc.def.ghi"); // Bearer value removed
+    expect(text).toContain("[REDACTED]");
   });
 
   it("returns null if the renewed token belongs to another user", async () => {
     const { oidc, refreshSession } = await load();
-    vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.mocked(oidc.refreshTokenGrant).mockResolvedValue(
       fakeTokens({ claims: { sub: "someone-else", email: "x@example.com" } }),
     );
@@ -56,17 +72,18 @@ describe("refreshSession (silent renewal)", () => {
 
   it("returns null when Cognito is unreachable", async () => {
     const { oidc, refreshSession } = await load();
-    vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.mocked(oidc.discovery).mockRejectedValue(new Error("network down"));
     expect(await refreshSession(makeSession())).toBeNull();
   });
 });
 
-describe("errorName", () => {
-  it("summarises errors without response bodies", async () => {
-    const { errorName } = await load();
-    expect(errorName(new TypeError("boom"))).toBe("TypeError: boom");
-    expect(errorName("weird")).toBe("UnknownError");
-    expect(errorName(new Error("x".repeat(500))).length).toBeLessThan(140);
+describe("oauthErrorCode", () => {
+  it("returns only the OAuth error code, never the response body", async () => {
+    const { oidc, oauthErrorCode } = await load();
+    const err = Object.create(oidc.ResponseBodyError.prototype, {
+      error: { value: "invalid_grant" },
+    });
+    expect(oauthErrorCode(err)).toEqual({ oauthError: "invalid_grant" });
+    expect(oauthErrorCode(new Error("x"))).toEqual({});
   });
 });

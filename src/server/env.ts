@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { logger } from "@/server/log/logger";
 
 /**
  * Server-only environment variables (secrets and backend configuration).
@@ -40,7 +41,11 @@ export function getServerEnv(): ServerEnv {
 
   if (!parsed.success) {
     // Prints which variable is wrong, never the values themselves.
-    console.error("❌ Invalid server environment variables:\n" + z.prettifyError(parsed.error));
+    // Names the invalid variables; never their values.
+    logger.error(
+      { problems: z.prettifyError(parsed.error) },
+      "Invalid server environment variables",
+    );
     throw new Error("Invalid server environment variables. Check .env.local against .env.example.");
   }
 
@@ -73,7 +78,7 @@ export function getDatabaseUrl(): string {
 
   const parsed = databaseUrlSchema.safeParse(process.env.DATABASE_URL);
   if (!parsed.success) {
-    console.error("❌ Invalid DATABASE_URL:\n" + z.prettifyError(parsed.error));
+    logger.error({ problems: z.prettifyError(parsed.error) }, "Invalid DATABASE_URL");
     throw new Error("Invalid DATABASE_URL. Run `npm run db:init-env` and check .env.local.");
   }
 

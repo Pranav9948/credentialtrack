@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { requireUserSession } from "@/server/auth/current-user";
-import { errorName } from "@/server/auth/refresh";
+import { requestLogger } from "@/server/log/request";
 import { MemberActionError, acceptInvitation } from "@/server/orgs/members";
 
 export interface AcceptState {
@@ -22,7 +22,10 @@ export async function acceptInvitationAction(invitationId: string): Promise<Acce
     ({ orgSlug } = await acceptInvitation(session.user.dbUserId, invitationId));
   } catch (error) {
     if (error instanceof MemberActionError) return { status: "error", message: error.message };
-    console.error("Accepting invitation failed:", errorName(error));
+    (await requestLogger({ action: "acceptInvitation" })).error(
+      { err: error },
+      "Accepting invitation failed",
+    );
     return { status: "error", message: "Could not accept the invitation. Please try again." };
   }
   redirect(`/org/${orgSlug}/dashboard`);

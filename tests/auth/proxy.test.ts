@@ -65,6 +65,41 @@ describe("proxy (door guard)", () => {
     expect(refreshSession).not.toHaveBeenCalled();
   });
 
+  describe("request IDs (Stage 6.1)", () => {
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+    it("creates one, returns it to the browser and forwards it to the page/action", async () => {
+      const res = await proxy(makeRequest("/dashboard", { cookies: await sessionCookie() }));
+      const id = res.headers.get("x-request-id");
+      expect(id).toMatch(UUID);
+      // Next.js forwards overridden request headers to the page as x-middleware-request-*.
+      expect(res.headers.get("x-middleware-request-x-request-id")).toBe(id);
+    });
+
+    it("reuses a safe incoming ID and replaces an unsafe one", async () => {
+      const ok = await proxy(
+        makeRequest("/dashboard", {
+          cookies: await sessionCookie(),
+          headers: { "x-request-id": "lb-trace-1234" },
+        }),
+      );
+      expect(ok.headers.get("x-request-id")).toBe("lb-trace-1234");
+      const bad = await proxy(
+        makeRequest("/dashboard", {
+          cookies: await sessionCookie(),
+          headers: { "x-request-id": "bad id with spaces" },
+        }),
+      );
+      expect(bad.headers.get("x-request-id")).toMatch(UUID);
+    });
+
+    it("also adds it to redirects to sign-in", async () => {
+      const res = await proxy(makeRequest("/profile"));
+      expect(res.status).toBe(307);
+      expect(res.headers.get("x-request-id")).toMatch(UUID);
+    });
+  });
+
   it("silently renews an expiring access token and updates the cookie", async () => {
     const old = makeSession({ accessTokenExpiresAt: now() + 10 });
     vi.mocked(refreshSession).mockResolvedValue({

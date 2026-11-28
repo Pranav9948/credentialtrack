@@ -1,8 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { env } from "@/lib/env";
-import { errorName } from "@/server/auth/refresh";
 import { clearSession, readSession } from "@/server/auth/session";
 import { getServerEnv } from "@/server/env";
+import { loggerFor, requestIdFrom } from "@/server/log/request";
 
 /**
  * POST /auth/logout   (POST only, so another site cannot sign users out with a link or image)
@@ -12,6 +12,7 @@ import { getServerEnv } from "@/server/env";
  * 3. Redirects to Cognito's /logout, which ends Cognito's own session and returns to our home page.
  */
 export async function POST(request: NextRequest) {
+  const log = loggerFor(requestIdFrom(request.headers), { route: "/auth/logout" });
   const appUrl = env.NEXT_PUBLIC_APP_URL;
 
   // Extra CSRF check: if the browser says where the form came from, it must be our site.
@@ -35,10 +36,11 @@ export async function POST(request: NextRequest) {
         signal: AbortSignal.timeout(5000),
         cache: "no-store",
       });
-      if (!res.ok) console.warn("Refresh token revocation returned status", res.status);
+      if (!res.ok)
+        log.warn({ status: res.status }, "Refresh token revocation returned an error status");
     } catch (error) {
       // Still sign the user out locally even if Cognito is unreachable.
-      console.warn("Refresh token revocation failed:", errorName(error));
+      log.warn({ err: error }, "Refresh token revocation failed");
     }
   }
 
