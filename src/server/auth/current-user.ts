@@ -33,6 +33,19 @@ export async function requireSession(returnTo: string): Promise<Session> {
   return session;
 }
 
+/**
+ * Like requireSession, but also requires the database user id (set by the sign-in user
+ * sync). Sessions from before user sync go through sign-in again, which fills it in.
+ */
+export async function requireUserSession(
+  returnTo: string,
+): Promise<Session & { user: SessionUser & { dbUserId: string } }> {
+  const session = await requireSession(returnTo);
+  const dbUserId = session.user.dbUserId;
+  if (!dbUserId) redirect(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
+  return { ...session, user: { ...session.user, dbUserId } };
+}
+
 /** Saves an updated session (e.g. after a profile change). Server Actions / route handlers only. */
 export async function saveSession(session: Session): Promise<void> {
   const store = await cookies();

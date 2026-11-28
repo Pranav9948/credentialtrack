@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FLOW_COOKIE } from "@/server/auth/cookies";
 import { readFlow } from "@/server/auth/flow";
-import { makeJar, makeRequest, sessionCookie, setCookies } from "../helpers";
+import { makeJar, makeRequest, makeSession, sessionCookie, setCookies } from "../helpers";
 import { fakeConfiguration } from "./oidc-mock";
 
 vi.mock("openid-client", async (importOriginal) =>
@@ -79,14 +79,28 @@ describe("GET /auth/login", () => {
     expect(new URL(res.headers.get("location")!).pathname).toBe("/signup");
   });
 
-  it("skips Cognito when already signed in", async () => {
+  it("skips Cognito when already signed in with a complete session", async () => {
     const { oidc, GET } = await load();
+    const complete = makeSession({
+      user: { ...makeSession().user, dbUserId: "00000000-0000-4000-8000-0000000000ff" },
+    });
     const res = await GET(
-      makeRequest("/auth/login?returnTo=/profile", { cookies: await sessionCookie() }),
+      makeRequest("/auth/login?returnTo=/profile", { cookies: await sessionCookie(complete) }),
     );
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe("http://localhost:3000/profile");
     expect(oidc.discovery).not.toHaveBeenCalled();
+  });
+
+  it("sends an old session (no dbUserId) through sign-in again instead of looping", async () => {
+    const { oidc, GET } = await load();
+    vi.mocked(oidc.discovery).mockResolvedValue(fakeConfiguration(oidc));
+    const res = await GET(
+      makeRequest("/auth/login?returnTo=/org/northwind", { cookies: await sessionCookie() }),
+    );
+    expect(new URL(res.headers.get("location")!).pathname).toBe("/oauth2/authorize");
+    const flow = await readFlow(makeJar({ [FLOW_COOKIE]: setCookies(res)[FLOW_COOKIE].value }));
+    expect(flow?.returnTo).toBe("/org/northwind");
   });
 
   it("shows the error page when Cognito is unreachable", async () => {

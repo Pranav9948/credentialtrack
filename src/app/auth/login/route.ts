@@ -17,8 +17,11 @@ export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
   const returnTo = safeReturnTo(params.get("returnTo"));
 
-  // Already signed in: skip Cognito.
-  if (await readSession(request.cookies)) {
+  // Already signed in with a complete session: skip Cognito.
+  // Sessions from before user sync (no dbUserId) go through sign-in again, which fills it in
+  // (Cognito usually remembers the user, so no password is needed).
+  const existing = await readSession(request.cookies);
+  if (existing?.user.dbUserId) {
     return noStore(NextResponse.redirect(new URL(returnTo, env.NEXT_PUBLIC_APP_URL), 303));
   }
 

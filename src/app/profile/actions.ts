@@ -4,6 +4,7 @@ import { z } from "zod";
 import { updateUserName } from "@/server/auth/cognito-user";
 import { requireSession, saveSession } from "@/server/auth/current-user";
 import { errorName } from "@/server/auth/refresh";
+import { updateUserNameInDb } from "@/server/users/sync";
 
 export interface ProfileFormState {
   status: "idle" | "success" | "error";
@@ -19,7 +20,7 @@ const nameSchema = z
     message: "Name contains invalid characters.",
   });
 
-/** Server Action: update the signed-in user's full name in Cognito and in the session. */
+/** Server Action: update the signed-in user's full name in Cognito, our database and the session. */
 export async function updateNameAction(
   _previous: ProfileFormState,
   formData: FormData,
@@ -38,6 +39,14 @@ export async function updateNameAction(
   } catch (error) {
     console.error("Profile update failed:", errorName(error));
     return { status: "error", message: "Could not update your name. Please try again." };
+  }
+
+  // Keep our database copy in step. Cognito is the source of truth: if this fails,
+  // the next sign-in re-syncs the name, so the user still sees success.
+  try {
+    await updateUserNameInDb(session.user.sub, name);
+  } catch (error) {
+    console.warn("Profile name DB sync failed (will re-sync at next sign-in):", errorName(error));
   }
 
   await saveSession({ ...session, user: { ...session.user, name } });

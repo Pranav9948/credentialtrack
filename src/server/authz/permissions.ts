@@ -1,0 +1,85 @@
+import "server-only";
+import { MEMBER_ROLES, type MemberRole } from "@/server/db/schema";
+
+/**
+ * Role-based access control: the ONE place that says what each organization role may do.
+ *
+ * Checked on the server (requireOrgPermission / checkOrgPermission). The UI may use it to
+ * hide buttons, but hiding is never the protection. Row-level security in PostgreSQL is
+ * the second line of defense for the data itself.
+ *
+ * Stage 5 uses the org:* and members:* permissions; the rest are defined now so later
+ * stages (programs, cohorts, hours, assessments, certificates, reports) simply use them.
+ */
+export const PERMISSIONS = [
+  "org:view",
+  "org:update",
+  "org:delete",
+  "members:view",
+  "members:manage",
+  "members:manage-owners",
+  "programs:manage",
+  "cohorts:manage",
+  "learners:enroll",
+  "hours:approve",
+  "assessments:conduct",
+  "certificates:issue",
+  "reports:view",
+  "hours:submit-own",
+  "records:view-own",
+] as const;
+
+export type Permission = (typeof PERMISSIONS)[number];
+export { MEMBER_ROLES, type MemberRole };
+
+const STAFF_COMMON: Permission[] = ["org:view", "members:view"];
+const MANAGE_TRAINING: Permission[] = [
+  "programs:manage",
+  "cohorts:manage",
+  "learners:enroll",
+  "certificates:issue",
+  "reports:view",
+];
+const ASSESS: Permission[] = ["hours:approve", "assessments:conduct"];
+
+const MATRIX: Record<MemberRole, readonly Permission[]> = {
+  owner: [
+    ...STAFF_COMMON,
+    "org:update",
+    "org:delete",
+    "members:manage",
+    "members:manage-owners",
+    ...MANAGE_TRAINING,
+    ...ASSESS,
+  ],
+  admin: [...STAFF_COMMON, "org:update", "members:manage", ...MANAGE_TRAINING, ...ASSESS],
+  coordinator: [...STAFF_COMMON, ...MANAGE_TRAINING, ...ASSESS],
+  assessor: [...STAFF_COMMON, ...ASSESS],
+  learner: ["org:view", "hours:submit-own", "records:view-own"],
+};
+
+// Private lookup sets; only hasPermission()/permissionsOf() expose them (read-only).
+const ROLE_PERMISSIONS: Readonly<Record<MemberRole, ReadonlySet<Permission>>> = Object.freeze({
+  owner: new Set(MATRIX.owner),
+  admin: new Set(MATRIX.admin),
+  coordinator: new Set(MATRIX.coordinator),
+  assessor: new Set(MATRIX.assessor),
+  learner: new Set(MATRIX.learner),
+});
+
+/** Does this role have this permission? Unknown roles or permissions are always denied. */
+export function hasPermission(role: string, permission: string): boolean {
+  // Only look up real roles: names like "__proto__" or "constructor" exist on every
+  // JavaScript object and must never be treated as a role.
+  if (!isMemberRole(role)) return false;
+  return (ROLE_PERMISSIONS[role] as ReadonlySet<string>).has(permission);
+}
+
+/** All permissions of a role (e.g. to decide which navigation links to show). */
+export function permissionsOf(role: MemberRole): readonly Permission[] {
+  return PERMISSIONS.filter((p) => ROLE_PERMISSIONS[role].has(p));
+}
+
+export function isMemberRole(value: unknown): value is MemberRole {
+  return typeof value === "string" && (MEMBER_ROLES as readonly string[]).includes(value);
+}

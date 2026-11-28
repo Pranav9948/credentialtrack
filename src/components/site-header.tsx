@@ -13,6 +13,9 @@ export async function SiteHeader() {
           <Link href="/dashboard" className="hover:underline">
             Dashboard
           </Link>
+          <Link href="/orgs" className="hover:underline">
+            Organizations
+          </Link>
           <Link href="/profile" className="hover:underline">
             Profile
           </Link>

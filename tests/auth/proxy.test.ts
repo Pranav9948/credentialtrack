@@ -17,9 +17,24 @@ beforeEach(() => {
 const isPassThrough = (res: Response) => res.headers.get("x-middleware-next") === "1";
 
 describe("proxy (door guard)", () => {
-  it("protects /dashboard and /profile", () => {
-    expect(config.matcher).toEqual(["/dashboard/:path*", "/profile/:path*"]);
+  it("protects /dashboard, /profile, /orgs, /org/* and /admin", () => {
+    expect(config.matcher).toEqual([
+      "/dashboard/:path*",
+      "/profile/:path*",
+      "/orgs/:path*",
+      "/org/:path*",
+      "/admin/:path*",
+    ]);
   });
+
+  it.each(["/orgs", "/orgs/new", "/org/northwind/dashboard", "/admin", "/admin/orgs/x"])(
+    "redirects signed-out users from %s to sign in",
+    async (path) => {
+      const res = await proxy(makeRequest(path));
+      expect(res.status).toBe(307);
+      expect(new URL(res.headers.get("location")!).searchParams.get("returnTo")).toBe(path);
+    },
+  );
 
   it("redirects signed-out users to sign in, remembering the page", async () => {
     const res = await proxy(makeRequest("/dashboard?tab=hours"));

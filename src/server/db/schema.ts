@@ -1,0 +1,200 @@
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  check,
+  customType,
+  index,
+  jsonb,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+/**
+ * Database schema (Drizzle ORM). Stage 5: multi-tenancy and RBAC.
+ *
+ * Tenancy: an organization is a tenant. Every tenant-owned table has organization_id.
+ * Row-level security (RLS) policies for these tables are hand-written in
+ * drizzle/0002_rls.sql - see that file for who can see/change which rows.
+ *
+ * Roles and permissions live here in PostgreSQL, never in Cognito.
+ */
+
+/** Case-insensitive text (PostgreSQL citext extension, enabled in 0000_init.sql). */
+const citext = customType<{ data: string }>({ dataType: () => "citext" });
+
+const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
+const updatedAt = () => timestamp("updated_at", { withTimezone: true }).notNull().defaultNow();
+
+// --------------------------------------------------------------------------------- Enums
+
+export const MEMBER_ROLES = ["owner", "admin", "coordinator", "assessor", "learner"] as const;
+export type MemberRole = (typeof MEMBER_ROLES)[number];
+
+export const memberRole = pgEnum("member_role", MEMBER_ROLES);
+export const membershipStatus = pgEnum("membership_status", ["active", "disabled"]);
+export const organizationStatus = pgEnum("organization_status", ["active", "suspended"]);
+
+// --------------------------------------------------------------------------------- users
+
+/** One row per person, linked to Cognito by `sub` (never by email, which can change). */
+export const users = pgTable(
+  "users",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    cognitoSub: text("cognito_sub").notNull(),
+    /**
+     * Email ONLY when Cognito reports email_verified === true, otherwise NULL.
+     * Used for invitation matching, so an unverified email can never accept an invitation.
+     * Never used to identify or link accounts (that is cognito_sub).
+     */
+    email: citext("email"),
+    name: text("name").notNull().default(""),
+    /** Platform Admin. Only changeable by an administrator script, never by the app. */
+    isPlatformAdmin: boolean("is_platform_admin").notNull().default(false),
+    lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("users_cognito_sub_key").on(t.cognitoSub),
+    index("users_email_idx").on(t.email),
+    check("users_cognito_sub_not_blank", sql`char_length(${t.cognitoSub}) BETWEEN 1 AND 128`),
+    check(
+      "users_email_format",
+      sql`char_length(${t.email}) <= 320 AND ${t.email}::text ~ '^[^@\\s]+@[^@\\s]+$'`,
+    ),
+    check("users_name_length", sql`char_length(${t.name}) <= 100`),
+  ],
+);
+
+// ------------------------------------------------------------------------- organizations
+
+/** A tenant: one training provider. */
+export const organizations = pgTable(
+  "organizations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    /** URL name, e.g. "northwind" in /org/northwind. Lowercase letters, digits, hyphens. */
+    slug: citext("slug").notNull(),
+    status: organizationStatus("status").notNull().default("active"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("organizations_slug_key").on(t.slug),
+    check("organizations_name_length", sql`char_length(btrim(${t.name})) BETWEEN 1 AND 100`),
+    check(
+      "organizations_slug_format",
+      sql`${t.slug}::text ~ '^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$' AND ${t.slug}::text NOT LIKE '%--%'`,
+    ),
+  ],
+);
+
+// --------------------------------------------------------------------------- memberships
+
+/** A user's role in one organization. A user can belong to several organizations. */
+export const memberships = pgTable(
+  "memberships",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: memberRole("role").notNull(),
+    status: membershipStatus("status").notNull().default("active"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("memberships_organization_user_key").on(t.organizationId, t.userId),
+    index("memberships_user_idx").on(t.userId),
+    index("memberships_organization_role_idx").on(t.organizationId, t.role),
+  ],
+);
+
+// --------------------------------------------------------------------------- invitations
+
+/** Pending invitation by email. Accepted when that verified email signs in. */
+export const invitations = pgTable(
+  "invitations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    email: citext("email").notNull(),
+    role: memberRole("role").notNull(),
+    invitedByUserId: uuid("invited_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    acceptedByUserId: uuid("accepted_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    // At most one open invitation per email per organization.
+    uniqueIndex("invitations_open_organization_email_key")
+      .on(t.organizationId, t.email)
+      .where(sql`${t.acceptedAt} IS NULL AND ${t.revokedAt} IS NULL`),
+    index("invitations_email_idx").on(t.email),
+    check(
+      "invitations_email_format",
+      sql`char_length(${t.email}) <= 320 AND ${t.email}::text ~ '^[^@\\s]+@[^@\\s]+$'`,
+    ),
+    check("invitations_expiry_after_creation", sql`${t.expiresAt} > ${t.createdAt}`),
+    check(
+      "invitations_not_accepted_and_revoked",
+      sql`${t.acceptedAt} IS NULL OR ${t.revokedAt} IS NULL`,
+    ),
+    check(
+      "invitations_accepted_consistent",
+      sql`(${t.acceptedAt} IS NULL) = (${t.acceptedByUserId} IS NULL)`,
+    ),
+  ],
+);
+
+// -------------------------------------------------------------------------- audit_events
+
+/** Append-only record of security-relevant changes (members, roles, organization status). */
+export const auditEvents = pgTable(
+  "audit_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+    /** Dotted action name, e.g. "membership.role_changed". */
+    action: text("action").notNull(),
+    targetType: text("target_type"),
+    targetId: text("target_id"),
+    details: jsonb("details")
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("audit_events_organization_created_idx").on(t.organizationId, t.createdAt),
+    check(
+      "audit_events_action_format",
+      sql`char_length(${t.action}) <= 100 AND ${t.action} ~ '^[a-z]+(\\.[a-z_]+)+$'`,
+    ),
+    check("audit_events_details_object", sql`jsonb_typeof(${t.details}) = 'object'`),
+    check("audit_events_details_size", sql`pg_column_size(${t.details}) <= 8192`),
+  ],
+);

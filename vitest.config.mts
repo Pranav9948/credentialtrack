@@ -11,8 +11,13 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // Default is one worker per CPU core (15 here); each loads Next.js, Drizzle and pg.
+    // 4 keeps memory use reasonable on laptops and matches GitHub's 4-core CI runners.
+    maxWorkers: 4,
     include: ["tests/**/*.test.ts"],
     setupFiles: ["./tests/setup.ts"],
+    // Migrates + seeds the local/CI test database (skipped if not configured).
+    globalSetup: ["./tests/db/global-setup.ts"],
     restoreMocks: true,
     coverage: {
       provider: "v8",

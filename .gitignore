@@ -33,6 +33,7 @@ yarn-error.log*
 # env files: real values stay private; only the template is committed
 .env*
 !.env.example
+!.env.db.example
 
 # aws cdk (infra/)
 /infra/node_modules

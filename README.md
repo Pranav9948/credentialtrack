@@ -5,7 +5,9 @@ training hours, assessments, eligibility, certificates and evidence packs.
 
 > Portfolio project. **Synthetic data only.**
 
-**Current status:** project setup (Stage 3) and authentication (Stage 4) are complete.
+**Current status:** project setup (Stage 3), authentication (Stage 4) and multi-tenancy with
+role-based access control (Stage 5) are complete. Training features (programs, cohorts, hours,
+assessments, certificates) are not built yet.
 
 ## Tech stack
 
@@ -14,9 +16,10 @@ training hours, assessments, eligibility, certificates and evidence packs.
 | App            | Next.js 16 (App Router), React 19, TypeScript 5, Tailwind CSS 4     |
 | Authentication | Amazon Cognito (Managed Login), OAuth 2.0 / OpenID Connect          |
 | Infrastructure | AWS CDK (TypeScript) in [`infra/`](infra/), region `ap-southeast-2` |
+| Database       | PostgreSQL 17 (Docker locally), Drizzle ORM + node-postgres         |
 | Secrets        | AWS Secrets Manager                                                 |
 | Quality        | ESLint, Prettier, Vitest, GitHub Actions CI                         |
-| Local dev      | Node.js 24, Docker (optional)                                       |
+| Local dev      | Node.js 24, Docker Desktop                                          |
 
 ## Project structure
 
@@ -24,15 +27,27 @@ training hours, assessments, eligibility, certificates and evidence packs.
 src/
   app/                 Pages and route handlers (frontend + backend endpoints)
     auth/              /auth/login, /auth/callback, /auth/logout, /auth/error
-    dashboard/         Protected: signed-in home
+    dashboard/         Protected: signed-in home (your organizations + pending invitations)
     profile/           Protected: view profile, edit full name (Server Action)
+    orgs/              /orgs (organization picker), /orgs/new (create an organization)
+    org/[slug]/        /org/<slug>/dashboard, /org/<slug>/members (tenant pages)
+    admin/             /admin (Platform Admin only)
+    access/            "Access denied" and "Organization suspended" pages
     api/health/        GET /api/health -> { "status": "ok" }
-  components/          Reusable UI (site header)
+  components/          Reusable UI (header, organization list, invitations)
   lib/env.ts           Public settings (NEXT_PUBLIC_*), validated with zod
   server/              Server-only code (never sent to the browser)
     env.ts             Server settings and secrets, validated with zod
     auth/              Sessions, cookies, OIDC client, token refresh, redirects
+    db/                Drizzle schema, connection pool, withDbContext() (RLS context)
+    authz/             Permission matrix, requireOrgPermission(), requirePlatformAdmin()
+    orgs/              Organizations, members, invitations
+    admin/             Platform Admin operations
+    users/             User sync at sign-in
   proxy.ts             "Door guard" for protected routes
+drizzle/               SQL migrations (tables generated; RLS policies hand-written)
+scripts/db/            Database setup, checks and the Platform Admin grant script
+scripts/ci/            CI guard: fails if any test was skipped
 tests/                 Vitest unit + integration tests (synthetic data, mocked Cognito)
 infra/                 AWS CDK app (Cognito, Secrets Manager)
 ```
@@ -90,13 +105,126 @@ Browser            Next.js server                         Amazon Cognito
 To protect a new section, add it to `config.matcher` in `src/proxy.ts` **and** call
 `requireSession()` in its pages and actions.
 
+## Multi-tenancy and access control
+
+### How tenants are isolated
+
+Each **organization** (a training provider) is a tenant. Every tenant-owned table has an
+`organization_id`. Access is checked in **three independent layers**:
+
+1. **Application checks** - every organization page and action calls
+   `requireOrgPermission(slug, permission)` (or `checkOrgPermission` in Server Actions). It
+   verifies the session, looks up the user's **active membership** in the organization from
+   the URL, rejects suspended organizations and checks the role's permission.
+2. **Explicit filters** - every query filters by `organization_id` (and user id) itself.
+3. **PostgreSQL row-level security (RLS)** - every query runs through `withDbContext()`, which
+   opens a transaction and sets `app.user_id` / `app.org_id` (transaction-local, so they never
+   leak to the next request). Policies on all five tables decide which rows are visible or
+   writable. **If no context is set, nothing is visible** (fails closed).
+
+| Situation                                            | Result                             |
+| ---------------------------------------------------- | ---------------------------------- |
+| Not signed in / old session without a database id    | Redirect to sign-in                |
+| Organization does not exist, or you are not a member | 404 (indistinguishable on purpose) |
+| Member of a suspended organization                   | "Organization suspended" page      |
+| Member whose role lacks the permission               | "Access denied" page               |
+
+### Database roles
+
+| Role                    | Purpose                                                                                                           | Notes                                                                                                        |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `credentialtrack_app`   | The **only** role the app and the database tests use                                                              | Not a superuser, `NOBYPASSRLS`, cannot create/alter tables or switch roles; can update only specific columns |
+| `credentialtrack_owner` | Owns the schema; runs migrations                                                                                  | Credentials only in `.env.db`; RLS is forced, so it sees no tenant rows                                      |
+| `credentialtrack_rls`   | Cannot log in; owns small `SECURITY DEFINER` helpers used by RLS policies (e.g. "is the user an owner of org X?") | Needed to avoid policy recursion; helpers return only booleans/ids                                           |
+
+The app refuses to start if `DATABASE_URL` uses the owner or a superuser account.
+`npm run db:check` proves the app role's restrictions against the running database.
+
+### Organization roles and permissions
+
+Defined in one place: [`src/server/authz/permissions.ts`](src/server/authz/permissions.ts).
+Stage 5 uses the organization and member permissions; the others are reserved for later stages.
+
+| Permission                                           | owner | admin | coordinator | assessor | learner |
+| ---------------------------------------------------- | :---: | :---: | :---------: | :------: | :-----: |
+| View organization                                    |  ✅   |  ✅   |     ✅      |    ✅    |   ✅    |
+| Update organization                                  |  ✅   |  ✅   |             |          |         |
+| View members                                         |  ✅   |  ✅   |     ✅      |    ✅    |         |
+| Manage members (invite, change role, remove)         |  ✅   |  ✅   |             |          |         |
+| Manage owners (grant, change, remove the owner role) |  ✅   |       |             |          |         |
+
+Rules enforced by the application **and** by database guard triggers:
+
+- Only owners can give, change or remove the owner role, or invite/revoke owner invitations.
+- Nobody can change or remove their own membership on the members page.
+- Every organization always keeps **at least one active owner**. Owner changes are serialized
+  per organization, so two owners demoting each other at the same moment cannot leave zero.
+- Any signed-in user can create an organization and becomes its first owner.
+- Learners see only their own membership, not other members.
+
+### Invitations
+
+- Owners and admins invite by **email for an exact role**; invitations expire after **14 days**
+  (the database allows at most 30). No email is sent - the person sees the invitation under
+  "Pending invitations" after signing in and clicks **Accept**.
+- An invitation can be accepted only by a signed-in user whose **Cognito-verified** email
+  matches it. Unverified emails are never stored, so they can never match.
+- Expired, revoked, already accepted, or someone else's invitations cannot be accepted;
+  accepting always uses the invited role and closes the invitation.
+- Invitations to suspended organizations are not offered.
+
+### Platform Admin
+
+- Decided **only** by `users.is_platform_admin` in the database, read fresh on every request
+  (never from the session or Cognito). PostgreSQL's RLS reads the same flag.
+- `/admin` lists all organizations, creates an organization for a provider (with an **owner
+  invitation** for the provider's email - the admin does **not** become a member), suspends and
+  reactivates organizations, and shows read-only member lists. Viewing a member list is
+  recorded in that organization's audit log.
+- Platform Admins cannot open organization pages (no membership) and there is no UI to read
+  tenant data. Normal users get a 404 at `/admin`.
+- **The database enforces the same limits (least privilege).** A Platform Admin can only: see
+  organization rows and member _counts_; see the members of one organization at a time (in that
+  organization's context); create the provider's first owner invitation for an organization it
+  created with no members yet; see the invitations it created; change an organization's
+  _status_ (not its name or URL); and write the five admin audit event types. It cannot join
+  organizations, change or remove members, read or revoke a tenant's invitations, read any audit
+  log, or delete organizations. The owner-protection guard does not treat it as an owner.
+- The flag can only be changed with the CLI (database administrator credentials from `.env.db`;
+  the person must have signed in once with a verified email):
+
+```bash
+npm run admin:grant  -- --email person@example.com
+npm run admin:revoke -- --email person@example.com
+```
+
+### Suspended organizations
+
+Suspending changes only the organization's status. Its members are blocked from all of its pages
+and actions (they see "Organization suspended"), its invitations are not offered, and **all data
+is kept**. Reactivating restores access. Only a Platform Admin can suspend or reactivate.
+
+This is enforced **twice**: by `requireOrgPermission` in the application, and by PostgreSQL
+itself. All membership-based RLS checks require the organization to be active, so members of a
+suspended organization can see only the organization row (to show the "suspended" message) and
+their own membership - no other members, invitations or audit events - and can change nothing.
+Invitations to a suspended organization can be neither seen nor accepted.
+
+### Audit events
+
+Recorded in the same transaction as the change: `organization.created`,
+`organization.suspended`, `organization.reactivated`, `invitation.created`,
+`invitation.revoked`, `invitation.accepted`, `membership.role_changed` (from/to),
+`membership.removed` and `admin.members_viewed`. The application can only add events, never
+change or delete them.
+
 ## Getting started
 
 ### Prerequisites
 
 - Node.js 24 and npm
 - AWS CLI v2 with a profile named `credentialtrack` (only needed for Cognito)
-- Docker Desktop (optional)
+- Docker Desktop (runs the local PostgreSQL database)
 
 ### 1. Install
 
@@ -119,12 +247,30 @@ cd ..
 `sync-env.mjs` copies the stack outputs and the Secrets Manager values into `.env.local`
 without printing any secret. See [`infra/README.md`](infra/README.md) for all CDK commands.
 
-### 3. Run
+### 3. Set up the local database (first time only)
+
+```bash
+npm run db:init-env    # random passwords -> .env.db; app-role DATABASE_URL -> .env.local
+npm run db:start       # PostgreSQL 17 in Docker on localhost:5433
+npm run db:bootstrap   # roles credentialtrack_owner + credentialtrack_app, dev + test databases
+npm run db:migrate     # apply migrations to the dev database (as the owner role)
+npm run db:migrate:test # apply migrations to the test database
+npm run db:check       # prove the app role is restricted (no superuser, no BYPASSRLS, RLS forced)
+```
+
+See [Database roles](#database-roles) for what each role may do. The database uses host port
+**5433** so it does not clash with a locally installed PostgreSQL. Data lives in the Docker
+volume `credentialtrack_pgdata` and survives restarts.
+
+**Signing in requires the database** (each sign-in creates or updates the user's row), so run
+`npm run db:start` whenever Docker Desktop has been restarted.
+
+### 4. Run
 
 ```bash
 npm run dev            # http://localhost:3000 (port 3000 must match the Cognito callback URL)
-# or with Docker:
-docker compose up --build
+# or app + database in Docker:
+npm run docker:dev
 ```
 
 ## Environment variables
@@ -140,23 +286,36 @@ Defined in [`.env.example`](.env.example). Real values go in `.env.local`, which
 | `COGNITO_CLIENT_ID`     | No      | Stack output `UserPoolClientId`                                        |
 | `COGNITO_CLIENT_SECRET` | **Yes** | `clientSecret` in Secrets Manager `credentialtrack/<stage>/auth`       |
 | `SESSION_SECRET`        | **Yes** | Cookie encryption key (≥ 32 chars), `sessionSecret` in the same secret |
+| `DATABASE_URL`          | **Yes** | PostgreSQL URL for the `credentialtrack_app` role only                 |
+
+Database administration credentials (superuser, owner, test URLs) live only in `.env.db`
+(template: [`.env.db.example`](.env.db.example)), which the app never reads.
 
 All variables are validated at startup; a missing or invalid one produces a clear error
 naming the variable (never its value).
 
 ## Scripts
 
-| Command                 | What it does                   |
-| ----------------------- | ------------------------------ |
-| `npm run dev`           | Start the dev server           |
-| `npm run build`         | Production build               |
-| `npm run lint`          | ESLint                         |
-| `npm run format`        | Format all files with Prettier |
-| `npm run format:check`  | Check formatting (used in CI)  |
-| `npm run typecheck`     | TypeScript type check          |
-| `npm test`              | Run all tests once             |
-| `npm run test:watch`    | Re-run tests on file changes   |
-| `npm run test:coverage` | Tests with a coverage report   |
+| Command                                | What it does                                             |
+| -------------------------------------- | -------------------------------------------------------- |
+| `npm run dev`                          | Start the dev server                                     |
+| `npm run build`                        | Production build                                         |
+| `npm run lint`                         | ESLint                                                   |
+| `npm run format`                       | Format all files with Prettier                           |
+| `npm run format:check`                 | Check formatting (used in CI)                            |
+| `npm run typecheck`                    | TypeScript type check                                    |
+| `npm test`                             | Run all tests once                                       |
+| `npm run test:watch`                   | Re-run tests on file changes                             |
+| `npm run test:coverage`                | Tests with a coverage report                             |
+| `npm run db:init-env`                  | Create `.env.db` and the app-role `DATABASE_URL` (once)  |
+| `npm run db:start` / `db:stop`         | Start / stop the local PostgreSQL container              |
+| `npm run db:bootstrap`                 | Create the database roles and databases (safe to repeat) |
+| `npm run db:generate`                  | Create a migration from schema changes                   |
+| `npm run db:migrate`                   | Apply migrations to the dev database (owner role)        |
+| `npm run db:migrate:test`              | Apply migrations to the test database                    |
+| `npm run db:check`                     | Verify the runtime role is restricted                    |
+| `npm run admin:grant` / `admin:revoke` | Grant / revoke Platform Admin (`-- --email ...`)         |
+| `npm run docker:dev`                   | App + database in Docker                                 |
 
 ## Tests
 
@@ -167,10 +326,19 @@ responses**. They need no AWS access or network. They cover:
   tampered or missing flow cookie, cancellation), and sign-out (revocation, CSRF);
 - the proxy (redirects, tampered/expired sessions, silent token renewal);
 - session encryption, cookie chunking and expiry;
-- open-redirect attempts, profile validation, environment validation and security headers.
+- open-redirect attempts, profile validation, environment validation and security headers;
+- the full permission matrix (every role × permission).
+
+**Database integration tests** ([`tests/db/`](tests/db/)) run against the real local test
+database (`credentialtrack_test`) **as the restricted `credentialtrack_app` role**. They cover
+cross-organization isolation, missing context failing closed, roles and owner protection
+(including concurrent owner changes), invitations and verified emails, user sync, Platform
+Admin, suspended organizations and audit events. Test setup applies migrations and loads
+synthetic fixtures automatically.
 
 ```bash
-npm test
+npm run db:start   # the database must be running
+npm test           # all tests; database tests are skipped only if .env.db is missing
 ```
 
 ## Continuous integration
@@ -178,9 +346,34 @@ npm test
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push to `main` and on
 every pull request:
 
-1. **App**: install, format check, lint, type check, tests, build, `/api/health` smoke test
+1. **App**: install, format check, lint, type check, then a **PostgreSQL 17 service
+   container**: random per-run passwords for the owner and app roles (masked in logs),
+   `db:bootstrap` (same script as local), migrations (owner role), `db:check`, all tests as
+   `credentialtrack_app`, then build and the `/api/health` smoke test.
 2. **Infrastructure**: install, type check, `cdk synth` (no AWS credentials; never deploys)
 3. **Docker**: build the development image
+
+Database tests **cannot silently skip** in CI: `REQUIRE_DATABASE_TESTS=1` makes the test setup
+fail if the database is missing or unreachable, and
+[`scripts/ci/assert-tests-ran.mjs`](scripts/ci/assert-tests-ran.mjs) fails the job if any test
+was skipped or any `tests/db/*.test.ts` file ran no tests. CI does not use any local `.env` files.
+
+## Known limitations and production considerations
+
+- **Future tenant tables** (programs, cohorts, hours, assessments, certificates) must use the
+  same membership helpers in their RLS policies (so suspension is enforced) and must **not**
+  include a Platform Admin exception - admins have no access to training or compliance data.
+- **Platform Admins can still see every organization's name, URL and status, and the members of
+  an organization they open** (that is the admin feature). Each member-list view is audited.
+- **No rate limiting** on organization creation or invitations.
+- **Deleting an organization would delete its audit events** (cascade). There is no delete
+  feature in the app; use soft deletion before adding one.
+- **Granting/revoking Platform Admin is not in the audit log** (the log is per organization);
+  the CLI prints what it changed.
+- **Production database:** use a managed PostgreSQL with the same three roles, keep the owner
+  and administrator credentials out of the application (e.g. AWS Secrets Manager), and protect
+  `.env.db`-equivalents: the owner role can switch to the RLS helper role.
+- Organization URLs are unique, so trying a taken slug reveals that it exists.
 
 ## Cost and cleanup (dev)
 

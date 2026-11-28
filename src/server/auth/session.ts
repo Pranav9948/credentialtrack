@@ -21,6 +21,8 @@ export interface SessionUser {
   sub: string;
   email: string;
   name: string;
+  /** users.id in our database (set at sign-in by the user sync). */
+  dbUserId?: string;
 }
 
 export interface Session {
@@ -45,6 +47,7 @@ export function sessionFromTokens(tokens: TokenResponse, previous?: Session): Se
 
   const user: SessionUser | undefined = claims
     ? {
+        ...previous?.user, // keeps dbUserId across token renewals
         sub: claims.sub,
         email: typeof claims.email === "string" ? claims.email : "",
         name: typeof claims.name === "string" ? claims.name : "",

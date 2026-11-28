@@ -5,6 +5,7 @@ import { getOidcConfig } from "@/server/auth/config";
 import { clearFlow, readFlow } from "@/server/auth/flow";
 import { errorName } from "@/server/auth/refresh";
 import { sessionFromTokens, writeSession } from "@/server/auth/session";
+import { syncUserFromCognito } from "@/server/users/sync";
 
 /**
  * GET /auth/callback?code=...&state=...
@@ -12,7 +13,8 @@ import { sessionFromTokens, writeSession } from "@/server/auth/session";
  * 1. Checks the encrypted sign-in flow cookie exists (else starts a fresh sign-in).
  * 2. Exchanges the code for tokens server-to-server (client secret + PKCE verifier) and
  *    verifies the ID token (signature, issuer, audience, expiry, nonce) and the state.
- * 3. Creates the encrypted HttpOnly session cookie and redirects to the original page.
+ * 3. Creates/updates the user's database row (Cognito sub; verified email only).
+ * 4. Creates the encrypted HttpOnly session cookie and redirects to the original page.
  */
 export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
@@ -46,6 +48,13 @@ export async function GET(request: NextRequest) {
     });
 
     const session = sessionFromTokens(tokens);
+
+    // Create/update our user row from the VERIFIED ID token (matched by sub only).
+    const claims = tokens.claims();
+    if (!claims) throw new Error("ID token missing");
+    const { id } = await syncUserFromCognito(claims);
+    session.user.dbUserId = id;
+
     const response = NextResponse.redirect(new URL(flow.returnTo, appUrl), 303);
     await writeSession(response.cookies, request.cookies, session);
     return finish(response);

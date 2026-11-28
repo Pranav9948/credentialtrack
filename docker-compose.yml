@@ -1,6 +1,9 @@
 # Local development with Docker.
-#   Start:  docker compose up --build
-#   Stop:   Ctrl+C, then  docker compose down
+#
+# Database credentials live in .env.db (git-ignored; create it with `npm run db:init-env`),
+# so every command passes --env-file .env.db. Use the npm scripts:
+#   Database only:  npm run db:start    /  npm run db:stop
+#   App + database: npm run docker:dev  (Ctrl+C, then `docker compose --env-file .env.db down`)
 # App: http://localhost:3000   Health check: http://localhost:3000/api/health
 
 services:
@@ -15,6 +18,11 @@ services:
       # so the dev server checks for changes every second instead (see next.config.ts).
       WATCH_POLLING: "true"
       WATCHPACK_POLLING: "true"
+      # Inside Docker the database host is "db", not localhost. Runtime uses the APP role only.
+      DATABASE_URL: postgres://credentialtrack_app:${CT_APP_DB_PASSWORD:?Run with --env-file .env.db}@db:5432/credentialtrack
+    depends_on:
+      db:
+        condition: service_healthy
     volumes:
       # Link your source code into the container so edits show up immediately.
       # .env.local is read from here at runtime (it is never baked into the image).
@@ -35,3 +43,26 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+
+  db:
+    image: postgres:17-alpine
+    # Only reachable from this computer (not from the local network).
+    # Host port 5433 (not 5432) so it does not clash with a locally installed PostgreSQL.
+    ports:
+      - "127.0.0.1:5433:5432"
+    environment:
+      # Bootstrap superuser: used ONLY by `npm run db:bootstrap` to create the
+      # credentialtrack_owner / credentialtrack_app roles. Never used by the app.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run with --env-file .env.db}
+      POSTGRES_DB: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:

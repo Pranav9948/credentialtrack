@@ -48,6 +48,39 @@ export function getServerEnv(): ServerEnv {
   return cached;
 }
 
+/**
+ * Database roles the app must NEVER connect as at runtime: the migration owner and
+ * PostgreSQL / AWS RDS administrator accounts.
+ */
+const FORBIDDEN_RUNTIME_DB_USERS = new Set([
+  "credentialtrack_owner",
+  "postgres",
+  "rdsadmin",
+  "rds_superuser",
+]);
+
+const databaseUrlSchema = z
+  .url({ protocol: /^postgres(ql)?$/, message: "Must be a postgres:// URL" })
+  .refine((value) => !FORBIDDEN_RUNTIME_DB_USERS.has(decodeURIComponent(new URL(value).username)), {
+    message: "Must use the credentialtrack_app role, never the owner or a superuser",
+  });
+
+let cachedDatabaseUrl: string | undefined;
+
+/** Runtime database URL (app role only). Validated on first use; never printed. */
+export function getDatabaseUrl(): string {
+  if (cachedDatabaseUrl) return cachedDatabaseUrl;
+
+  const parsed = databaseUrlSchema.safeParse(process.env.DATABASE_URL);
+  if (!parsed.success) {
+    console.error("❌ Invalid DATABASE_URL:\n" + z.prettifyError(parsed.error));
+    throw new Error("Invalid DATABASE_URL. Run `npm run db:init-env` and check .env.local.");
+  }
+
+  cachedDatabaseUrl = parsed.data;
+  return cachedDatabaseUrl;
+}
+
 /** AWS region of the user pool, taken from the issuer URL (e.g. "ap-southeast-2"). */
 export function getCognitoRegion(): string {
   return new URL(getServerEnv().COGNITO_ISSUER_URL).hostname.split(".")[1];

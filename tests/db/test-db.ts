@@ -1,0 +1,184 @@
+import { existsSync } from "node:fs";
+import pg from "pg";
+
+/**
+ * Test database helpers (credentialtrack_test). Synthetic data only.
+ *
+ * - DATABASE_TEST_URL           restricted APP role: every RLS test runs through this.
+ * - DATABASE_TEST_ADMIN_URL     superuser on the test DB: ONLY for loading fixtures.
+ * - DATABASE_TEST_MIGRATION_URL owner role: applies migrations in global setup.
+ * Locally these come from .env.db; in CI from the workflow.
+ */
+if (existsSync(".env.db")) process.loadEnvFile(".env.db");
+
+if (!process.env.DATABASE_TEST_ADMIN_URL && process.env.DATABASE_ADMIN_URL) {
+  const url = new URL(process.env.DATABASE_ADMIN_URL);
+  url.pathname = "/credentialtrack_test";
+  process.env.DATABASE_TEST_ADMIN_URL = url.toString();
+}
+
+export const TEST_DB = {
+  app: process.env.DATABASE_TEST_URL,
+  admin: process.env.DATABASE_TEST_ADMIN_URL,
+  migration: process.env.DATABASE_TEST_MIGRATION_URL,
+};
+
+export const hasTestDatabase = Boolean(TEST_DB.app && TEST_DB.admin && TEST_DB.migration);
+
+// ---------------------------------------------------------------------- fixtures
+
+const id = (suffix: string) => `00000000-0000-4000-8000-${suffix.padStart(12, "0")}`;
+
+export const USERS = {
+  olivia: {
+    id: id("a1"),
+    sub: "sub-olivia",
+    email: "olivia@northwind.example",
+    name: "Olivia Owner",
+  },
+  priya: { id: id("a2"), sub: "sub-priya", email: "priya@northwind.example", name: "Priya Admin" },
+  casey: {
+    id: id("a3"),
+    sub: "sub-casey",
+    email: "casey@northwind.example",
+    name: "Casey Coordinator",
+  },
+  alex: { id: id("b1"), sub: "sub-alex", email: "alex@acme.example", name: "Alex Owner" },
+  sam: { id: id("b2"), sub: "sub-sam", email: "sam@acme.example", name: "Sam Learner" },
+  pat: { id: id("c1"), sub: "sub-pat", email: "pat@platform.example", name: "Pat Platform" },
+  nina: { id: id("d1"), sub: "sub-nina", email: "nina@example.com", name: "Nina Newcomer" },
+} as const;
+
+export const ORGS = {
+  northwind: { id: id("1001"), slug: "northwind", name: "Northwind Training" },
+  acme: { id: id("1002"), slug: "acme", name: "Acme Skills" },
+} as const;
+
+export const INVITES = {
+  ninaNorthwind: id("2001"), // open, assessor
+  ninaAcmeExpired: id("2002"), // expired, learner
+};
+
+export async function seed(): Promise<void> {
+  const admin = new pg.Client({ connectionString: TEST_DB.admin });
+  await admin.connect();
+  try {
+    await admin.query("BEGIN");
+    await admin.query(
+      "TRUNCATE audit_events, invitations, memberships, organizations, users CASCADE",
+    );
+    for (const u of Object.values(USERS)) {
+      await admin.query(
+        "INSERT INTO users (id, cognito_sub, email, name, is_platform_admin) VALUES ($1,$2,$3,$4,$5)",
+        [u.id, u.sub, u.email, u.name, u === USERS.pat],
+      );
+    }
+    for (const o of Object.values(ORGS)) {
+      await admin.query(
+        "INSERT INTO organizations (id, slug, name, created_by_user_id) VALUES ($1,$2,$3,$4)",
+        [o.id, o.slug, o.name, o === ORGS.northwind ? USERS.olivia.id : USERS.alex.id],
+      );
+    }
+    const members: [string, string, string][] = [
+      [ORGS.northwind.id, USERS.olivia.id, "owner"],
+      [ORGS.northwind.id, USERS.priya.id, "admin"],
+      [ORGS.northwind.id, USERS.casey.id, "coordinator"],
+      [ORGS.acme.id, USERS.alex.id, "owner"],
+      [ORGS.acme.id, USERS.sam.id, "learner"],
+    ];
+    for (const [org, user, role] of members) {
+      await admin.query(
+        "INSERT INTO memberships (organization_id, user_id, role) VALUES ($1,$2,$3)",
+        [org, user, role],
+      );
+    }
+    await admin.query(
+      `INSERT INTO invitations (id, organization_id, email, role, invited_by_user_id, expires_at)
+       VALUES ($1,$2,$3,'assessor',$4, now() + interval '7 days')`,
+      [INVITES.ninaNorthwind, ORGS.northwind.id, USERS.nina.email, USERS.priya.id],
+    );
+    // An already-expired invitation (triggers disabled for this one fixture row only).
+    await admin.query("SET LOCAL session_replication_role = replica");
+    await admin.query(
+      `INSERT INTO invitations (id, organization_id, email, role, invited_by_user_id, created_at, expires_at)
+       VALUES ($1,$2,$3,'learner',$4, now() - interval '10 days', now() - interval '3 days')`,
+      [INVITES.ninaAcmeExpired, ORGS.acme.id, USERS.nina.email, USERS.alex.id],
+    );
+    await admin.query("SET LOCAL session_replication_role = origin");
+    await admin.query(
+      `INSERT INTO audit_events (organization_id, actor_user_id, action) VALUES
+       ($1,$2,'organization.created'), ($3,$4,'organization.created')`,
+      [ORGS.northwind.id, USERS.olivia.id, ORGS.acme.id, USERS.alex.id],
+    );
+    await admin.query("COMMIT");
+  } finally {
+    await admin.end();
+  }
+}
+
+// ------------------------------------------------------------------ app-role access
+
+let pool: pg.Pool | undefined;
+const appPool = () => (pool ??= new pg.Pool({ connectionString: TEST_DB.app, max: 4 }));
+
+export async function closePools() {
+  await pool?.end();
+  pool = undefined;
+}
+
+export interface Ctx {
+  userId?: string;
+  orgId?: string;
+  cognitoSub?: string;
+}
+
+/**
+ * Runs `fn` as the restricted APP role inside a transaction with the given RLS context,
+ * exactly like the application, then ROLLS BACK so tests never affect each other.
+ */
+export async function asApp<T>(ctx: Ctx, fn: (db: pg.PoolClient) => Promise<T>): Promise<T> {
+  const client = await appPool().connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `SELECT set_config('app.user_id', $1, true), set_config('app.org_id', $2, true),
+              set_config('app.cognito_sub', $3, true)`,
+      [ctx.userId ?? "", ctx.orgId ?? "", ctx.cognitoSub ?? ""],
+    );
+    return await fn(client);
+  } finally {
+    await client.query("ROLLBACK").catch(() => {});
+    client.release();
+  }
+}
+
+/** Context for a fixture user, optionally inside an organization. */
+export const as = (user: keyof typeof USERS, org?: keyof typeof ORGS): Ctx => ({
+  userId: USERS[user].id,
+  orgId: org ? ORGS[org].id : undefined,
+});
+
+/** Runs a statement inside a savepoint and returns the PostgreSQL error (or null). */
+export async function attempt(
+  db: pg.PoolClient,
+  sql: string,
+  params: unknown[] = [],
+): Promise<{ code?: string; message: string } | null> {
+  await db.query("SAVEPOINT attempt");
+  try {
+    await db.query(sql, params);
+    await db.query("RELEASE SAVEPOINT attempt");
+    return null;
+  } catch (error) {
+    await db.query("ROLLBACK TO SAVEPOINT attempt");
+    return error as { code?: string; message: string };
+  }
+}
+
+export async function count(db: pg.PoolClient, sql: string, params: unknown[] = []) {
+  const { rows } = await db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM (${sql}) q`,
+    params,
+  );
+  return rows[0].n;
+}

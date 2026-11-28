@@ -8,6 +8,10 @@ import { fakeConfiguration } from "./oidc-mock";
 vi.mock("openid-client", async (importOriginal) =>
   (await import("./oidc-mock")).mockOpenIdClient(importOriginal),
 );
+// The real user sync is tested against PostgreSQL in tests/db/user-sync.test.ts.
+vi.mock("@/server/users/sync", () => ({ syncUserFromCognito: vi.fn() }));
+
+const DB_USER_ID = "00000000-0000-4000-8000-0000000000ff";
 
 const flow = {
   state: "state-123",
@@ -25,8 +29,10 @@ async function flowCookie() {
 async function load() {
   const oidc = await import("openid-client");
   vi.mocked(oidc.discovery).mockResolvedValue(fakeConfiguration(oidc));
+  const sync = await import("@/server/users/sync");
+  vi.mocked(sync.syncUserFromCognito).mockResolvedValue({ id: DB_USER_ID });
   const route = await import("@/app/auth/callback/route");
-  return { oidc, GET: route.GET };
+  return { oidc, sync, GET: route.GET };
 }
 
 beforeEach(() => {
@@ -64,11 +70,43 @@ describe("GET /auth/callback", () => {
     expect(cookies[SESSION_COOKIE].raw).toMatch(/HttpOnly/i);
     expect(cookies[SESSION_COOKIE].raw).toMatch(/SameSite=lax/i);
     const session = await readSession(makeJar({ [SESSION_COOKIE]: cookies[SESSION_COOKIE].value }));
-    expect(session?.user).toEqual(TEST_USER);
+    expect(session?.user).toEqual({ ...TEST_USER, dbUserId: DB_USER_ID });
     expect(session?.refreshToken).toBe("rt-abc");
 
     // One-time flow cookie is deleted.
     expect(cookies[FLOW_COOKIE].raw).toMatch(/Max-Age=0/);
+  });
+
+  it("syncs the user from the verified ID token claims (matched by sub)", async () => {
+    const { oidc, sync, GET } = await load();
+    vi.mocked(oidc.authorizationCodeGrant).mockResolvedValue(
+      fakeTokens({
+        refreshToken: "rt",
+        claims: { sub: TEST_USER.sub, email: TEST_USER.email, email_verified: true, name: "N" },
+      }),
+    );
+    await GET(
+      makeRequest("/auth/callback?code=c&state=state-123", { cookies: await flowCookie() }),
+    );
+    expect(sync.syncUserFromCognito).toHaveBeenCalledWith({
+      sub: TEST_USER.sub,
+      email: TEST_USER.email,
+      email_verified: true,
+      name: "N",
+    });
+  });
+
+  it("does not sign the user in if the user sync fails", async () => {
+    const { oidc, sync, GET } = await load();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(oidc.authorizationCodeGrant).mockResolvedValue(fakeTokens({ refreshToken: "rt" }));
+    vi.mocked(sync.syncUserFromCognito).mockRejectedValue(new Error("database down"));
+
+    const res = await GET(
+      makeRequest("/auth/callback?code=c&state=state-123", { cookies: await flowCookie() }),
+    );
+    expect(res.headers.get("location")).toBe("http://localhost:3000/auth/error?reason=failed");
+    expect(setCookies(res)[SESSION_COOKIE]).toBeUndefined();
   });
 
   it("builds the callback URL from the app URL, not the Host header", async () => {

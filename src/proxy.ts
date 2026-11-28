@@ -50,5 +50,6 @@ function redirectToLogin(request: NextRequest) {
 
 export const config = {
   // Every protected area of the app. Add new protected sections here.
-  matcher: ["/dashboard/:path*", "/profile/:path*"],
+  // (Convenience redirect only: each page/action still checks access on the server.)
+  matcher: ["/dashboard/:path*", "/profile/:path*", "/orgs/:path*", "/org/:path*", "/admin/:path*"],
 };
