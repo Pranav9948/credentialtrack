@@ -33,7 +33,7 @@ src/
     org/[slug]/        /org/<slug>/dashboard, /org/<slug>/members (tenant pages)
     admin/             /admin (Platform Admin only)
     access/            "Access denied" and "Organization suspended" pages
-    api/health/        GET /api/health -> { "status": "ok" }
+    api/health/        GET /api/health (liveness), GET /api/health/ready (database readiness)
     api/v1/            Versioned JSON API (see "API" below)
   components/          Reusable UI (header, organization list, invitations)
   lib/env.ts           Public settings (NEXT_PUBLIC_*), validated with zod
@@ -336,6 +336,54 @@ application never does: `organizations.created_by_user_id`, `invitations.invited
 (open invitations are covered by a partial index). Revisit them if deletion is ever added. An
 allowlist entry that becomes unnecessary is reported, so the list cannot go stale.
 
+## Database connections and health checks
+
+### Health endpoints (public, no sign-in)
+
+| Endpoint                | Meaning                            | Response                                                                                            |
+| ----------------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `GET /api/health`       | **Liveness**: the process runs     | `200 {"status":"ok",...}`. Never touches the database (a database outage must not restart the app). |
+| `GET /api/health/ready` | **Readiness**: may receive traffic | `200 {"status":"ready",...}` or `503 {"status":"unavailable",...}`                                  |
+
+The readiness check runs `SELECT 1` on **its own short-lived connection** (never the app pool)
+with a real **2-second limit**: the connection attempt, the query (cancelled by PostgreSQL via
+`statement_timeout`) and the connection itself (force-closed) are all bounded, so slow checks can
+never use up pool connections. Requests arriving while a check runs share it. The response never
+contains hosts, users, error messages or timings; the reason (e.g. `timeout`, `ECONNREFUSED`,
+`28P01`) is logged with the request ID.
+
+### Connection pool ([`src/server/db/client.ts`](src/server/db/client.ts))
+
+| Setting                               | Value                          | Why                                                                         |
+| ------------------------------------- | ------------------------------ | --------------------------------------------------------------------------- |
+| `max`                                 | 10 (`DATABASE_POOL_MAX`, 1-50) | Per server process; keep processes x max below the database limit           |
+| `connectionTimeoutMillis`             | 5 s                            | Fail fast when the database is unreachable                                  |
+| `idleTimeoutMillis`                   | 30 s                           | Close unused connections                                                    |
+| `statement_timeout`                   | 10 s                           | A runaway query fails (500 "took too long") instead of holding a connection |
+| `idle_in_transaction_session_timeout` | 15 s                           | A transaction left open is ended by PostgreSQL and its locks released       |
+
+The timeouts apply to the app role's connections only (not to migrations). A query that truly
+needs longer can raise its own limit inside its transaction (`SET LOCAL statement_timeout`).
+
+When PostgreSQL drops a connection (restart, network problem, idle-in-transaction timeout), pg
+raises an `'error'` event; every pooled connection and the pool have a listener, so this is
+logged ("Database connection lost") and the connection replaced, instead of crashing the process.
+
+### Shutdown
+
+`next start` already shuts down gracefully: on `SIGTERM`/`SIGINT` it stops accepting
+connections, waits for requests in progress, then exits, and PostgreSQL closes the connections.
+There is deliberately **no custom signal handler** (closing the pool earlier would break requests
+that are still finishing). `closeDb()` exists for tests and scripts. Deployment-dependent:
+
+- **Serverless** (e.g. Vercel, AWS Lambda): no shutdown signal and one pool per instance - use a
+  small `DATABASE_POOL_MAX` and a connection pooler (e.g. RDS Proxy).
+- **Own Node server / `NEXT_MANUAL_SIG_HANDLE`**: drain requests first, then call `closeDb()`.
+- **Docker**: the dev image runs `npm` as the main process, so `docker stop` may wait up to 10 s;
+  a production image should run `node` directly (or use `init: true`).
+- **Managed PostgreSQL in production**: also configure TLS (`sslmode`), TCP keepalive and
+  connection recycling (failover, password rotation) - not needed for local development.
+
 ## Getting started
 
 ### Prerequisites
@@ -470,7 +518,7 @@ every pull request:
 1. **App**: install, format check, lint, type check, migration checks
    (`db:check:migrations`), then a **PostgreSQL 17 service container**: random per-run passwords for the owner and app roles (masked in logs),
    `db:bootstrap` (same script as local), migrations (owner role), `db:check`, all tests as
-   `credentialtrack_app`, then build and the `/api/health` smoke test.
+   `credentialtrack_app`, then build and the `/api/health` + `/api/health/ready` smoke test.
 2. **Infrastructure**: install, type check, `cdk synth` (no AWS credentials; never deploys)
 3. **Docker**: build the development image
 

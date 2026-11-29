@@ -132,7 +132,7 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Smoke test (/api/health)
+      - name: Smoke test (/api/health, /api/health/ready)
         run: |
           npm run start -- --port 3000 &
           for i in $(seq 1 30); do
@@ -140,8 +140,12 @@ jobs:
             sleep 1
           done
           response=$(curl -fsS http://localhost:3000/api/health)
-          echo "Response: $response"
+          echo "Liveness: $response"
           echo "$response" | grep -q '"status":"ok"' || { echo "Health check did not return status ok"; exit 1; }
+          # Readiness: the built app reaches PostgreSQL as the restricted app role (DATABASE_URL).
+          ready=$(curl -fsS http://localhost:3000/api/health/ready)
+          echo "Readiness: $ready"
+          echo "$ready" | grep -q '"status":"ready"' || { echo "Readiness check did not return status ready"; exit 1; }
 
   infra:
     name: Infrastructure (CDK) checks

@@ -86,6 +86,37 @@ export function getDatabaseUrl(): string {
   return cachedDatabaseUrl;
 }
 
+/** Connections per server process when DATABASE_POOL_MAX is not set. */
+export const DEFAULT_DATABASE_POOL_MAX = 10;
+
+const poolMaxSchema = z
+  .string()
+  .regex(/^\d+$/, { message: "Must be a whole number" })
+  .transform(Number)
+  .pipe(
+    z.number().min(1, { message: "Must be at least 1" }).max(50, { message: "Must be at most 50" }),
+  );
+
+let cachedPoolMax: number | undefined;
+
+/**
+ * Size of the database connection pool (per server process). Optional: defaults to 10.
+ * Size it so that (server processes x DATABASE_POOL_MAX) stays below the database's limit.
+ */
+export function getDatabasePoolMax(): number {
+  if (cachedPoolMax !== undefined) return cachedPoolMax;
+
+  const raw = process.env.DATABASE_POOL_MAX?.trim();
+  if (!raw) return (cachedPoolMax = DEFAULT_DATABASE_POOL_MAX);
+
+  const parsed = poolMaxSchema.safeParse(raw);
+  if (!parsed.success) {
+    logger.error({ problems: z.prettifyError(parsed.error) }, "Invalid DATABASE_POOL_MAX");
+    throw new Error("Invalid DATABASE_POOL_MAX: use a whole number from 1 to 50 (default 10).");
+  }
+  return (cachedPoolMax = parsed.data);
+}
+
 /** AWS region of the user pool, taken from the issuer URL (e.g. "ap-southeast-2"). */
 export function getCognitoRegion(): string {
   return new URL(getServerEnv().COGNITO_ISSUER_URL).hostname.split(".")[1];
