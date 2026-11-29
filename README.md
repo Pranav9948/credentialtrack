@@ -345,7 +345,9 @@ Rules (checked by the service for clear messages, and again by PostgreSQL):
 
 ### Enrollments
 
-An **enrollment** is a learner's place in a cohort. Rows are never deleted.
+An **enrollment** is a learner's place in a cohort. Rows are never deleted. To find the `userId`
+to enrol, staff (`members:view`) use `GET /api/v1/orgs/{slug}/members?role=learner`, which returns
+`[{ userId, name, email, role, status }]` (`role` is optional; learners get 403).
 
 | Method and path                                                | Permission         | Notes                                                |
 | -------------------------------------------------------------- | ------------------ | ---------------------------------------------------- |

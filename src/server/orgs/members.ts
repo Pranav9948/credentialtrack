@@ -34,7 +34,10 @@ export class MemberActionError extends AppError {
   }
 }
 
-const ctx = (access: OrgAccess) => ({ userId: access.user.id, organizationId: access.org.id });
+/** The checked caller: only the verified user and organization ids are needed (OrgAccess fits). */
+type CheckedCaller = { user: { id: string }; org: { id: string } };
+
+const ctx = (access: CheckedCaller) => ({ userId: access.user.id, organizationId: access.org.id });
 const canManageOwners = (access: OrgAccess) => hasPermission(access.role, "members:manage-owners");
 
 /**
@@ -78,7 +81,7 @@ export interface MemberRow {
 }
 
 /** Members of the current organization (requires members:view). */
-export async function listMembers(access: OrgAccess): Promise<MemberRow[]> {
+export async function listMembers(access: CheckedCaller): Promise<MemberRow[]> {
   const rows = await withDbContext(ctx(access), (tx) =>
     tx
       .select({
@@ -95,6 +98,45 @@ export async function listMembers(access: OrgAccess): Promise<MemberRow[]> {
       .orderBy(asc(memberships.role), asc(users.name)),
   );
   return rows.map((r) => ({ ...r, isSelf: r.userId === access.user.id }));
+}
+
+/** API view of a member (GET /api/v1/orgs/{slug}/members): exactly these fields. */
+export interface ApiMember {
+  userId: string;
+  name: string;
+  email: string | null;
+  role: MemberRole;
+  status: "active" | "disabled";
+}
+
+export const memberListQuerySchema = z
+  .object({
+    role: z
+      .enum(MEMBER_ROLES, {
+        message: "Role must be owner, admin, coordinator, assessor or learner.",
+      })
+      .optional(),
+  })
+  .strict();
+
+/**
+ * Members for the API, optionally only one role (e.g. learners, to find the userId to enrol).
+ * Reuses listMembers (same RLS context and organization filter); returns only the public fields.
+ */
+export async function listMembersForApi(
+  caller: CheckedCaller,
+  role?: MemberRole,
+): Promise<ApiMember[]> {
+  const rows = await listMembers(caller);
+  return rows
+    .filter((r) => role === undefined || r.role === role)
+    .map(({ userId, name, email, role: memberRole, status }) => ({
+      userId,
+      name,
+      email,
+      role: memberRole,
+      status,
+    }));
 }
 
 export interface InvitationRow {
