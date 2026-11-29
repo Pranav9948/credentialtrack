@@ -34,16 +34,20 @@ src/
     admin/             /admin (Platform Admin only)
     access/            "Access denied" and "Organization suspended" pages
     api/health/        GET /api/health -> { "status": "ok" }
+    api/v1/            Versioned JSON API (see "API" below)
   components/          Reusable UI (header, organization list, invitations)
   lib/env.ts           Public settings (NEXT_PUBLIC_*), validated with zod
   server/              Server-only code (never sent to the browser)
     env.ts             Server settings and secrets, validated with zod
+    errors.ts          Shared error types and the database-error translator
+    log/               Structured JSON logging (Pino), secret redaction, request IDs
+    api/               apiRoute() wrapper for /api/v1 route handlers
     auth/              Sessions, cookies, OIDC client, token refresh, redirects
     db/                Drizzle schema, connection pool, withDbContext() (RLS context)
     authz/             Permission matrix, requireOrgPermission(), requirePlatformAdmin()
     orgs/              Organizations, members, invitations
     admin/             Platform Admin operations
-    users/             User sync at sign-in
+    users/             User sync at sign-in, "who am I" (getMe)
   proxy.ts             "Door guard" for protected routes
 drizzle/               SQL migrations (tables generated; RLS policies hand-written)
 scripts/db/            Database setup, checks and the Platform Admin grant script
@@ -217,6 +221,76 @@ Recorded in the same transaction as the change: `organization.created`,
 `invitation.revoked`, `invitation.accepted`, `membership.role_changed` (from/to),
 `membership.removed` and `admin.members_viewed`. The application can only add events, never
 change or delete them.
+
+## API
+
+JSON endpoints live under `/api/v1`. Each one is a few lines in `src/app/api/v1/**/route.ts` built
+with `apiRoute()` (`src/server/api/handler.ts`); the business logic lives in `src/server` services,
+which Server Actions can use too.
+
+**Responses**
+
+```jsonc
+// success
+{ "data": { ... } }
+// error (no stack traces, SQL or internal details - ever)
+{ "error": { "code": "NOT_FOUND", "message": "Organization not found.", "requestId": "..." } }
+// validation error: also "fieldErrors": { "org": "Invalid organization." }
+```
+
+| Code                | Status | Meaning                                                       |
+| ------------------- | ------ | ------------------------------------------------------------- |
+| `VALIDATION_FAILED` | 400    | Invalid query, parameters or body (unknown fields rejected)   |
+| `UNAUTHENTICATED`   | 401    | Not signed in, session expired, or renewal refused            |
+| `FORBIDDEN`         | 403    | Role lacks the permission, organization suspended, cross-site |
+| `NOT_FOUND`         | 404    | Not found - including organizations you are not a member of   |
+| `CONFLICT`          | 409    | Duplicate, or changed by someone else at the same time        |
+| `RULE_VIOLATION`    | 422    | A business rule refused the change                            |
+| `INTERNAL`          | 500    | Unexpected error (details only in the server log)             |
+
+Every response has an `x-request-id` header (also in error bodies) that matches the server log
+lines for that request, and `Cache-Control: no-store`.
+
+**What `apiRoute()` does for every request**
+
+1. Request ID (a safe incoming `x-request-id` is reused, otherwise a new one is created).
+2. Same-origin check for `POST`/`PUT`/`PATCH`/`DELETE` (CSRF protection).
+3. Session: reads the encrypted session cookie and renews the access token silently when it is
+   about to expire (the renewed cookie is sent on success **and** error responses). Problems give
+   a JSON 401 and, if renewal was refused, delete the cookie - API requests are never redirected.
+4. Zod validation of route parameters, query and JSON body (`application/json`, max 64 KB).
+5. Organization context (optional): the same Stage 5 check as the pages - active membership,
+   organization not suspended, role has the permission. Platform Admins get no exception.
+6. The handler; services use `withDbContext()` so row-level security applies to every query.
+7. One log line per request (method, route, status, duration, user/org ids) - never cookies,
+   tokens, session contents, request bodies or query values.
+
+### `GET /api/v1/me`
+
+The signed-in user and their organizations. `?org=<slug>` also returns that organization as
+`activeOrganization` (404 if you are not an active member, 403 if it is suspended).
+
+```json
+{
+  "data": {
+    "user": { "id": "…", "email": "priya@example.com", "name": "Priya", "isPlatformAdmin": false },
+    "organizations": [
+      {
+        "id": "…",
+        "slug": "northwind",
+        "name": "Northwind Training",
+        "status": "active",
+        "role": "coordinator",
+        "permissions": ["org:view", "members:view", "programs:manage", "…"]
+      }
+    ],
+    "activeOrganization": null
+  }
+}
+```
+
+User details are read fresh from the database. Suspended organizations are listed with no
+permissions. `isPlatformAdmin` is information for the UI only; it grants nothing by itself.
 
 ## Getting started
 
