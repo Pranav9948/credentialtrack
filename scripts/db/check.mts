@@ -62,6 +62,7 @@ try {
     "programs",
     "cohorts",
     "enrollments",
+    "hour_entries",
   ];
   const rls = await client.query(
     `SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class

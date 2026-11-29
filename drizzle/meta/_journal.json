@@ -64,6 +64,13 @@
       "when": 1795968042576,
       "tag": "0008_enrollments",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795971256564,
+      "tag": "0009_hour_entries",
+      "breakpoints": true
     }
   ]
 }

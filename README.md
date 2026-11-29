@@ -7,8 +7,8 @@ training hours, assessments, eligibility, certificates and evidence packs.
 
 **Current status:** project setup (Stage 3), authentication (Stage 4) and multi-tenancy with
 role-based access control (Stage 5) are complete. Stage 6 (backend foundation) is in progress:
-the JSON API with programs, cohorts and enrollments exists; training hours, assessments and
-certificates are not built yet.
+the JSON API with programs, cohorts, enrollments and training hours exists; assessments,
+eligibility and certificates are not built yet.
 
 ## Tech stack
 
@@ -49,7 +49,7 @@ src/
     orgs/              Organizations, members, invitations
     admin/             Platform Admin operations
     users/             User sync at sign-in, "who am I" (getMe)
-    training/          Programs, cohorts (Stage 6.5) and enrollments (Stage 6.6)
+    training/          Programs, cohorts (6.5), enrollments (6.6) and hour entries (6.7)
   proxy.ts             "Door guard" for protected routes
 drizzle/               SQL migrations (tables generated; RLS policies hand-written)
 scripts/db/            Database setup, checks and the Platform Admin grant script
@@ -163,6 +163,8 @@ Stage 5 uses the organization and member permissions; the others are reserved fo
 | View all enrollments                                  |  ✅   |  ✅   |     ✅      |    ✅    |         |
 | Enrol, withdraw and complete learners                 |  ✅   |  ✅   |     ✅      |          |         |
 | View own enrollments (and their cohorts and programs) |       |       |             |          |   ✅    |
+| Log, edit and withdraw own training hours             |       |       |             |          |   ✅    |
+| Approve or reject training hours (never your own)     |  ✅   |  ✅   |     ✅      |    ✅    |         |
 
 Learners see a cohort and its program only through an **active or completed** enrollment made
 during their **current** membership (withdrawn enrollments, and anything from an earlier
@@ -373,6 +375,63 @@ Rules (checked by the service for clear messages, and again by PostgreSQL):
 - Audited: `enrollment.created`, `enrollment.completed`, `enrollment.withdrawn` (with the reason;
   never the note). Automatic withdrawals are audited by the database, with the person who removed
   the member or cancelled the cohort as the actor.
+
+### Training hours
+
+A learner logs training time (an **hour entry**) against their own enrollment; staff approve or
+reject it. Nothing is deleted.
+
+| Method and path (under `/api/v1/orgs/{slug}`)    | Permission         | Notes                                               |
+| ------------------------------------------------ | ------------------ | --------------------------------------------------- |
+| `GET  /my/enrollments/{enrollmentId}/hours`      | `hours:submit-own` | Own entries + `{ approvedMinutes, pendingMinutes }` |
+| `POST /my/enrollments/{enrollmentId}/hours`      | `hours:submit-own` | `{ activityDate, minutes, description }` -> 201     |
+| `PATCH /my/hours/{entryId}`                      | `hours:submit-own` | `{ activityDate?, minutes?, description? }`         |
+| `POST /my/hours/{entryId}/withdraw`              | `hours:submit-own` | No body                                             |
+| `GET  /enrollments/{enrollmentId}/hours?status=` | `enrollments:view` | All entries + totals                                |
+| `GET  /cohorts/{cohortId}/hours?status=`         | `hours:approve`    | Review queue (default `submitted`), oldest first    |
+| `GET  /hours/{entryId}`                          | `enrollments:view` |                                                     |
+| `POST /hours/{entryId}/approve`                  | `hours:approve`    | `{}` or `{ "note": "..." }`                         |
+| `POST /hours/{entryId}/reject`                   | `hours:approve`    | `{ "note": "..." }` (required)                      |
+
+- **Logging:** only on the learner's **own active** enrollment of an **active** cohort, made
+  during their current membership. `minutes`: whole number 1-720. `activityDate`: within the
+  cohort's dates and at most one day after today's UTC date (organizations have no time zone yet).
+- **Statuses:** `submitted` -> `approved` | `rejected` (note required; final - the learner submits
+  a new entry) | `withdrawn` (by the learner). Final entries never change.
+- **Totals** are calculated, never stored: `approvedMinutes` = approved entries,
+  `pendingMinutes` = **submitted** entries only.
+- **Nobody reviews their own hours** - also a learner later promoted to assessor. Refused by the
+  service, the database functions, the guard trigger and a CHECK constraint.
+- Withdrawing the enrollment or removing the member changes no entries: staff can still review
+  pending ones; the learner keeps read-only access while still a member, but never to entries
+  from an earlier membership.
+- Review notes are visible to the learner on their own entry. Audited: `hours.submitted`,
+  `hours.updated` (changed field names), `hours.withdrawn`, `hours.approved`, `hours.rejected` -
+  never the description or the note.
+- **The app database role cannot UPDATE hour entries at all.** Edits, withdrawals and reviews
+  run through security-definer functions (`app.hours_edit`, `app.hours_withdraw`,
+  `app.hours_review`) that check the caller themselves and lock rows in the order below.
+
+### Lock order (rule for every training table)
+
+Rows are always locked in this order, never backwards, so concurrent requests cannot deadlock:
+
+1. membership row (member removal) -> 2. advisory lock per (organization, learner) (enrolling,
+   member removal) -> 3. **cohort** -> 4. **enrollment** -> 5. **hour entry**.
+
+| Operation                         | Locks                                                                |
+| --------------------------------- | -------------------------------------------------------------------- |
+| Log hours (INSERT + guard)        | cohort -> enrollment                                                 |
+| Edit / withdraw an entry          | cohort -> enrollment -> entry (`app.lock_for_hours`, then the entry) |
+| Approve / reject                  | entry only                                                           |
+| Withdraw / complete an enrollment | enrollment                                                           |
+| Remove a member                   | membership -> advisory -> enrollments                                |
+| Cancel a cohort                   | cohort -> its enrollments                                            |
+| Enrol a learner                   | advisory -> cohort                                                   |
+
+New tables (assessments, certificates) must fit into this order. Existing rows of a table whose
+changes need parent locks must be changed only through definer functions that take the parent
+locks first - a plain `UPDATE` locks the row before any trigger runs.
 
 ## Database migrations
 
@@ -611,7 +670,7 @@ was skipped or any `tests/db/*.test.ts` file ran no tests. CI does not use any l
 
 ## Known limitations and production considerations
 
-- **Tenant tables** (programs, cohorts and enrollments now; hours, assessments, certificates
+- **Tenant tables** (programs, cohorts, enrollments and hour entries now; assessments, certificates
   later) must use the same membership helpers in their RLS policies (so suspension is enforced)
   and must **not** include a Platform Admin exception - admins have no access to training or
   compliance data. New tables must be locked down in the **same** migration that creates them:

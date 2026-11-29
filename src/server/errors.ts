@@ -155,6 +155,18 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
     "Completed or withdrawn enrollments cannot be changed.",
   "Withdrawal details can only be set when withdrawing":
     "Withdrawal details can only be set when withdrawing.",
+  // Stage 6.7: app.hour_entries_guard() and the hours_* functions (drizzle/0009_hour_entries.sql)
+  "A new hour entry must be submitted": "A new hour entry must be submitted.",
+  "Hours can only be logged for active enrollments in active cohorts":
+    "Hours can only be logged for active enrollments in active cohorts.",
+  "The activity date must be within the cohort dates and not in the future":
+    "The activity date must be within the cohort dates and not in the future.",
+  "Only submitted hour entries can be changed": "Only submitted hour entries can be changed.",
+  "A reason is required to reject hours": "A reason is required to reject hours.",
+  "Review notes can only be set when reviewing": "Review notes can only be set when reviewing.",
+  "Hour entry details cannot be changed when withdrawing or reviewing":
+    "Hour entry details cannot be changed when withdrawing or reviewing.",
+  "A review must approve or reject": "A review must approve or reject.",
 };
 
 /**

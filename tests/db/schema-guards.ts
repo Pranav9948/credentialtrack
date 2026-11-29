@@ -129,6 +129,9 @@ export const FK_INDEX_ALLOWLIST: Readonly<Record<string, string>> = {
     "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
   enrollments_withdrawn_by_user_id_users_id_fk:
     "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 6.7
+  hour_entries_reviewed_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
 };
 
 /** True if a valid, non-partial index starts with exactly the FK's columns (any order). */
@@ -315,6 +318,21 @@ export const EXPECTED_INDEXES: readonly ExpectedIndex[] = [
     columns: ["user_id", "organization_id"],
     unique: false,
     usedBy: "covers user_id FK; listMyEnrollments; member-removal trigger; learner access helper",
+  },
+  // Stage 6.7: hour entries
+  {
+    table: "enrollments",
+    name: "enrollments_org_id_user_key",
+    columns: ["organization_id", "id", "user_id"],
+    unique: true,
+    usedBy: "target of hour_entries_enrollment_fk (organization + enrollment + learner must match)",
+  },
+  {
+    table: "hour_entries",
+    name: "hour_entries_enrollment_idx",
+    columns: ["organization_id", "enrollment_id", "learner_user_id"],
+    unique: false,
+    usedBy: "covers hour_entries_enrollment_fk; per-enrollment lists and totals; review queue",
   },
 ];
 

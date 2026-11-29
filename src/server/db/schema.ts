@@ -6,6 +6,7 @@ import {
   date,
   foreignKey,
   index,
+  integer,
   jsonb,
   pgEnum,
   pgTable,
@@ -363,6 +364,9 @@ export const enrollments = pgTable(
       .where(sql`${t.status} IN ('active', 'completed')`),
     // Covers user_id's foreign key; "my enrollments"; member removal; learner access checks.
     index("enrollments_user_org_idx").on(t.userId, t.organizationId),
+    // Target of hour_entries' three-column foreign key (Stage 6.7): an hour entry's organization,
+    // enrollment AND learner must all match one enrollment row.
+    unique("enrollments_org_id_user_key").on(t.organizationId, t.id, t.userId),
     check(
       "enrollments_lifecycle",
       sql`(${t.status} = 'active'
@@ -379,6 +383,74 @@ export const enrollments = pgTable(
     check(
       "enrollments_note_length",
       sql`${t.withdrawalNote} IS NULL OR char_length(${t.withdrawalNote}) <= 500`,
+    ),
+  ],
+);
+
+// -------------------------------------------------------------------------- hour_entries
+// Stage 6.7. Training time a learner logs against their own enrollment; staff approve or reject.
+// Existing entries change ONLY through security-definer functions (app.hours_edit,
+// app.hours_withdraw, app.hours_review in drizzle/0009_hour_entries.sql): the app role has no
+// UPDATE privilege, so every change takes its locks in the documented order.
+
+export const HOUR_ENTRY_STATUSES = ["submitted", "approved", "rejected", "withdrawn"] as const;
+export type HourEntryStatus = (typeof HOUR_ENTRY_STATUSES)[number];
+export const hourEntryStatus = pgEnum("hour_entry_status", HOUR_ENTRY_STATUSES);
+
+export const hourEntries = pgTable(
+  "hour_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** organization + enrollment + learner must match ONE enrollment row (foreign key below). */
+    organizationId: uuid("organization_id").notNull(),
+    enrollmentId: uuid("enrollment_id").notNull(),
+    learnerUserId: uuid("learner_user_id").notNull(),
+    activityDate: date("activity_date", { mode: "string" }).notNull(),
+    minutes: integer("minutes").notNull(),
+    description: text("description").notNull(),
+    status: hourEntryStatus("status").notNull().default("submitted"),
+    /** reviewed_* and withdrawn_at: set by app.hour_entries_guard() only. */
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    reviewedByUserId: uuid("reviewed_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    reviewNote: text("review_note"),
+    withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "hour_entries_enrollment_fk",
+      columns: [t.organizationId, t.enrollmentId, t.learnerUserId],
+      foreignColumns: [enrollments.organizationId, enrollments.id, enrollments.userId],
+    }).onDelete("cascade"),
+    // Covers the foreign key above; per-enrollment lists and totals; the review queue (via
+    // enrollments_cohort_idx).
+    index("hour_entries_enrollment_idx").on(t.organizationId, t.enrollmentId, t.learnerUserId),
+    check("hour_entries_minutes_range", sql`${t.minutes} BETWEEN 1 AND 720`),
+    check(
+      "hour_entries_description_length",
+      sql`char_length(btrim(${t.description})) BETWEEN 1 AND 1000`,
+    ),
+    check(
+      "hour_entries_review_note_length",
+      sql`${t.reviewNote} IS NULL OR char_length(${t.reviewNote}) <= 1000`,
+    ),
+    check(
+      "hour_entries_lifecycle",
+      sql`(${t.status} = 'submitted' AND ${t.reviewedAt} IS NULL AND ${t.reviewedByUserId} IS NULL
+            AND ${t.reviewNote} IS NULL AND ${t.withdrawnAt} IS NULL)
+       OR (${t.status} = 'approved' AND ${t.reviewedAt} IS NOT NULL AND ${t.withdrawnAt} IS NULL)
+       OR (${t.status} = 'rejected' AND ${t.reviewedAt} IS NOT NULL AND ${t.withdrawnAt} IS NULL
+            AND ${t.reviewNote} IS NOT NULL AND btrim(${t.reviewNote}) <> '')
+       OR (${t.status} = 'withdrawn' AND ${t.withdrawnAt} IS NOT NULL AND ${t.reviewedAt} IS NULL
+            AND ${t.reviewedByUserId} IS NULL AND ${t.reviewNote} IS NULL)`,
+    ),
+    // Nobody reviews their own hours (also refused by the guard).
+    check(
+      "hour_entries_no_self_review",
+      sql`${t.reviewedByUserId} IS NULL OR ${t.reviewedByUserId} <> ${t.learnerUserId}`,
     ),
   ],
 );

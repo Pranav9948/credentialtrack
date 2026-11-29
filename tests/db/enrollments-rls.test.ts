@@ -210,7 +210,9 @@ describe.skipIf(!hasTestDatabase)("enrollments: RLS, rules and automation (app r
         "withdrawal_reason",
       ]);
       expect(await tablePrivileges("credentialtrack_rls", "cohorts")).toEqual(["SELECT"]);
-      expect(await updatableColumns("credentialtrack_rls", "cohorts")).toEqual([]);
+      // Stage 6.7: UPDATE (status) only so app.lock_for_hours can lock cohort rows FOR SHARE
+      // (no function updates cohorts; tests/db/hours-rls.test.ts checks).
+      expect(await updatableColumns("credentialtrack_rls", "cohorts")).toEqual(["status"]);
       const audit = await tablePrivileges("credentialtrack_rls", "audit_events");
       expect(audit).toContain("INSERT");
       expect(audit).not.toContain("UPDATE");
