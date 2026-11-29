@@ -7,7 +7,7 @@ training hours, assessments, eligibility, certificates and evidence packs.
 
 **Current status:** project setup (Stage 3), authentication (Stage 4) and multi-tenancy with
 role-based access control (Stage 5) are complete. Stage 6 (backend foundation) is in progress:
-the JSON API with programs and cohorts exists; enrollments, training hours, assessments and
+the JSON API with programs, cohorts and enrollments exists; training hours, assessments and
 certificates are not built yet.
 
 ## Tech stack
@@ -49,7 +49,7 @@ src/
     orgs/              Organizations, members, invitations
     admin/             Platform Admin operations
     users/             User sync at sign-in, "who am I" (getMe)
-    training/          Programs and cohorts (Stage 6.5)
+    training/          Programs, cohorts (Stage 6.5) and enrollments (Stage 6.6)
   proxy.ts             "Door guard" for protected routes
 drizzle/               SQL migrations (tables generated; RLS policies hand-written)
 scripts/db/            Database setup, checks and the Platform Admin grant script
@@ -151,19 +151,24 @@ The app refuses to start if `DATABASE_URL` uses the owner or a superuser account
 Defined in one place: [`src/server/authz/permissions.ts`](src/server/authz/permissions.ts).
 Stage 5 uses the organization and member permissions; the others are reserved for later stages.
 
-| Permission                                           | owner | admin | coordinator | assessor | learner |
-| ---------------------------------------------------- | :---: | :---: | :---------: | :------: | :-----: |
-| View organization                                    |  ✅   |  ✅   |     ✅      |    ✅    |   ✅    |
-| Update organization                                  |  ✅   |  ✅   |             |          |         |
-| View members                                         |  ✅   |  ✅   |     ✅      |    ✅    |         |
-| Manage members (invite, change role, remove)         |  ✅   |  ✅   |             |          |         |
-| Manage owners (grant, change, remove the owner role) |  ✅   |       |             |          |         |
-| View programs and cohorts                            |  ✅   |  ✅   |     ✅      |    ✅    |         |
-| Create and edit programs and cohorts                 |  ✅   |  ✅   |     ✅      |          |         |
+| Permission                                            | owner | admin | coordinator | assessor | learner |
+| ----------------------------------------------------- | :---: | :---: | :---------: | :------: | :-----: |
+| View organization                                     |  ✅   |  ✅   |     ✅      |    ✅    |   ✅    |
+| Update organization                                   |  ✅   |  ✅   |             |          |         |
+| View members                                          |  ✅   |  ✅   |     ✅      |    ✅    |         |
+| Manage members (invite, change role, remove)          |  ✅   |  ✅   |             |          |         |
+| Manage owners (grant, change, remove the owner role)  |  ✅   |       |             |          |         |
+| View programs and cohorts                             |  ✅   |  ✅   |     ✅      |    ✅    |         |
+| Create and edit programs and cohorts                  |  ✅   |  ✅   |     ✅      |          |         |
+| View all enrollments                                  |  ✅   |  ✅   |     ✅      |    ✅    |         |
+| Enrol, withdraw and complete learners                 |  ✅   |  ✅   |     ✅      |          |         |
+| View own enrollments (and their cohorts and programs) |       |       |             |          |   ✅    |
 
-Learners get no access to programs or cohorts until the Enrollments step (then: only the cohorts
-they are enrolled in). The program and cohort rules are enforced by the application **and** by
-row-level security; a test derives the expected database behavior from `permissions.ts`.
+Learners see a cohort and its program only through an **active or completed** enrollment made
+during their **current** membership (withdrawn enrollments, and anything from an earlier
+membership, never give access). They cannot enrol themselves. The training rules are enforced by
+the application **and** by row-level security; tests derive the expected database behavior from
+`permissions.ts`.
 
 Rules enforced by the application **and** by database guard triggers:
 
@@ -335,6 +340,39 @@ Rules (checked by the service for clear messages, and again by PostgreSQL):
 - Audited: `program.created`, `program.updated` (changed field names only), `program.archived`,
   `program.unarchived`, `cohort.created`, `cohort.updated`, `cohort.status_changed`.
 - Lists are not paginated (MVP); concurrent edits: the last write wins.
+
+### Enrollments
+
+An **enrollment** is a learner's place in a cohort. Rows are never deleted.
+
+| Method and path                                                | Permission         | Notes                                                |
+| -------------------------------------------------------------- | ------------------ | ---------------------------------------------------- |
+| `GET /api/v1/orgs/{slug}/cohorts/{cohortId}/enrollments`       | `enrollments:view` | `?status=active\|completed\|withdrawn`; oldest first |
+| `POST /api/v1/orgs/{slug}/cohorts/{cohortId}/enrollments`      | `learners:enroll`  | `{ userId }` -> 201                                  |
+| `GET /api/v1/orgs/{slug}/enrollments/{enrollmentId}`           | `enrollments:view` |                                                      |
+| `POST /api/v1/orgs/{slug}/enrollments/{enrollmentId}/withdraw` | `learners:enroll`  | Body `{}` or `{ "note": "..." }` (max 500)           |
+| `POST /api/v1/orgs/{slug}/enrollments/{enrollmentId}/complete` | `learners:enroll`  | No body                                              |
+| `GET /api/v1/orgs/{slug}/my/enrollments`                       | `records:view-own` | The learner's own history (every status)             |
+
+Rules (checked by the service for clear messages, and again by PostgreSQL):
+
+- Only **active members with the `learner` role** can be enrolled (non-members: 404), only into
+  `planned` or `active` cohorts of programs that are not archived (422).
+- At most one **active or completed** enrollment per learner per cohort (409); after a
+  withdrawal the learner can be enrolled again (a new row; the old one stays as history).
+- `active` -> `completed` or `withdrawn`. Completed and withdrawn enrollments are **frozen**.
+- The database records who and when, and the withdrawal reason: `staff` (normal withdrawal),
+  `membership_removed` or `cohort_cancelled`. The app cannot set the reason itself.
+- **Automatic withdrawals** (only _active_ enrollments; _completed_ ones are never changed):
+  removing a member from the organization (by any path, including leaving), and cancelling a
+  cohort. Completing a cohort, changing a role or disabling a membership withdraws nothing.
+- Learners whose membership was removed appear in staff views as `learner: null` with their
+  `userId` (no copy of their name is stored).
+- In `/my/enrollments`, `cohort` and `program` are filled in only where the learner currently has
+  access (see above), otherwise `null`. The withdrawal note is shown to staff only.
+- Audited: `enrollment.created`, `enrollment.completed`, `enrollment.withdrawn` (with the reason;
+  never the note). Automatic withdrawals are audited by the database, with the person who removed
+  the member or cancelled the cohort as the actor.
 
 ## Database migrations
 
@@ -573,7 +611,7 @@ was skipped or any `tests/db/*.test.ts` file ran no tests. CI does not use any l
 
 ## Known limitations and production considerations
 
-- **Tenant tables** (programs and cohorts now; enrollments, hours, assessments, certificates
+- **Tenant tables** (programs, cohorts and enrollments now; hours, assessments, certificates
   later) must use the same membership helpers in their RLS policies (so suspension is enforced)
   and must **not** include a Platform Admin exception - admins have no access to training or
   compliance data. New tables must be locked down in the **same** migration that creates them:

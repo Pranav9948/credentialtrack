@@ -294,6 +294,8 @@ export const cohorts = pgTable(
       columns: [t.organizationId, t.programId],
       foreignColumns: [programs.organizationId, programs.id],
     }).onDelete("cascade"),
+    // Target of the enrollments' two-column foreign key (Stage 6.6).
+    unique("cohorts_organization_id_id_key").on(t.organizationId, t.id),
     // Name rule; also covers the foreign key above and "list a program's cohorts".
     uniqueIndex("cohorts_program_name_key").on(t.organizationId, t.programId, t.name),
     check(
@@ -301,5 +303,82 @@ export const cohorts = pgTable(
       sql`char_length(btrim(${t.name}::text)) BETWEEN 1 AND 200 AND ${noControlChars(t.name)}`,
     ),
     check("cohorts_dates_ordered", sql`${t.endDate} >= ${t.startDate}`),
+  ],
+);
+
+// --------------------------------------------------------------------------- enrollments
+// Stage 6.6. A learner's place in a cohort. Rows are never deleted: they are completed or
+// withdrawn (history). Privileges, RLS, guard and automatic-withdrawal triggers are in the SAME
+// migration (drizzle/0008_enrollments.sql).
+
+export const ENROLLMENT_STATUSES = ["active", "completed", "withdrawn"] as const;
+export type EnrollmentStatus = (typeof ENROLLMENT_STATUSES)[number];
+export const enrollmentStatus = pgEnum("enrollment_status", ENROLLMENT_STATUSES);
+
+/** Set by the database only: "staff" for normal withdrawals, the others by trusted triggers. */
+export const WITHDRAWAL_REASONS = ["staff", "membership_removed", "cohort_cancelled"] as const;
+export type WithdrawalReason = (typeof WITHDRAWAL_REASONS)[number];
+export const withdrawalReason = pgEnum("enrollment_withdrawal_reason", WITHDRAWAL_REASONS);
+
+export const enrollments = pgTable(
+  "enrollments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Reaches organizations only through the cohort (two-column foreign key below). */
+    organizationId: uuid("organization_id").notNull(),
+    cohortId: uuid("cohort_id").notNull(),
+    /** The learner. No cascade: users are never deleted, and enrollment history must stay. */
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    status: enrollmentStatus("status").notNull().default("active"),
+    enrolledByUserId: uuid("enrolled_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    /** completed_* / withdrawn_* / withdrawal_reason: set by app.enrollments_guard() only. */
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    completedByUserId: uuid("completed_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+    withdrawnByUserId: uuid("withdrawn_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    withdrawalReason: withdrawalReason("withdrawal_reason"),
+    withdrawalNote: text("withdrawal_note"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "enrollments_cohort_fk",
+      columns: [t.organizationId, t.cohortId],
+      foreignColumns: [cohorts.organizationId, cohorts.id],
+    }).onDelete("cascade"),
+    // Covers the foreign key above; a cohort's enrollment list; cohort cancellation.
+    index("enrollments_cohort_idx").on(t.organizationId, t.cohortId),
+    // At most one active or completed enrollment per learner per cohort (re-enrol after withdrawal).
+    uniqueIndex("enrollments_open_learner_key")
+      .on(t.organizationId, t.cohortId, t.userId)
+      .where(sql`${t.status} IN ('active', 'completed')`),
+    // Covers user_id's foreign key; "my enrollments"; member removal; learner access checks.
+    index("enrollments_user_org_idx").on(t.userId, t.organizationId),
+    check(
+      "enrollments_lifecycle",
+      sql`(${t.status} = 'active'
+            AND ${t.completedAt} IS NULL AND ${t.completedByUserId} IS NULL
+            AND ${t.withdrawnAt} IS NULL AND ${t.withdrawnByUserId} IS NULL
+            AND ${t.withdrawalReason} IS NULL AND ${t.withdrawalNote} IS NULL)
+       OR (${t.status} = 'completed' AND ${t.completedAt} IS NOT NULL
+            AND ${t.withdrawnAt} IS NULL AND ${t.withdrawnByUserId} IS NULL
+            AND ${t.withdrawalReason} IS NULL AND ${t.withdrawalNote} IS NULL)
+       OR (${t.status} = 'withdrawn' AND ${t.withdrawnAt} IS NOT NULL
+            AND ${t.withdrawalReason} IS NOT NULL
+            AND ${t.completedAt} IS NULL AND ${t.completedByUserId} IS NULL)`,
+    ),
+    check(
+      "enrollments_note_length",
+      sql`${t.withdrawalNote} IS NULL OR char_length(${t.withdrawalNote}) <= 500`,
+    ),
   ],
 );

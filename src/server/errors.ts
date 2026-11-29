@@ -145,6 +145,16 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
   "That cohort status change is not allowed": "That cohort status change is not allowed.",
   "Completed or cancelled cohorts cannot be changed":
     "Completed or cancelled cohorts cannot be changed.",
+  // Stage 6.6: app.enrollments_guard() (drizzle/0008_enrollments.sql)
+  "A new enrollment must be active": "A new enrollment must be active.",
+  "Only learners can be enrolled": "Only learners can be enrolled.",
+  "This cohort is not open for new enrollments": "This cohort is not open for new enrollments.",
+  "Archived programs cannot receive new enrollments":
+    "Archived programs cannot receive new enrollments.",
+  "Completed or withdrawn enrollments cannot be changed":
+    "Completed or withdrawn enrollments cannot be changed.",
+  "Withdrawal details can only be set when withdrawing":
+    "Withdrawal details can only be set when withdrawing.",
 };
 
 /**

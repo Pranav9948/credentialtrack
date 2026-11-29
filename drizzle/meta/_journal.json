@@ -57,6 +57,13 @@
       "when": 1795940899650,
       "tag": "0007_programs_cohorts",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795968042576,
+      "tag": "0008_enrollments",
+      "breakpoints": true
     }
   ]
 }

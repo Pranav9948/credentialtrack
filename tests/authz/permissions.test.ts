@@ -24,6 +24,8 @@ const EXPECTED: Record<Permission, [boolean, boolean, boolean, boolean, boolean]
   // Stage 6.5: staff view programs/cohorts; learners not until the Enrollments step.
   "programs:view": [true, true, true, true, false],
   "cohorts:view": [true, true, true, true, false],
+  // Stage 6.6: staff view enrollments; learners see only their own (records:view-own).
+  "enrollments:view": [true, true, true, true, false],
   "programs:manage": [true, true, true, false, false],
   "cohorts:manage": [true, true, true, false, false],
   "learners:enroll": [true, true, true, false, false],

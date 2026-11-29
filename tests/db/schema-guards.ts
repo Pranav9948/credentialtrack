@@ -122,6 +122,13 @@ export const FK_INDEX_ALLOWLIST: Readonly<Record<string, string>> = {
     "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
   cohorts_created_by_user_id_users_id_fk:
     "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 6.6
+  enrollments_enrolled_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  enrollments_completed_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  enrollments_withdrawn_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
 };
 
 /** True if a valid, non-partial index starts with exactly the FK's columns (any order). */
@@ -276,6 +283,38 @@ export const EXPECTED_INDEXES: readonly ExpectedIndex[] = [
     columns: ["organization_id", "program_id", "name"],
     unique: true,
     usedBy: "cohort names unique per program; covers cohorts_program_fk; listCohorts",
+  },
+  // Stage 6.6: enrollments
+  {
+    table: "cohorts",
+    name: "cohorts_organization_id_id_key",
+    columns: ["organization_id", "id"],
+    unique: true,
+    usedBy:
+      "target of enrollments_cohort_fk (keeps an enrollment inside its cohort's organization)",
+  },
+  {
+    table: "enrollments",
+    name: "enrollments_cohort_idx",
+    columns: ["organization_id", "cohort_id"],
+    unique: false,
+    usedBy: "covers enrollments_cohort_fk; listCohortEnrollments; cohort cancellation trigger",
+  },
+  {
+    table: "enrollments",
+    name: "enrollments_open_learner_key",
+    columns: ["organization_id", "cohort_id", "user_id"],
+    unique: true,
+    predicate:
+      "(status = ANY (ARRAY['active'::enrollment_status, 'completed'::enrollment_status]))",
+    usedBy: "at most one active or completed enrollment per learner per cohort",
+  },
+  {
+    table: "enrollments",
+    name: "enrollments_user_org_idx",
+    columns: ["user_id", "organization_id"],
+    unique: false,
+    usedBy: "covers user_id FK; listMyEnrollments; member-removal trigger; learner access helper",
   },
 ];
 

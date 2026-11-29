@@ -8,13 +8,13 @@ import { MEMBER_ROLES, type MemberRole } from "@/server/db/schema";
  * hide buttons, but hiding is never the protection. Row-level security in PostgreSQL is
  * the second line of defense for the data itself.
  *
- * Stage 5 uses the org:* and members:* permissions, Stage 6.5 the programs:* and cohorts:*
- * permissions; the rest are defined now so later stages (enrollments, hours, assessments,
- * certificates, reports) simply use them.
+ * Stage 5 uses the org:* and members:* permissions, Stage 6.5 programs:* and cohorts:*, Stage 6.6
+ * enrollments:view, learners:enroll and records:view-own; the rest are defined now so later stages
+ * (hours, assessments, certificates, reports) simply use them.
  *
- * The programs/cohorts permissions are ALSO enforced by row-level security
- * (drizzle/0007_programs_cohorts.sql). tests/db/training-rls.test.ts derives the expected
- * database behavior from this matrix, so the two cannot drift apart.
+ * The training permissions are ALSO enforced by row-level security (drizzle/0007, 0008).
+ * tests/db/training-rls.test.ts and enrollments-rls.test.ts derive the expected database behavior
+ * from this matrix, so the two cannot drift apart.
  */
 export const PERMISSIONS = [
   "org:view",
@@ -25,6 +25,7 @@ export const PERMISSIONS = [
   "members:manage-owners",
   "programs:view",
   "cohorts:view",
+  "enrollments:view",
   "programs:manage",
   "cohorts:manage",
   "learners:enroll",
@@ -39,8 +40,15 @@ export const PERMISSIONS = [
 export type Permission = (typeof PERMISSIONS)[number];
 export { MEMBER_ROLES, type MemberRole };
 
-// Learners get no program/cohort access until the Enrollments step (then: their own cohorts).
-const STAFF_COMMON: Permission[] = ["org:view", "members:view", "programs:view", "cohorts:view"];
+// Learners see programs/cohorts only through their own enrollments (records:view-own, enforced by
+// the learner-access policies in drizzle/0008_enrollments.sql), never through these permissions.
+const STAFF_COMMON: Permission[] = [
+  "org:view",
+  "members:view",
+  "programs:view",
+  "cohorts:view",
+  "enrollments:view",
+];
 const MANAGE_TRAINING: Permission[] = [
   "programs:manage",
   "cohorts:manage",
