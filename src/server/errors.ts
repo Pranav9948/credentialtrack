@@ -139,6 +139,12 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
   "An organization must keep at least one active owner":
     "An organization must keep at least one active owner.",
   "Invitations can be valid for at most 30 days": "Invitations can be valid for at most 30 days.",
+  // Stage 6.5: app.cohorts_guard() (drizzle/0007_programs_cohorts.sql)
+  "Archived programs cannot receive new cohorts": "Archived programs cannot receive new cohorts.",
+  "A new cohort must start as planned or active": "A new cohort must start as planned or active.",
+  "That cohort status change is not allowed": "That cohort status change is not allowed.",
+  "Completed or cancelled cohorts cannot be changed":
+    "Completed or cancelled cohorts cannot be changed.",
 };
 
 /**

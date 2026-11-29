@@ -50,6 +50,13 @@
       "when": 1795849346475,
       "tag": "0006_suspension_and_admin_least_privilege",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795940899650,
+      "tag": "0007_programs_cohorts",
+      "breakpoints": true
     }
   ]
 }

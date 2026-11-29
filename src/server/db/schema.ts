@@ -3,12 +3,15 @@ import {
   boolean,
   check,
   customType,
+  date,
+  foreignKey,
   index,
   jsonb,
   pgEnum,
   pgTable,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -196,5 +199,107 @@ export const auditEvents = pgTable(
     ),
     check("audit_events_details_object", sql`jsonb_typeof(${t.details}) = 'object'`),
     check("audit_events_details_size", sql`pg_column_size(${t.details}) <= 8192`),
+  ],
+);
+
+// ======================================================================== Stage 6.5: training
+// Programs and cohorts. Row-level security, app-role privileges and guard triggers are
+// hand-written in the SAME migration (drizzle/0007_programs_cohorts.sql), so the tables never
+// exist without protection. Platform Admins have NO access (no exception in the policies).
+
+export const PROGRAM_STATUSES = ["active", "archived"] as const;
+export type ProgramStatus = (typeof PROGRAM_STATUSES)[number];
+export const programStatus = pgEnum("program_status", PROGRAM_STATUSES);
+
+/** Staff set the status; allowed transitions are enforced by app.cohorts_guard() (0007). */
+export const COHORT_STATUSES = ["planned", "active", "completed", "cancelled"] as const;
+export type CohortStatus = (typeof COHORT_STATUSES)[number];
+export const cohortStatus = pgEnum("cohort_status", COHORT_STATUSES);
+
+/** Text without control characters (newlines, tabs, NUL, ...). */
+const noControlChars = (column: unknown) => sql`${column}::text !~ '[[:cntrl:]]'`;
+
+// ------------------------------------------------------------------------------ programs
+
+/** A course an organization offers, e.g. "Certificate III in Individual Support". */
+export const programs = pgTable(
+  "programs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    /** Unique per organization, ignoring letter case (citext). */
+    name: citext("name").notNull(),
+    /** Optional short code, e.g. "CHC33021". Unique per organization when present. */
+    code: citext("code"),
+    description: text("description"),
+    status: programStatus("status").notNull().default("active"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    // Target of the cohorts' two-column foreign key (keeps cohorts inside the organization).
+    unique("programs_organization_id_id_key").on(t.organizationId, t.id),
+    uniqueIndex("programs_organization_name_key").on(t.organizationId, t.name),
+    uniqueIndex("programs_organization_code_key")
+      .on(t.organizationId, t.code)
+      .where(sql`${t.code} IS NOT NULL`),
+    check(
+      "programs_name_valid",
+      sql`char_length(btrim(${t.name}::text)) BETWEEN 1 AND 200 AND ${noControlChars(t.name)}`,
+    ),
+    check(
+      "programs_code_valid",
+      sql`${t.code} IS NULL OR (char_length(btrim(${t.code}::text)) BETWEEN 1 AND 50 AND ${noControlChars(t.code)})`,
+    ),
+    check(
+      "programs_description_length",
+      sql`${t.description} IS NULL OR char_length(${t.description}) <= 2000`,
+    ),
+  ],
+);
+
+// ------------------------------------------------------------------------------- cohorts
+
+/** One run / intake of a program, e.g. "March 2027 intake". */
+export const cohorts = pgTable(
+  "cohorts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /**
+     * Reaches organizations ONLY through the program (two-column foreign key below): the
+     * program must belong to this same organization, and deleting an organization cascades
+     * organization -> programs -> cohorts along a single path.
+     */
+    organizationId: uuid("organization_id").notNull(),
+    programId: uuid("program_id").notNull(),
+    /** Unique per program, ignoring letter case (citext). */
+    name: citext("name").notNull(),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    endDate: date("end_date", { mode: "string" }).notNull(),
+    status: cohortStatus("status").notNull().default("planned"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "cohorts_program_fk",
+      columns: [t.organizationId, t.programId],
+      foreignColumns: [programs.organizationId, programs.id],
+    }).onDelete("cascade"),
+    // Name rule; also covers the foreign key above and "list a program's cohorts".
+    uniqueIndex("cohorts_program_name_key").on(t.organizationId, t.programId, t.name),
+    check(
+      "cohorts_name_valid",
+      sql`char_length(btrim(${t.name}::text)) BETWEEN 1 AND 200 AND ${noControlChars(t.name)}`,
+    ),
+    check("cohorts_dates_ordered", sql`${t.endDate} >= ${t.startDate}`),
   ],
 );

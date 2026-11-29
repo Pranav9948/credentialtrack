@@ -6,8 +6,9 @@ training hours, assessments, eligibility, certificates and evidence packs.
 > Portfolio project. **Synthetic data only.**
 
 **Current status:** project setup (Stage 3), authentication (Stage 4) and multi-tenancy with
-role-based access control (Stage 5) are complete. Training features (programs, cohorts, hours,
-assessments, certificates) are not built yet.
+role-based access control (Stage 5) are complete. Stage 6 (backend foundation) is in progress:
+the JSON API with programs and cohorts exists; enrollments, training hours, assessments and
+certificates are not built yet.
 
 ## Tech stack
 
@@ -48,6 +49,7 @@ src/
     orgs/              Organizations, members, invitations
     admin/             Platform Admin operations
     users/             User sync at sign-in, "who am I" (getMe)
+    training/          Programs and cohorts (Stage 6.5)
   proxy.ts             "Door guard" for protected routes
 drizzle/               SQL migrations (tables generated; RLS policies hand-written)
 scripts/db/            Database setup, checks and the Platform Admin grant script
@@ -156,6 +158,12 @@ Stage 5 uses the organization and member permissions; the others are reserved fo
 | View members                                         |  ✅   |  ✅   |     ✅      |    ✅    |         |
 | Manage members (invite, change role, remove)         |  ✅   |  ✅   |             |          |         |
 | Manage owners (grant, change, remove the owner role) |  ✅   |       |             |          |         |
+| View programs and cohorts                            |  ✅   |  ✅   |     ✅      |    ✅    |         |
+| Create and edit programs and cohorts                 |  ✅   |  ✅   |     ✅      |          |         |
+
+Learners get no access to programs or cohorts until the Enrollments step (then: only the cohorts
+they are enrolled in). The program and cohort rules are enforced by the application **and** by
+row-level security; a test derives the expected database behavior from `permissions.ts`.
 
 Rules enforced by the application **and** by database guard triggers:
 
@@ -291,6 +299,42 @@ The signed-in user and their organizations. `?org=<slug>` also returns that orga
 
 User details are read fresh from the database. Suspended organizations are listed with no
 permissions. `isPlatformAdmin` is information for the UI only; it grants nothing by itself.
+
+### Programs and cohorts
+
+A **program** is a course an organization offers; a **cohort** is one run of it (for example
+"March 2027 intake"). The organization in the URL is verified like every organization page
+(active membership, organization not suspended, role has the permission) and only its
+database id is used afterwards. Another organization's program or cohort id answers **404**,
+exactly like an id that does not exist.
+
+| Method and path                                         | Permission        | Notes                                                |
+| ------------------------------------------------------- | ----------------- | ---------------------------------------------------- |
+| `GET /api/v1/orgs/{slug}/programs`                      | `programs:view`   | `?status=active` (default), `archived` or `all`      |
+| `POST /api/v1/orgs/{slug}/programs`                     | `programs:manage` | `{ name, code?, description? }` -> 201               |
+| `GET /api/v1/orgs/{slug}/programs/{programId}`          | `programs:view`   |                                                      |
+| `PATCH /api/v1/orgs/{slug}/programs/{programId}`        | `programs:manage` | Any of the fields; `status: "archived"` / `"active"` |
+| `GET /api/v1/orgs/{slug}/programs/{programId}/cohorts`  | `cohorts:view`    | Sorted by start date                                 |
+| `POST /api/v1/orgs/{slug}/programs/{programId}/cohorts` | `cohorts:manage`  | `{ name, startDate, endDate, status? }` -> 201       |
+| `GET /api/v1/orgs/{slug}/cohorts/{cohortId}`            | `cohorts:view`    |                                                      |
+| `PATCH /api/v1/orgs/{slug}/cohorts/{cohortId}`          | `cohorts:manage`  | name, dates, status                                  |
+
+Rules (checked by the service for clear messages, and again by PostgreSQL):
+
+- Program names are unique per organization and cohort names unique per program, ignoring
+  letter case; program codes (optional) are unique per organization. Duplicates answer 409.
+- Dates are `YYYY-MM-DD`; a cohort's end date cannot be before its start date.
+- Cohort status: a new cohort starts as `planned` or `active`; `planned` -> `active` or
+  `cancelled`; `active` -> `completed` or `cancelled`. **Completed and cancelled cohorts are
+  frozen** (no further changes). Other changes answer 422.
+- Nothing is deleted: programs are archived (and can be unarchived), cohorts are cancelled. An
+  archived program cannot receive new cohorts (422); its existing cohorts stay available.
+- A cohort's organization and program can never change. In the database a cohort references its
+  program by `(organization_id, program_id)`, so it can never point at another organization's
+  program.
+- Audited: `program.created`, `program.updated` (changed field names only), `program.archived`,
+  `program.unarchived`, `cohort.created`, `cohort.updated`, `cohort.status_changed`.
+- Lists are not paginated (MVP); concurrent edits: the last write wins.
 
 ## Database migrations
 
@@ -529,9 +573,11 @@ was skipped or any `tests/db/*.test.ts` file ran no tests. CI does not use any l
 
 ## Known limitations and production considerations
 
-- **Future tenant tables** (programs, cohorts, hours, assessments, certificates) must use the
-  same membership helpers in their RLS policies (so suspension is enforced) and must **not**
-  include a Platform Admin exception - admins have no access to training or compliance data.
+- **Tenant tables** (programs and cohorts now; enrollments, hours, assessments, certificates
+  later) must use the same membership helpers in their RLS policies (so suspension is enforced)
+  and must **not** include a Platform Admin exception - admins have no access to training or
+  compliance data. New tables must be locked down in the **same** migration that creates them:
+  the owner role's default privileges give the app role access to every new table.
 - **Platform Admins can still see every organization's name, URL and status, and the members of
   an organization they open** (that is the admin feature). Each member-list view is audited.
 - **No rate limiting** on organization creation or invitations.

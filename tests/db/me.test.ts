@@ -99,7 +99,14 @@ describe.skipIf(!hasTestDatabase)("GET /api/v1/me (app role, real database)", ()
             ...ACADEMY,
             status: "active",
             role: "assessor",
-            permissions: ["org:view", "members:view", "hours:approve", "assessments:conduct"],
+            permissions: [
+              "org:view",
+              "members:view",
+              "programs:view",
+              "cohorts:view",
+              "hours:approve",
+              "assessments:conduct",
+            ],
           },
           // Suspended: listed so the UI can explain, but with no permissions.
           { ...SLEEPY, status: "suspended", role: "learner", permissions: [] },
@@ -135,7 +142,14 @@ describe.skipIf(!hasTestDatabase)("GET /api/v1/me (app role, real database)", ()
       ...ACADEMY,
       status: "active",
       role: "assessor",
-      permissions: ["org:view", "members:view", "hours:approve", "assessments:conduct"],
+      permissions: [
+        "org:view",
+        "members:view",
+        "programs:view",
+        "cohorts:view",
+        "hours:approve",
+        "assessments:conduct",
+      ],
     });
   });
 

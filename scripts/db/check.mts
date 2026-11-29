@@ -53,7 +53,15 @@ try {
   );
   record("not a member of any other role", memberOf.rowCount === 0);
 
-  const tenantTables = ["users", "organizations", "memberships", "invitations", "audit_events"];
+  const tenantTables = [
+    "users",
+    "organizations",
+    "memberships",
+    "invitations",
+    "audit_events",
+    "programs",
+    "cohorts",
+  ];
   const rls = await client.query(
     `SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
      WHERE relnamespace = 'public'::regnamespace AND relname = ANY($1)`,

@@ -117,6 +117,11 @@ export const FK_INDEX_ALLOWLIST: Readonly<Record<string, string>> = {
   invitations_organization_id_organizations_id_fk:
     "Open invitations are covered by the partial index invitations_open_organization_email_key; " +
     "all rows are only needed when an organization is deleted (CASCADE), which never happens.",
+  // Stage 6.5
+  programs_created_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  cohorts_created_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
 };
 
 /** True if a valid, non-partial index starts with exactly the FK's columns (any order). */
@@ -241,6 +246,36 @@ export const EXPECTED_INDEXES: readonly ExpectedIndex[] = [
     columns: ["email"],
     unique: false,
     usedBy: "pending invitations for the signed-in user (dashboard)",
+  },
+  // Stage 6.5: programs and cohorts
+  {
+    table: "programs",
+    name: "programs_organization_id_id_key",
+    columns: ["organization_id", "id"],
+    unique: true,
+    usedBy: "target of cohorts_program_fk (keeps a cohort inside its program's organization)",
+  },
+  {
+    table: "programs",
+    name: "programs_organization_name_key",
+    columns: ["organization_id", "name"],
+    unique: true,
+    usedBy: "program names unique per organization; listPrograms sorted by name",
+  },
+  {
+    table: "programs",
+    name: "programs_organization_code_key",
+    columns: ["organization_id", "code"],
+    unique: true,
+    predicate: "(code IS NOT NULL)",
+    usedBy: "program codes unique per organization (when present)",
+  },
+  {
+    table: "cohorts",
+    name: "cohorts_program_name_key",
+    columns: ["organization_id", "program_id", "name"],
+    unique: true,
+    usedBy: "cohort names unique per program; covers cohorts_program_fk; listCohorts",
   },
 ];
 

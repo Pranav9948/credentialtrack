@@ -40,13 +40,15 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
   it("reads the whole schema (so the guards cannot pass by seeing nothing)", () => {
     expect(catalog.tables.map((t) => t.table)).toEqual([
       "audit_events",
+      "cohorts",
       "invitations",
       "memberships",
       "organizations",
+      "programs",
       "users",
     ]);
-    expect(catalog.foreignKeys).toHaveLength(8);
-    expect(catalog.indexes.length).toBeGreaterThanOrEqual(14);
+    expect(catalog.foreignKeys).toHaveLength(12);
+    expect(catalog.indexes.length).toBeGreaterThanOrEqual(20);
   });
 
   it("the current schema has no problems", () => {
@@ -63,12 +65,18 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
 
   it("all tenant tables are protected by forced RLS", () => {
     const tenant = catalog.tables.filter((t) => t.organizationIdNotNull !== null);
-    expect(tenant.map((t) => t.table)).toEqual(["audit_events", "invitations", "memberships"]);
+    expect(tenant.map((t) => t.table)).toEqual([
+      "audit_events",
+      "cohorts",
+      "invitations",
+      "memberships",
+      "programs",
+    ]);
     expect(tenantTableProblems(catalog.tables)).toEqual([]);
   });
 
   it("every hot-path index exists with its expected definition", () => {
-    expect(EXPECTED_INDEXES).toHaveLength(8);
+    expect(EXPECTED_INDEXES).toHaveLength(12);
     expect(expectedIndexProblems(catalog.indexes)).toEqual([]);
   });
 
