@@ -1,0 +1,281 @@
+/**
+ * Schema-integrity guards (Step 6.3).
+ *
+ * Reads PostgreSQL's own catalog (read-only) and reports problems as plain strings:
+ *  1. every foreign key is covered by an index (or is in FK_INDEX_ALLOWLIST with a reason)
+ *  2. every tenant table (has organization_id) has RLS enabled AND forced, at least one
+ *     policy, and organization_id NOT NULL
+ *  3. the indexes our hot-path queries rely on exist with the expected definition
+ *
+ * The checks are pure functions over catalog rows, so they are tested both against the real
+ * test database and with hand-written (mocked) catalog rows.
+ */
+
+/** Anything with pg's `query(text, params)`: a pg.Client or a pg.PoolClient. */
+export interface Queryable {
+  query<R>(text: string, params?: unknown[]): Promise<{ rows: R[] }>;
+}
+
+export interface ForeignKeyRow {
+  table: string;
+  name: string;
+  columns: string[];
+}
+
+export interface IndexRow {
+  table: string;
+  name: string;
+  columns: string[];
+  unique: boolean;
+  /** WHERE clause of a partial index (pg_get_expr), or null. */
+  predicate: string | null;
+  valid: boolean;
+}
+
+export interface TableRow {
+  table: string;
+  rlsEnabled: boolean;
+  rlsForced: boolean;
+  policies: number;
+  /** null: no organization_id column; true/false: whether it is NOT NULL. */
+  organizationIdNotNull: boolean | null;
+}
+
+export interface Catalog {
+  foreignKeys: ForeignKeyRow[];
+  indexes: IndexRow[];
+  tables: TableRow[];
+}
+
+// ------------------------------------------------------------------------- catalog reads
+
+/** Reads foreign keys, indexes and tables of one schema. Read-only; any role can run it. */
+export async function readCatalog(db: Queryable, schema: string): Promise<Catalog> {
+  const { rows: foreignKeys } = await db.query<ForeignKeyRow>(
+    `SELECT t.relname AS "table", c.conname AS name,
+            array(SELECT a.attname::text
+                    FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+                   ORDER BY k.ord) AS columns
+       FROM pg_constraint c
+       JOIN pg_class t ON t.oid = c.conrelid
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+      WHERE c.contype = 'f' AND n.nspname = $1
+      ORDER BY 1, 2`,
+    [schema],
+  );
+  const { rows: indexes } = await db.query<IndexRow>(
+    `SELECT t.relname AS "table", i.relname AS name, ix.indisunique AS unique,
+            pg_get_expr(ix.indpred, ix.indrelid) AS predicate, ix.indisvalid AS valid,
+            -- key columns only (not INCLUDE columns); expression columns (attnum 0) are skipped
+            array(SELECT a.attname::text
+                    FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum
+                   WHERE k.ord <= ix.indnkeyatts
+                   ORDER BY k.ord) AS columns
+       FROM pg_index ix
+       JOIN pg_class i ON i.oid = ix.indexrelid
+       JOIN pg_class t ON t.oid = ix.indrelid
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+      WHERE n.nspname = $1
+      ORDER BY 1, 2`,
+    [schema],
+  );
+  const { rows: tables } = await db.query<TableRow>(
+    `SELECT c.relname AS "table", c.relrowsecurity AS "rlsEnabled",
+            c.relforcerowsecurity AS "rlsForced",
+            (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid)::int AS policies,
+            (SELECT a.attnotnull FROM pg_attribute a
+              WHERE a.attrelid = c.oid AND a.attname = 'organization_id' AND NOT a.attisdropped)
+              AS "organizationIdNotNull"
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')
+      ORDER BY 1`,
+    [schema],
+  );
+  return { foreignKeys, indexes, tables };
+}
+
+// ---------------------------------------------------------------- 1. foreign-key indexes
+
+/**
+ * Foreign keys that deliberately have no covering index. PostgreSQL only needs such an index
+ * when the REFERENCED row is deleted or its key changes (it must find the referencing rows).
+ * The application never deletes users or organizations and never changes their ids, so no
+ * current query needs these. Revisit each entry if user/organization deletion is added.
+ */
+export const FK_INDEX_ALLOWLIST: Readonly<Record<string, string>> = {
+  organizations_created_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  invitations_invited_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  invitations_accepted_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  audit_events_actor_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  invitations_organization_id_organizations_id_fk:
+    "Open invitations are covered by the partial index invitations_open_organization_email_key; " +
+    "all rows are only needed when an organization is deleted (CASCADE), which never happens.",
+};
+
+/** True if a valid, non-partial index starts with exactly the FK's columns (any order). */
+export function isCoveredByIndex(fk: ForeignKeyRow, indexes: IndexRow[]): boolean {
+  const wanted = [...fk.columns].sort().join(",");
+  return indexes.some(
+    (ix) =>
+      ix.table === fk.table &&
+      ix.valid &&
+      ix.predicate === null &&
+      ix.columns.length >= fk.columns.length &&
+      [...ix.columns.slice(0, fk.columns.length)].sort().join(",") === wanted,
+  );
+}
+
+export function foreignKeyIndexProblems(
+  catalog: Pick<Catalog, "foreignKeys" | "indexes">,
+  allowlist: Readonly<Record<string, string>> = FK_INDEX_ALLOWLIST,
+): string[] {
+  const problems: string[] = [];
+  const names = new Set(catalog.foreignKeys.map((fk) => fk.name));
+  for (const fk of catalog.foreignKeys) {
+    const covered = isCoveredByIndex(fk, catalog.indexes);
+    const allowed = Object.hasOwn(allowlist, fk.name);
+    if (!covered && !allowed) {
+      problems.push(
+        `${fk.table}.${fk.name}: foreign key (${fk.columns.join(", ")}) has no covering index. ` +
+          `Add an index starting with these columns, or an allowlist entry with a reason.`,
+      );
+    }
+    if (covered && allowed) {
+      problems.push(`${fk.name} is now indexed: remove it from FK_INDEX_ALLOWLIST.`);
+    }
+  }
+  for (const name of Object.keys(allowlist)) {
+    if (!names.has(name)) problems.push(`FK_INDEX_ALLOWLIST entry ${name} matches no foreign key.`);
+  }
+  return problems;
+}
+
+// ---------------------------------------------------------------------- 2. tenant tables
+
+export function tenantTableProblems(tables: TableRow[]): string[] {
+  const problems: string[] = [];
+  for (const t of tables) {
+    if (t.organizationIdNotNull === null) continue; // not a tenant-owned table
+    if (!t.rlsEnabled) problems.push(`${t.table}: row-level security is not enabled.`);
+    if (!t.rlsForced) problems.push(`${t.table}: row-level security is not FORCED.`);
+    if (t.policies === 0) problems.push(`${t.table}: has no RLS policies (all access denied).`);
+    if (!t.organizationIdNotNull) problems.push(`${t.table}: organization_id must be NOT NULL.`);
+  }
+  return problems;
+}
+
+// -------------------------------------------------------------------- 3. hot-path indexes
+
+export interface ExpectedIndex {
+  table: string;
+  name: string;
+  columns: string[];
+  unique: boolean;
+  predicate?: string;
+  /** The query that needs it (documentation for whoever changes it). */
+  usedBy: string;
+}
+
+/** Indexes the current queries and RLS helpers rely on (Step 6.3 review). */
+export const EXPECTED_INDEXES: readonly ExpectedIndex[] = [
+  {
+    table: "users",
+    name: "users_cognito_sub_key",
+    columns: ["cognito_sub"],
+    unique: true,
+    usedBy: "sign-in user sync and profile update (match by Cognito sub)",
+  },
+  {
+    table: "users",
+    name: "users_email_idx",
+    columns: ["email"],
+    unique: false,
+    usedBy: "invite: is this email already a member of the organization?",
+  },
+  {
+    table: "organizations",
+    name: "organizations_slug_key",
+    columns: ["slug"],
+    unique: true,
+    usedBy: "findMembership: every /org/<slug> page and /api/v1 ?org= request",
+  },
+  {
+    table: "memberships",
+    name: "memberships_organization_user_key",
+    columns: ["organization_id", "user_id"],
+    unique: true,
+    usedBy: "findMembership and RLS app.has_org_role() on almost every protected query",
+  },
+  {
+    table: "memberships",
+    name: "memberships_user_idx",
+    columns: ["user_id"],
+    unique: false,
+    usedBy: "listMyOrganizations (dashboard, organization picker, GET /api/v1/me)",
+  },
+  {
+    table: "memberships",
+    name: "memberships_organization_role_idx",
+    columns: ["organization_id", "role"],
+    unique: false,
+    usedBy: "member list ordered by role; last-owner guard trigger",
+  },
+  {
+    table: "invitations",
+    name: "invitations_open_organization_email_key",
+    columns: ["organization_id", "email"],
+    unique: true,
+    predicate: "((accepted_at IS NULL) AND (revoked_at IS NULL))",
+    usedBy: "open invitations list; RLS has_open_invitation()/is_invited_to(); accept trigger",
+  },
+  {
+    table: "invitations",
+    name: "invitations_email_idx",
+    columns: ["email"],
+    unique: false,
+    usedBy: "pending invitations for the signed-in user (dashboard)",
+  },
+];
+
+export function expectedIndexProblems(
+  indexes: IndexRow[],
+  expected: readonly ExpectedIndex[] = EXPECTED_INDEXES,
+): string[] {
+  const problems: string[] = [];
+  for (const e of expected) {
+    const ix = indexes.find((i) => i.table === e.table && i.name === e.name);
+    if (!ix) {
+      problems.push(`${e.table}.${e.name} is missing (needed by: ${e.usedBy}).`);
+      continue;
+    }
+    if (ix.columns.join(",") !== e.columns.join(",")) {
+      problems.push(
+        `${e.name}: columns are (${ix.columns.join(", ")}), expected (${e.columns.join(", ")}).`,
+      );
+    }
+    if (ix.unique !== e.unique) problems.push(`${e.name}: unique should be ${e.unique}.`);
+    if ((ix.predicate ?? undefined) !== e.predicate) {
+      problems.push(
+        `${e.name}: WHERE clause is ${ix.predicate ?? "none"}, expected ${e.predicate ?? "none"}.`,
+      );
+    }
+    if (!ix.valid) problems.push(`${e.name}: index is not valid (failed concurrent build?).`);
+  }
+  return problems;
+}
+
+/** All guards together. */
+export function schemaProblems(catalog: Catalog): string[] {
+  return [
+    ...foreignKeyIndexProblems(catalog),
+    ...tenantTableProblems(catalog.tables),
+    ...expectedIndexProblems(catalog.indexes),
+  ];
+}

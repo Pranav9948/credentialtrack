@@ -22,6 +22,7 @@
     "db:migrate": "drizzle-kit migrate",
     "db:migrate:test": "drizzle-kit migrate --config drizzle.test.config.ts",
     "db:check": "node scripts/db/check.mts",
+    "db:check:migrations": "node scripts/db/check-migrations.mts",
     "admin:grant": "node scripts/db/grant-admin.mts --grant",
     "admin:revoke": "node scripts/db/grant-admin.mts --revoke",
     "docker:dev": "docker compose --env-file .env.db up --build"

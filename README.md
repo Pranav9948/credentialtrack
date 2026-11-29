@@ -292,6 +292,50 @@ The signed-in user and their organizations. `?org=<slug>` also returns that orga
 User details are read fresh from the database. Suspended organizations are listed with no
 permissions. `isPlatformAdmin` is information for the UI only; it grants nothing by itself.
 
+## Database migrations
+
+The schema is defined in [`src/server/db/schema.ts`](src/server/db/schema.ts) (Drizzle).
+Migrations in [`drizzle/`](drizzle/) are applied in order by the owner role and recorded in the
+`drizzle.__migrations` table, so **each migration runs exactly once per database**.
+
+### Adding or changing a table
+
+1. Change `src/server/db/schema.ts`.
+2. `npm run db:generate` creates the next `drizzle/NNNN_*.sql` plus its snapshot and journal
+   entry. Review the SQL.
+3. Tenant-owned tables need `organization_id NOT NULL`, **row-level security enabled and
+   forced**, and policies. Write those by hand: add them to the generated migration, or create
+   a custom one with `npx drizzle-kit generate --custom --name=<name>`. Follow
+   [`drizzle/0002_rls.sql`](drizzle/0002_rls.sql) and
+   [`drizzle/0006_suspension_and_admin_least_privilege.sql`](drizzle/0006_suspension_and_admin_least_privilege.sql).
+4. Every foreign key needs an index that **starts with** its columns (PostgreSQL does not create
+   one automatically). A partial index does not count.
+5. `npm run db:migrate && npm run db:migrate:test`, then `npm test` and
+   `npm run db:check:migrations`.
+6. Commit the schema change, the migration, its snapshot and the journal together.
+
+### Rules (enforced automatically)
+
+| Rule                                                                                      | Enforced by                                                        |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Migration journal and snapshots are consistent                                            | `db:check:migrations` (`drizzle-kit check`)                        |
+| Every schema change has a migration (no drift)                                            | `db:check:migrations` (`drizzle-kit generate` must create nothing) |
+| **Existing migrations are never edited, renamed or deleted**; fix mistakes with a new one | `db:check:migrations` (compared with `origin/main` / the PR base)  |
+| Every foreign key has a covering index, or an allowlist entry with a reason               | `tests/db/schema-integrity.test.ts`                                |
+| Tables with `organization_id`: RLS enabled + forced, at least one policy, NOT NULL        | `tests/db/schema-integrity.test.ts`                                |
+| Indexes used by hot-path queries keep their definition                                    | `tests/db/schema-integrity.test.ts`                                |
+
+Why append-only: a database that already ran a migration never runs it again, so editing an old
+file would silently make databases differ.
+
+The deliberate exceptions live in `FK_INDEX_ALLOWLIST` in
+[`tests/db/schema-guards.ts`](tests/db/schema-guards.ts). Five foreign keys have no full index
+because PostgreSQL only needs one when the referenced user or organization is deleted, which the
+application never does: `organizations.created_by_user_id`, `invitations.invited_by_user_id`,
+`invitations.accepted_by_user_id`, `audit_events.actor_user_id` and `invitations.organization_id`
+(open invitations are covered by a partial index). Revisit them if deletion is ever added. An
+allowlist entry that becomes unnecessary is reported, so the list cannot go stale.
+
 ## Getting started
 
 ### Prerequisites
@@ -388,6 +432,7 @@ naming the variable (never its value).
 | `npm run db:migrate`                   | Apply migrations to the dev database (owner role)        |
 | `npm run db:migrate:test`              | Apply migrations to the test database                    |
 | `npm run db:check`                     | Verify the runtime role is restricted                    |
+| `npm run db:check:migrations`          | Migration history, schema drift and append-only checks   |
 | `npm run admin:grant` / `admin:revoke` | Grant / revoke Platform Admin (`-- --email ...`)         |
 | `npm run docker:dev`                   | App + database in Docker                                 |
 
@@ -408,7 +453,9 @@ database (`credentialtrack_test`) **as the restricted `credentialtrack_app` role
 cross-organization isolation, missing context failing closed, roles and owner protection
 (including concurrent owner changes), invitations and verified emails, user sync, Platform
 Admin, suspended organizations and audit events. Test setup applies migrations and loads
-synthetic fixtures automatically.
+synthetic fixtures automatically. Schema-integrity guards read PostgreSQL's catalog and fail if
+a foreign key has no index, a tenant table is not protected by forced RLS, or a hot-path index
+changes (see [Database migrations](#database-migrations)).
 
 ```bash
 npm run db:start   # the database must be running
@@ -420,8 +467,8 @@ npm test           # all tests; database tests are skipped only if .env.db is mi
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push to `main` and on
 every pull request:
 
-1. **App**: install, format check, lint, type check, then a **PostgreSQL 17 service
-   container**: random per-run passwords for the owner and app roles (masked in logs),
+1. **App**: install, format check, lint, type check, migration checks
+   (`db:check:migrations`), then a **PostgreSQL 17 service container**: random per-run passwords for the owner and app roles (masked in logs),
    `db:bootstrap` (same script as local), migrations (owner role), `db:check`, all tests as
    `credentialtrack_app`, then build and the `/api/health` smoke test.
 2. **Infrastructure**: install, type check, `cdk synth` (no AWS credentials; never deploys)
