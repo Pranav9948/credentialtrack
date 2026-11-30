@@ -89,11 +89,22 @@ export const organizations = pgTable(
     createdByUserId: uuid("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
+    /** Stage 7.1 settings (owner/admin only; organizations_guard). The slug never changes. */
+    contactEmail: citext("contact_email"),
+    contactPhone: text("contact_phone"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     uniqueIndex("organizations_slug_key").on(t.slug),
+    check(
+      "organizations_contact_email_format",
+      sql`${t.contactEmail} IS NULL OR (char_length(${t.contactEmail}) <= 320 AND ${t.contactEmail}::text ~ '^[^@\\s]+@[^@\\s]+$')`,
+    ),
+    check(
+      "organizations_contact_phone_format",
+      sql`${t.contactPhone} IS NULL OR (${t.contactPhone} ~ '^\\+?[0-9 ()-]{6,30}$' AND char_length(regexp_replace(${t.contactPhone}, '[^0-9]', '', 'g')) >= 6)`,
+    ),
     check("organizations_name_length", sql`char_length(btrim(${t.name})) BETWEEN 1 AND 100`),
     check(
       "organizations_slug_format",
@@ -304,6 +315,210 @@ export const cohorts = pgTable(
       sql`char_length(btrim(${t.name}::text)) BETWEEN 1 AND 200 AND ${noControlChars(t.name)}`,
     ),
     check("cohorts_dates_ordered", sql`${t.endDate} >= ${t.startDate}`),
+  ],
+);
+
+// ---------------------------------------------------------------------- courses / modules
+// Stage 7.4. Program -> Course -> Module. Archived, never deleted. Privileges, RLS, guard and the
+// DEFERRABLE position constraints are in the SAME migration (drizzle/0011_courses_modules.sql).
+
+/** A course of a program, shown in `position` order. */
+export const courses = pgTable(
+  "courses",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Reaches organizations only through the program (two-column foreign key below). */
+    organizationId: uuid("organization_id").notNull(),
+    programId: uuid("program_id").notNull(),
+    name: citext("name").notNull(),
+    code: citext("code"),
+    description: text("description"),
+    /** 0-based order within the program; unique per program (deferrable, in the migration). */
+    position: integer("position").notNull(),
+    status: programStatus("status").notNull().default("active"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "courses_program_fk",
+      columns: [t.organizationId, t.programId],
+      foreignColumns: [programs.organizationId, programs.id],
+    }).onDelete("cascade"),
+    // Target of the modules' two-column foreign key.
+    unique("courses_organization_id_id_key").on(t.organizationId, t.id),
+    // Target of credential_requirements_course_fk (the course must be in that program; 7.5).
+    unique("courses_organization_program_id_key").on(t.organizationId, t.programId, t.id),
+    // Name rule; also covers courses_program_fk.
+    uniqueIndex("courses_program_name_key").on(t.organizationId, t.programId, t.name),
+    uniqueIndex("courses_program_code_key")
+      .on(t.organizationId, t.programId, t.code)
+      .where(sql`${t.code} IS NOT NULL`),
+    check(
+      "courses_name_valid",
+      sql`char_length(btrim(${t.name}::text)) BETWEEN 1 AND 200 AND ${noControlChars(t.name)}`,
+    ),
+    check(
+      "courses_code_valid",
+      sql`${t.code} IS NULL OR (char_length(btrim(${t.code}::text)) BETWEEN 1 AND 50 AND ${noControlChars(t.code)})`,
+    ),
+    check(
+      "courses_description_length",
+      sql`${t.description} IS NULL OR char_length(${t.description}) <= 2000`,
+    ),
+    check("courses_position_valid", sql`${t.position} BETWEEN 0 AND 9999`),
+  ],
+);
+
+/** A module of a course, shown in `position` order. */
+export const modules = pgTable(
+  "modules",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    courseId: uuid("course_id").notNull(),
+    name: citext("name").notNull(),
+    description: text("description"),
+    position: integer("position").notNull(),
+    status: programStatus("status").notNull().default("active"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "modules_course_fk",
+      columns: [t.organizationId, t.courseId],
+      foreignColumns: [courses.organizationId, courses.id],
+    }).onDelete("cascade"),
+    unique("modules_organization_id_id_key").on(t.organizationId, t.id),
+    // Target of credential_requirements_module_fk (the module must be in that course; 7.5).
+    unique("modules_organization_course_id_key").on(t.organizationId, t.courseId, t.id),
+    uniqueIndex("modules_course_name_key").on(t.organizationId, t.courseId, t.name),
+    check(
+      "modules_name_valid",
+      sql`char_length(btrim(${t.name}::text)) BETWEEN 1 AND 200 AND ${noControlChars(t.name)}`,
+    ),
+    check(
+      "modules_description_length",
+      sql`${t.description} IS NULL OR char_length(${t.description}) <= 2000`,
+    ),
+    check("modules_position_valid", sql`${t.position} BETWEEN 0 AND 9999`),
+  ],
+);
+
+// ------------------------------------------------------------ credential requirements
+// Stage 7.5. What a learner must achieve to earn a program's credential: a minimum of approved
+// training hours, required courses and required modules. Configuration only (evaluated in a
+// later stage). Removed = status 'archived' (never deleted). Security in the SAME migration
+// (drizzle/0012_credential_requirements.sql).
+
+export const REQUIREMENT_KINDS = ["min_hours", "course", "module"] as const;
+export type RequirementKind = (typeof REQUIREMENT_KINDS)[number];
+export const requirementKind = pgEnum("requirement_kind", REQUIREMENT_KINDS);
+
+export const credentialRequirements = pgTable(
+  "credential_requirements",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    programId: uuid("program_id").notNull(),
+    kind: requirementKind("kind").notNull(),
+    /** min_hours only: approved minutes required. */
+    minMinutes: integer("min_minutes"),
+    /** course and module requirements (for a module: the module's course). */
+    courseId: uuid("course_id"),
+    moduleId: uuid("module_id"),
+    status: programStatus("status").notNull().default("active"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "credential_requirements_program_fk",
+      columns: [t.organizationId, t.programId],
+      foreignColumns: [programs.organizationId, programs.id],
+    }).onDelete("cascade"),
+    // MATCH SIMPLE: only checked when course_id is set. The course must be in THIS program.
+    foreignKey({
+      name: "credential_requirements_course_fk",
+      columns: [t.organizationId, t.programId, t.courseId],
+      foreignColumns: [courses.organizationId, courses.programId, courses.id],
+    }).onDelete("cascade"),
+    // Only checked when module_id is set. The module must be in THAT course.
+    foreignKey({
+      name: "credential_requirements_module_fk",
+      columns: [t.organizationId, t.courseId, t.moduleId],
+      foreignColumns: [modules.organizationId, modules.courseId, modules.id],
+    }).onDelete("cascade"),
+    // Covers the program and course foreign keys; the program's list.
+    index("credential_requirements_program_idx").on(t.organizationId, t.programId, t.courseId),
+    index("credential_requirements_module_idx").on(t.organizationId, t.courseId, t.moduleId),
+    // At most one ACTIVE requirement of each kind/target per program.
+    uniqueIndex("credential_requirements_min_hours_key")
+      .on(t.organizationId, t.programId)
+      .where(sql`${t.kind} = 'min_hours' AND ${t.status} = 'active'`),
+    uniqueIndex("credential_requirements_course_key")
+      .on(t.organizationId, t.programId, t.courseId)
+      .where(sql`${t.kind} = 'course' AND ${t.status} = 'active'`),
+    uniqueIndex("credential_requirements_module_key")
+      .on(t.organizationId, t.programId, t.moduleId)
+      .where(sql`${t.kind} = 'module' AND ${t.status} = 'active'`),
+    check(
+      "credential_requirements_shape",
+      sql`(${t.kind} = 'min_hours' AND ${t.minMinutes} BETWEEN 1 AND 600000 AND ${t.courseId} IS NULL AND ${t.moduleId} IS NULL)
+        OR (${t.kind} = 'course' AND ${t.courseId} IS NOT NULL AND ${t.moduleId} IS NULL AND ${t.minMinutes} IS NULL)
+        OR (${t.kind} = 'module' AND ${t.courseId} IS NOT NULL AND ${t.moduleId} IS NOT NULL AND ${t.minMinutes} IS NULL)`,
+    ),
+  ],
+);
+
+// --------------------------------------------------------------------- cohort trainers
+// Stage 7.6. Staff assigned to run a cohort. Trainer duties reuse the `assessor` role for now
+// (TRAINER_ROLES; the database guard has the same list) so a dedicated role can be added later.
+// Removed = status 'archived' (history). Security in drizzle/0013_cohort_trainers.sql.
+
+export const TRAINER_ROLES = ["assessor"] as const satisfies readonly MemberRole[];
+
+export const cohortTrainers = pgTable(
+  "cohort_trainers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    cohortId: uuid("cohort_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    status: programStatus("status").notNull().default("active"),
+    assignedByUserId: uuid("assigned_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "cohort_trainers_cohort_fk",
+      columns: [t.organizationId, t.cohortId],
+      foreignColumns: [cohorts.organizationId, cohorts.id],
+    }).onDelete("cascade"),
+    // The trainer must be a member of THIS organization; removing the member removes the rows.
+    foreignKey({
+      name: "cohort_trainers_member_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [memberships.organizationId, memberships.userId],
+    }).onDelete("cascade"),
+    index("cohort_trainers_cohort_idx").on(t.organizationId, t.cohortId, t.userId),
+    index("cohort_trainers_member_idx").on(t.organizationId, t.userId),
+    uniqueIndex("cohort_trainers_active_key")
+      .on(t.organizationId, t.cohortId, t.userId)
+      .where(sql`${t.status} = 'active'`),
   ],
 );
 

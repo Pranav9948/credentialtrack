@@ -217,6 +217,87 @@ npm run admin:grant  -- --email person@example.com
 npm run admin:revoke -- --email person@example.com
 ```
 
+### Organization portal and settings
+
+`/org/{slug}/dashboard` is the organization portal home: its navigation shows only the sections
+your role may use (each page still checks permissions on the server). **Settings**
+(`/org/{slug}/settings`) lets **owners and admins** change the organization name, contact email
+and contact phone; everyone else gets "access denied". The URL (slug) can **never** change - the
+app's database role has no permission to update it. Changes are audited as
+`organization.updated` (changed field names only). A Platform Admin can suspend an organization
+but cannot change its name or contact details.
+
+### Staff
+
+`/org/{slug}/staff` lists the organization's **staff** (owners, admins, coordinators and
+assessors) with name, email, role and status; learners are not shown there (they appear under
+**All members**). Owners, admins, coordinators and assessors can open it; learners get "access
+denied". Only **owners and admins** can invite staff, change roles and remove staff, using the
+same Server Actions and rules as the members page: only an owner can invite, change or remove an
+owner, nobody changes their own membership, and every action re-checks permission on the server.
+
+### Training screens
+
+Server-rendered pages with Server Actions, built only on the Stage 6 services (every rule stays
+there and in the database). Each action re-checks the same permission the API uses
+(`src/server/training/ui-permissions.ts`).
+
+| Page | Who | What |
+|---|---|---|
+| `/org/{slug}/programs` | staff | List programs; owners, admins and coordinators create them |
+| `/org/{slug}/programs/{id}` | staff | Cohorts; edit, archive or unarchive the program; create cohorts |
+| `/org/{slug}/cohorts/{id}` | staff | Enrollments; enrol learners (picker), complete or withdraw; edit the cohort and change its status (planned → active → completed, or cancelled) |
+| `/org/{slug}/cohorts/{id}/hours` | staff (hours:approve) | Review queue: approve, or reject with a required reason; reviewed entries and totals per learner |
+| `/org/{slug}/my-training` | learners | Own enrollments; log hours, edit or withdraw submitted entries; approved/pending totals and rejection notes |
+
+Nobody reviews their own hours. Refusals from the services and database guards are shown as
+friendly messages.
+
+### Courses and modules (Stage 7.4)
+
+A program contains ordered **courses**; a course contains ordered **modules** (migration
+`0011_courses_modules`). Staff view them on the program page and `/org/{slug}/courses/{id}`;
+owners, admins and coordinators (`programs:manage`) create, edit, reorder (↑/↓) and archive or
+unarchive them. Learners see none of them yet.
+
+- Never deleted (no DELETE privilege); the organization and parent can never change.
+- Two-column foreign keys: a course/module can only belong to a program/course of the same
+  organization - the database refuses anything else.
+- Archived program: no new or unarchived courses. Archived course: no new or unarchived modules
+  (service check + `app.courses_guard` / `app.modules_guard`).
+- Positions are unique per parent (deferrable constraint). A reorder locks the parent and all
+  its children (lock order program → course → module) and must list every item exactly once.
+- Audited: `course.*` / `module.*` created, updated, archived, unarchived, reordered.
+
+### Credential requirements (Stage 7.5)
+
+On the program page, owners, admins and coordinators configure what a learner must achieve to
+earn the program's credential (migration `0012_credential_requirements`): a **minimum of
+approved training hours** (one per program, quarter hours), **required courses** and **required
+modules**. Staff can view them; learners cannot (yet). Evaluation against a learner's record
+comes with eligibility in a later stage.
+
+- Foreign keys guarantee a required course belongs to that program and a required module to
+  that course (and the same organization).
+- Only active courses/modules (of an active program) can be required; a course or module in use
+  by an active requirement cannot be archived until the requirement is removed.
+- Removing a requirement keeps it as history (status `archived`); it can be added again.
+- Audited: `requirement.created`, `requirement.updated`, `requirement.removed`.
+
+### Trainer assignments (Stage 7.6)
+
+On the cohort page, owners, admins and coordinators assign **trainers** to a cohort (migration
+`0013_cohort_trainers`). Trainer duties reuse the **assessor** role for now; the allowed roles
+live in one place (`TRAINER_ROLES` and `app.is_trainer_role`) so a dedicated role can be added
+later. Assessors see their assigned cohorts under **My cohorts** on the Programs page.
+
+- Only active assessors of the same organization, only planned or active cohorts (service check
+  + `app.cohort_trainers_guard`; foreign keys to the cohort and to the membership).
+- Changing a trainer's role or disabling their membership ends their assignments automatically
+  (audited `trainer.removed`, reason `role_changed`); removing the member deletes them.
+- Removing an assignment keeps it as history; the person can be assigned again.
+- Audited: `trainer.assigned`, `trainer.removed`.
+
 ### Suspended organizations
 
 Suspending changes only the organization's status. Its members are blocked from all of its pages

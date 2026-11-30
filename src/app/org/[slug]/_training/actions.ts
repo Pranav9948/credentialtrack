@@ -1,0 +1,727 @@
+"use server";
+
+import { refresh } from "next/cache";
+import { redirect } from "next/navigation";
+import { z } from "zod";
+import { checkOrgPermission, type OrgAccess } from "@/server/authz/org-access";
+import { AppError, fromDatabaseError } from "@/server/errors";
+import { requestLogger } from "@/server/log/request";
+import { cohortCreateSchema, cohortUpdateSchema, createCohort, updateCohort } from "@/server/training/cohorts";
+import { idParam } from "@/server/training/common";
+import {
+  courseCreateSchema,
+  courseUpdateSchema,
+  createCourse,
+  moveCourse,
+  updateCourse,
+} from "@/server/training/courses";
+import {
+  createModule,
+  moduleCreateSchema,
+  moduleUpdateSchema,
+  moveModule,
+  updateModule,
+} from "@/server/training/modules";
+import { directionSchema } from "@/server/training/ordering";
+import { assignTrainer, assignTrainerSchema, removeTrainer } from "@/server/training/trainers";
+import {
+  addCourseRequirement,
+  addModuleRequirement,
+  courseRequirementSchema,
+  minHoursSchema,
+  moduleRequirementSchema,
+  removeRequirement,
+  setMinimumHours,
+} from "@/server/training/requirements";
+import {
+  completeEnrollment,
+  enrollLearner,
+  enrollSchema,
+  withdrawEnrollment,
+  withdrawSchema,
+} from "@/server/training/enrollments";
+import {
+  approveSchema,
+  editHoursSchema,
+  editMyHours,
+  logHours,
+  logHoursSchema,
+  rejectSchema,
+  reviewHours,
+  withdrawMyHours,
+} from "@/server/training/hours";
+import {
+  createProgram,
+  programCreateSchema,
+  programUpdateSchema,
+  updateProgram,
+} from "@/server/training/programs";
+import { TRAINING_ACTION_PERMISSIONS, type TrainingAction } from "@/server/training/ui-permissions";
+
+/**
+ * Training Server Actions (Stage 7.3). Each one:
+ * 1. re-checks its permission on the server (TRAINING_ACTION_PERMISSIONS - same as the API),
+ * 2. validates input with the Stage 6 schemas,
+ * 3. calls the Stage 6 service (which, with RLS and the database guards, holds every rule),
+ * 4. turns refusals into friendly messages (field errors where the service gives them).
+ */
+
+export interface TrainingFormState {
+  status: "idle" | "success" | "error";
+  message?: string;
+  fieldErrors?: Record<string, string>;
+}
+
+const FORBIDDEN: Record<TrainingAction, string> = {
+  createProgram: "You do not have permission to manage programs.",
+  updateProgram: "You do not have permission to manage programs.",
+  setProgramStatus: "You do not have permission to manage programs.",
+  createCourse: "You do not have permission to manage courses.",
+  updateCourse: "You do not have permission to manage courses.",
+  setCourseStatus: "You do not have permission to manage courses.",
+  moveCourse: "You do not have permission to manage courses.",
+  createModule: "You do not have permission to manage modules.",
+  updateModule: "You do not have permission to manage modules.",
+  setModuleStatus: "You do not have permission to manage modules.",
+  moveModule: "You do not have permission to manage modules.",
+  setMinimumHours: "You do not have permission to manage credential requirements.",
+  addCourseRequirement: "You do not have permission to manage credential requirements.",
+  addModuleRequirement: "You do not have permission to manage credential requirements.",
+  removeRequirement: "You do not have permission to manage credential requirements.",
+  assignTrainer: "You do not have permission to manage cohort trainers.",
+  removeTrainer: "You do not have permission to manage cohort trainers.",
+  createCohort: "You do not have permission to manage cohorts.",
+  updateCohort: "You do not have permission to manage cohorts.",
+  setCohortStatus: "You do not have permission to manage cohorts.",
+  enrollLearner: "You do not have permission to manage enrollments.",
+  withdrawEnrollment: "You do not have permission to manage enrollments.",
+  completeEnrollment: "You do not have permission to manage enrollments.",
+  approveHours: "You do not have permission to review hours.",
+  rejectHours: "You do not have permission to review hours.",
+  logHours: "Only learners can log their own hours.",
+  editHours: "Only learners can change their own hours.",
+  withdrawHours: "Only learners can withdraw their own hours.",
+};
+
+function fromZod(error: z.ZodError): TrainingFormState {
+  const fieldErrors: Record<string, string> = {};
+  for (const issue of error.issues) {
+    const key = issue.path.length ? String(issue.path[0]) : "_";
+    fieldErrors[key] ??= issue.message;
+  }
+  return {
+    status: "error",
+    message: error.issues[0]?.message ?? "Please check the form.",
+    fieldErrors,
+  };
+}
+
+async function run<T>(
+  slug: string,
+  action: TrainingAction,
+  ids: readonly unknown[],
+  parse: () => z.ZodSafeParseResult<T>,
+  operation: (actor: OrgAccess, input: T) => Promise<string>,
+): Promise<TrainingFormState> {
+  const access = await checkOrgPermission(slug, TRAINING_ACTION_PERMISSIONS[action]);
+  switch (access.status) {
+    case "ok":
+      break;
+    case "unauthenticated":
+    case "stale-session":
+      redirect(`/auth/login?returnTo=${encodeURIComponent(`/org/${slug}`)}`);
+    case "not-found":
+      return { status: "error", message: "Organization not found." };
+    case "suspended":
+      return { status: "error", message: "This organization is suspended." };
+    case "forbidden":
+      return { status: "error", message: FORBIDDEN[action] };
+  }
+  // Bound ids come from the page, but a client can send anything: validate them too.
+  if (!ids.every((id) => idParam.safeParse(id).success)) {
+    return { status: "error", message: "Invalid request." };
+  }
+  const parsed = parse();
+  if (!parsed.success) return fromZod(parsed.error);
+
+  try {
+    const message = await operation(
+      { user: access.user, org: access.org, role: access.role },
+      parsed.data,
+    );
+    refresh();
+    return { status: "success", message };
+  } catch (error) {
+    const known = error instanceof AppError ? error : fromDatabaseError(error);
+    if (known && known.code !== "INTERNAL") {
+      return { status: "error", message: known.message, fieldErrors: known.fieldErrors };
+    }
+    (await requestLogger({ action, slug })).error({ err: error }, "Training action failed");
+    return { status: "error", message: "Something went wrong. Please try again." };
+  }
+}
+
+/** A form value as a string, or undefined when the field is absent. */
+const text = (fd: FormData, key: string): string | undefined => {
+  const v = fd.get(key);
+  return typeof v === "string" ? v : undefined;
+};
+/** A number field: blank -> undefined (the schema then says it is required/unchanged). */
+const num = (fd: FormData, key: string): number | undefined => {
+  const v = text(fd, key)?.trim();
+  return v ? Number(v) : undefined;
+};
+
+// ------------------------------------------------------------------------------ programs
+
+export async function createProgramAction(
+  slug: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "createProgram",
+    [],
+    () =>
+      programCreateSchema.safeParse({
+        name: text(fd, "name"),
+        code: text(fd, "code"),
+        description: text(fd, "description"),
+      }),
+    async (actor, input) => {
+      const program = await createProgram(actor, input);
+      return `Program "${program.name}" created.`;
+    },
+  );
+}
+
+export async function updateProgramAction(
+  slug: string,
+  programId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "updateProgram",
+    [programId],
+    () =>
+      programUpdateSchema.safeParse({
+        name: text(fd, "name"),
+        code: text(fd, "code"),
+        description: text(fd, "description"),
+      }),
+    async (actor, input) => {
+      await updateProgram(actor, programId, input);
+      return "Program saved.";
+    },
+  );
+}
+
+export async function setProgramStatusAction(
+  slug: string,
+  programId: string,
+  status: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "setProgramStatus",
+    [programId],
+    () => programUpdateSchema.safeParse({ status }),
+    async (actor, input) => {
+      const program = await updateProgram(actor, programId, input);
+      return program.status === "archived" ? "Program archived." : "Program unarchived.";
+    },
+  );
+}
+
+// ------------------------------------------------------------------- courses and modules
+
+export async function createCourseAction(
+  slug: string,
+  programId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "createCourse",
+    [programId],
+    () =>
+      courseCreateSchema.safeParse({
+        name: text(fd, "name"),
+        code: text(fd, "code"),
+        description: text(fd, "description"),
+      }),
+    async (actor, input) => {
+      const course = await createCourse(actor, programId, input);
+      return `Course "${course.name}" created.`;
+    },
+  );
+}
+
+export async function updateCourseAction(
+  slug: string,
+  courseId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "updateCourse",
+    [courseId],
+    () =>
+      courseUpdateSchema.safeParse({
+        name: text(fd, "name"),
+        code: text(fd, "code"),
+        description: text(fd, "description"),
+      }),
+    async (actor, input) => {
+      await updateCourse(actor, courseId, input);
+      return "Course saved.";
+    },
+  );
+}
+
+export async function setCourseStatusAction(
+  slug: string,
+  courseId: string,
+  status: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "setCourseStatus",
+    [courseId],
+    () => courseUpdateSchema.safeParse({ status }),
+    async (actor, input) => {
+      const course = await updateCourse(actor, courseId, input);
+      return course.status === "archived" ? "Course archived." : "Course unarchived.";
+    },
+  );
+}
+
+export async function moveCourseAction(
+  slug: string,
+  courseId: string,
+  direction: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "moveCourse",
+    [courseId],
+    () => directionSchema.safeParse(direction),
+    async (actor, dir) => {
+      await moveCourse(actor, courseId, dir);
+      return "Order saved.";
+    },
+  );
+}
+
+export async function createModuleAction(
+  slug: string,
+  courseId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "createModule",
+    [courseId],
+    () =>
+      moduleCreateSchema.safeParse({
+        name: text(fd, "name"),
+        description: text(fd, "description"),
+      }),
+    async (actor, input) => {
+      const mod = await createModule(actor, courseId, input);
+      return `Module "${mod.name}" created.`;
+    },
+  );
+}
+
+export async function updateModuleAction(
+  slug: string,
+  moduleId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "updateModule",
+    [moduleId],
+    () =>
+      moduleUpdateSchema.safeParse({
+        name: text(fd, "name"),
+        description: text(fd, "description"),
+      }),
+    async (actor, input) => {
+      await updateModule(actor, moduleId, input);
+      return "Module saved.";
+    },
+  );
+}
+
+export async function setModuleStatusAction(
+  slug: string,
+  moduleId: string,
+  status: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "setModuleStatus",
+    [moduleId],
+    () => moduleUpdateSchema.safeParse({ status }),
+    async (actor, input) => {
+      const mod = await updateModule(actor, moduleId, input);
+      return mod.status === "archived" ? "Module archived." : "Module unarchived.";
+    },
+  );
+}
+
+export async function moveModuleAction(
+  slug: string,
+  moduleId: string,
+  direction: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "moveModule",
+    [moduleId],
+    () => directionSchema.safeParse(direction),
+    async (actor, dir) => {
+      await moveModule(actor, moduleId, dir);
+      return "Order saved.";
+    },
+  );
+}
+
+// ------------------------------------------------------------- credential requirements
+
+export async function setMinimumHoursAction(
+  slug: string,
+  programId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "setMinimumHours",
+    [programId],
+    () => minHoursSchema.safeParse({ hours: num(fd, "hours") }),
+    async (actor, input) => {
+      await setMinimumHours(actor, programId, input.hours);
+      return `Minimum set to ${input.hours} approved hours.`;
+    },
+  );
+}
+
+export async function addCourseRequirementAction(
+  slug: string,
+  programId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "addCourseRequirement",
+    [programId],
+    () => courseRequirementSchema.safeParse({ courseId: text(fd, "courseId") }),
+    async (actor, input) => {
+      await addCourseRequirement(actor, programId, input.courseId);
+      return "Course requirement added.";
+    },
+  );
+}
+
+export async function addModuleRequirementAction(
+  slug: string,
+  programId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "addModuleRequirement",
+    [programId],
+    () => moduleRequirementSchema.safeParse({ moduleId: text(fd, "moduleId") }),
+    async (actor, input) => {
+      await addModuleRequirement(actor, programId, input.moduleId);
+      return "Module requirement added.";
+    },
+  );
+}
+
+export async function removeRequirementAction(
+  slug: string,
+  requirementId: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "removeRequirement",
+    [requirementId],
+    () => z.object({}).safeParse({}),
+    async (actor) => {
+      await removeRequirement(actor, requirementId);
+      return "Requirement removed.";
+    },
+  );
+}
+
+// ------------------------------------------------------------------------------ trainers
+
+export async function assignTrainerAction(
+  slug: string,
+  cohortId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "assignTrainer",
+    [cohortId],
+    () => assignTrainerSchema.safeParse({ userId: text(fd, "userId") }),
+    async (actor, input) => {
+      await assignTrainer(actor, cohortId, input.userId);
+      return "Trainer assigned.";
+    },
+  );
+}
+
+export async function removeTrainerAction(
+  slug: string,
+  assignmentId: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "removeTrainer",
+    [assignmentId],
+    () => z.object({}).safeParse({}),
+    async (actor) => {
+      await removeTrainer(actor, assignmentId);
+      return "Trainer removed.";
+    },
+  );
+}
+
+// ------------------------------------------------------------------------------- cohorts
+
+export async function createCohortAction(
+  slug: string,
+  programId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "createCohort",
+    [programId],
+    () =>
+      cohortCreateSchema.safeParse({
+        name: text(fd, "name"),
+        startDate: text(fd, "startDate"),
+        endDate: text(fd, "endDate"),
+        status: text(fd, "status") || undefined,
+      }),
+    async (actor, input) => {
+      const cohort = await createCohort(actor, programId, input);
+      return `Cohort "${cohort.name}" created.`;
+    },
+  );
+}
+
+export async function updateCohortAction(
+  slug: string,
+  cohortId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "updateCohort",
+    [cohortId],
+    () =>
+      cohortUpdateSchema.safeParse({
+        name: text(fd, "name"),
+        startDate: text(fd, "startDate"),
+        endDate: text(fd, "endDate"),
+      }),
+    async (actor, input) => {
+      await updateCohort(actor, cohortId, input);
+      return "Cohort saved.";
+    },
+  );
+}
+
+export async function setCohortStatusAction(
+  slug: string,
+  cohortId: string,
+  status: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "setCohortStatus",
+    [cohortId],
+    () => cohortUpdateSchema.safeParse({ status }),
+    async (actor, input) => {
+      const cohort = await updateCohort(actor, cohortId, input);
+      return `Cohort is now ${cohort.status}.`;
+    },
+  );
+}
+
+// --------------------------------------------------------------------------- enrollments
+
+export async function enrollLearnerAction(
+  slug: string,
+  cohortId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "enrollLearner",
+    [cohortId],
+    () => enrollSchema.safeParse({ userId: text(fd, "userId") }),
+    async (actor, input) => {
+      const enrollment = await enrollLearner(actor, cohortId, input);
+      return `${enrollment.learner?.name || "Learner"} enrolled.`;
+    },
+  );
+}
+
+export async function withdrawEnrollmentAction(
+  slug: string,
+  enrollmentId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "withdrawEnrollment",
+    [enrollmentId],
+    () => withdrawSchema.safeParse({ note: text(fd, "note") }),
+    async (actor, input) => {
+      await withdrawEnrollment(actor, enrollmentId, input);
+      return "Enrollment withdrawn.";
+    },
+  );
+}
+
+export async function completeEnrollmentAction(
+  slug: string,
+  enrollmentId: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "completeEnrollment",
+    [enrollmentId],
+    () => z.object({}).safeParse({}),
+    async (actor) => {
+      await completeEnrollment(actor, enrollmentId);
+      return "Enrollment completed.";
+    },
+  );
+}
+
+// ---------------------------------------------------------------------------- hours: staff
+
+export async function approveHoursAction(
+  slug: string,
+  entryId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "approveHours",
+    [entryId],
+    () => approveSchema.safeParse({ note: text(fd, "note") }),
+    async (actor, input) => {
+      await reviewHours(actor, entryId, "approved", input.note ?? null);
+      return "Hours approved.";
+    },
+  );
+}
+
+export async function rejectHoursAction(
+  slug: string,
+  entryId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "rejectHours",
+    [entryId],
+    () => rejectSchema.safeParse({ note: text(fd, "note") ?? "" }),
+    async (actor, input) => {
+      await reviewHours(actor, entryId, "rejected", input.note);
+      return "Hours rejected.";
+    },
+  );
+}
+
+// -------------------------------------------------------------------------- hours: learner
+
+export async function logHoursAction(
+  slug: string,
+  enrollmentId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "logHours",
+    [enrollmentId],
+    () =>
+      logHoursSchema.safeParse({
+        activityDate: text(fd, "activityDate"),
+        minutes: num(fd, "minutes"),
+        description: text(fd, "description"),
+      }),
+    async (actor, input) => {
+      await logHours(actor, enrollmentId, input);
+      return "Hours submitted for review.";
+    },
+  );
+}
+
+export async function editHoursAction(
+  slug: string,
+  entryId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "editHours",
+    [entryId],
+    () =>
+      editHoursSchema.safeParse({
+        activityDate: text(fd, "activityDate") || undefined,
+        minutes: num(fd, "minutes"),
+        description: text(fd, "description"),
+      }),
+    async (actor, input) => {
+      await editMyHours(actor, entryId, input);
+      return "Entry saved.";
+    },
+  );
+}
+
+export async function withdrawHoursAction(
+  slug: string,
+  entryId: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "withdrawHours",
+    [entryId],
+    () => z.object({}).safeParse({}),
+    async (actor) => {
+      await withdrawMyHours(actor, entryId);
+      return "Entry withdrawn.";
+    },
+  );
+}

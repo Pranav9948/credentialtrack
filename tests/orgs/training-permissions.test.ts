@@ -1,0 +1,92 @@
+import { describe, expect, it } from "vitest";
+import { navItemsFor } from "@/components/org-nav";
+import { MEMBER_ROLES, hasPermission, type MemberRole } from "@/server/authz/permissions";
+import {
+  TRAINING_ACTION_PERMISSIONS,
+  TRAINING_PAGE_PERMISSIONS,
+} from "@/server/training/ui-permissions";
+
+/**
+ * Stage 7.3: who may open each training page and run each training action. Written out per role
+ * on purpose, so a change to the permission matrix that widens access fails here.
+ */
+const PAGES: Record<keyof typeof TRAINING_PAGE_PERMISSIONS, MemberRole[]> = {
+  programs: ["owner", "admin", "coordinator", "assessor"],
+  program: ["owner", "admin", "coordinator", "assessor"],
+  cohort: ["owner", "admin", "coordinator", "assessor"],
+  course: ["owner", "admin", "coordinator", "assessor"],
+  hoursReview: ["owner", "admin", "coordinator", "assessor"],
+  myTraining: ["learner"],
+};
+
+const MANAGERS: MemberRole[] = ["owner", "admin", "coordinator"];
+const ACTIONS: Record<keyof typeof TRAINING_ACTION_PERMISSIONS, MemberRole[]> = {
+  createProgram: MANAGERS,
+  updateProgram: MANAGERS,
+  setProgramStatus: MANAGERS,
+  createCourse: MANAGERS,
+  updateCourse: MANAGERS,
+  setCourseStatus: MANAGERS,
+  moveCourse: MANAGERS,
+  createModule: MANAGERS,
+  updateModule: MANAGERS,
+  setModuleStatus: MANAGERS,
+  moveModule: MANAGERS,
+  setMinimumHours: MANAGERS,
+  addCourseRequirement: MANAGERS,
+  addModuleRequirement: MANAGERS,
+  removeRequirement: MANAGERS,
+  assignTrainer: MANAGERS,
+  removeTrainer: MANAGERS,
+  createCohort: MANAGERS,
+  updateCohort: MANAGERS,
+  setCohortStatus: MANAGERS,
+  enrollLearner: MANAGERS,
+  withdrawEnrollment: MANAGERS,
+  completeEnrollment: MANAGERS,
+  approveHours: ["owner", "admin", "coordinator", "assessor"],
+  rejectHours: ["owner", "admin", "coordinator", "assessor"],
+  logHours: ["learner"],
+  editHours: ["learner"],
+  withdrawHours: ["learner"],
+};
+
+describe("training page permissions", () => {
+  it.each(Object.entries(PAGES))("%s page: only %j", (page, allowed) => {
+    const permission =
+      TRAINING_PAGE_PERMISSIONS[page as keyof typeof TRAINING_PAGE_PERMISSIONS];
+    for (const role of MEMBER_ROLES) {
+      expect(hasPermission(role, permission), `${role} on ${page}`).toBe(allowed.includes(role));
+    }
+  });
+});
+
+describe("training action permissions", () => {
+  it.each(Object.entries(ACTIONS))("%s: only %j", (action, allowed) => {
+    const permission =
+      TRAINING_ACTION_PERMISSIONS[action as keyof typeof TRAINING_ACTION_PERMISSIONS];
+    for (const role of MEMBER_ROLES) {
+      expect(hasPermission(role, permission), `${role} on ${action}`).toBe(
+        allowed.includes(role),
+      );
+    }
+  });
+
+  it("learners can never review hours (their own or anyone's)", () => {
+    expect(hasPermission("learner", TRAINING_ACTION_PERMISSIONS.approveHours)).toBe(false);
+    expect(hasPermission("learner", TRAINING_ACTION_PERMISSIONS.rejectHours)).toBe(false);
+  });
+});
+
+describe("training navigation", () => {
+  it("staff see Programs, not My training; learners the opposite", () => {
+    for (const role of ["owner", "admin", "coordinator", "assessor"] as const) {
+      const keys = navItemsFor(role).map((i) => i.key);
+      expect(keys).toContain("programs");
+      expect(keys).not.toContain("my-training");
+    }
+    const learner = navItemsFor("learner").map((i) => i.key);
+    expect(learner).toContain("my-training");
+    expect(learner).not.toContain("programs");
+  });
+});

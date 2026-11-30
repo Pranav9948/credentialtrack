@@ -1,0 +1,65 @@
+import Link from "next/link";
+import { permissionsOf, type MemberRole, type Permission } from "@/server/authz/permissions";
+
+/**
+ * Organization portal navigation (Stage 7). Shows only the sections the role may use - the
+ * pages themselves still check permissions on the server. Later steps add their sections here.
+ */
+export interface OrgNavItem {
+  key: string;
+  label: string;
+  path: string;
+  permission: Permission;
+}
+
+export const ORG_NAV_ITEMS: readonly OrgNavItem[] = [
+  { key: "overview", label: "Overview", path: "dashboard", permission: "org:view" },
+  { key: "programs", label: "Programs", path: "programs", permission: "programs:view" },
+  { key: "my-training", label: "My training", path: "my-training", permission: "records:view-own" },
+  { key: "staff", label: "Staff", path: "staff", permission: "members:view" },
+  { key: "members", label: "All members", path: "members", permission: "members:view" },
+  { key: "settings", label: "Settings", path: "settings", permission: "org:update" },
+];
+
+export function navItemsFor(role: MemberRole): OrgNavItem[] {
+  const allowed = new Set(permissionsOf(role));
+  return ORG_NAV_ITEMS.filter((item) => allowed.has(item.permission));
+}
+
+export function OrgNav({
+  slug,
+  name,
+  role,
+  current,
+}: {
+  slug: string;
+  name: string;
+  role: MemberRole;
+  current: string;
+}) {
+  return (
+    <div className="flex flex-col gap-3">
+      <div>
+        <Link href="/orgs" className="text-sm text-zinc-500 hover:underline">
+          ← Organizations
+        </Link>
+        <h1 className="mt-2 text-2xl font-semibold">{name}</h1>
+        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+          Your role: <span className="font-medium capitalize">{role}</span>
+        </p>
+      </div>
+      <nav className="flex flex-wrap gap-4 border-b border-zinc-200 pb-2 text-sm dark:border-zinc-800">
+        {navItemsFor(role).map((item) => (
+          <Link
+            key={item.key}
+            href={`/org/${slug}/${item.path}`}
+            aria-current={item.key === current ? "page" : undefined}
+            className={item.key === current ? "font-semibold underline" : "hover:underline"}
+          >
+            {item.label}
+          </Link>
+        ))}
+      </nav>
+    </div>
+  );
+}

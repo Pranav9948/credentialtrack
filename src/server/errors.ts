@@ -167,6 +167,30 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
   "Hour entry details cannot be changed when withdrawing or reviewing":
     "Hour entry details cannot be changed when withdrawing or reviewing.",
   "A review must approve or reject": "A review must approve or reject.",
+  // Stage 7.4: app.courses_guard() / app.modules_guard() (drizzle/0011_courses_modules.sql)
+  "A new course or module must be active": "A new course or module must be active.",
+  "Archived programs cannot receive new or unarchived courses":
+    "Archived programs cannot receive new or unarchived courses.",
+  "Archived courses cannot receive new or unarchived modules":
+    "Archived courses cannot receive new or unarchived modules.",
+  // Stage 7.5: app.credential_requirements_guard() and the 0012 course/module guards
+  "Removed requirements cannot be changed": "Removed requirements cannot be changed.",
+  "A new requirement must be active": "A new requirement must be active.",
+  "Archived programs cannot receive new requirements":
+    "Archived programs cannot receive new requirements.",
+  "Archived courses cannot be required": "Archived courses cannot be required.",
+  "Archived modules cannot be required": "Archived modules cannot be required.",
+  "This course is used by a credential requirement. Remove the requirement first":
+    "This course is used by a credential requirement. Remove the requirement first.",
+  "This module is used by a credential requirement. Remove the requirement first":
+    "This module is used by a credential requirement. Remove the requirement first.",
+  // Stage 7.6: app.cohort_trainers_guard() (drizzle/0013_cohort_trainers.sql)
+  "Removed trainer assignments cannot be changed": "Removed trainer assignments cannot be changed.",
+  "A new trainer assignment must be active": "A new trainer assignment must be active.",
+  "Only active assessors can be assigned as trainers":
+    "Only active assessors can be assigned as trainers.",
+  "Trainers can only be assigned to planned or active cohorts":
+    "Trainers can only be assigned to planned or active cohorts.",
 };
 
 /**

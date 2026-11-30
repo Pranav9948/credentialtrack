@@ -71,6 +71,34 @@
       "when": 1795971256564,
       "tag": "0009_hour_entries",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795979291923,
+      "tag": "0010_org_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796021649155,
+      "tag": "0011_courses_modules",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796022152725,
+      "tag": "0012_credential_requirements",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796022530622,
+      "tag": "0013_cohort_trainers",
+      "breakpoints": true
     }
   ]
 }

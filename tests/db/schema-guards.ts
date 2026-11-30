@@ -132,6 +132,17 @@ export const FK_INDEX_ALLOWLIST: Readonly<Record<string, string>> = {
   // Stage 6.7
   hour_entries_reviewed_by_user_id_users_id_fk:
     "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 7.4
+  courses_created_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  modules_created_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 7.5
+  credential_requirements_created_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 7.6
+  cohort_trainers_assigned_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
 };
 
 /** True if a valid, non-partial index starts with exactly the FK's columns (any order). */
@@ -333,6 +344,134 @@ export const EXPECTED_INDEXES: readonly ExpectedIndex[] = [
     columns: ["organization_id", "enrollment_id", "learner_user_id"],
     unique: false,
     usedBy: "covers hour_entries_enrollment_fk; per-enrollment lists and totals; review queue",
+  },
+  // Stage 7.4: courses and modules
+  {
+    table: "courses",
+    name: "courses_organization_id_id_key",
+    columns: ["organization_id", "id"],
+    unique: true,
+    usedBy: "target of modules_course_fk (keeps a module inside its course's organization)",
+  },
+  {
+    table: "courses",
+    name: "courses_program_name_key",
+    columns: ["organization_id", "program_id", "name"],
+    unique: true,
+    usedBy: "course names unique per program; covers courses_program_fk",
+  },
+  {
+    table: "courses",
+    name: "courses_program_code_key",
+    columns: ["organization_id", "program_id", "code"],
+    unique: true,
+    predicate: "(code IS NOT NULL)",
+    usedBy: "course codes unique per program (when present)",
+  },
+  {
+    table: "courses",
+    name: "courses_program_position_key",
+    columns: ["organization_id", "program_id", "position"],
+    unique: true,
+    usedBy: "course order unique per program (deferrable); listCourses in order",
+  },
+  {
+    table: "modules",
+    name: "modules_organization_id_id_key",
+    columns: ["organization_id", "id"],
+    unique: true,
+    usedBy: "target for later stages (module requirements)",
+  },
+  {
+    table: "modules",
+    name: "modules_course_name_key",
+    columns: ["organization_id", "course_id", "name"],
+    unique: true,
+    usedBy: "module names unique per course; covers modules_course_fk",
+  },
+  {
+    table: "modules",
+    name: "modules_course_position_key",
+    columns: ["organization_id", "course_id", "position"],
+    unique: true,
+    usedBy: "module order unique per course (deferrable); listModules in order",
+  },
+  // Stage 7.5: credential requirements
+  {
+    table: "courses",
+    name: "courses_organization_program_id_key",
+    columns: ["organization_id", "program_id", "id"],
+    unique: true,
+    usedBy: "target of credential_requirements_course_fk (required course must be in the program)",
+  },
+  {
+    table: "modules",
+    name: "modules_organization_course_id_key",
+    columns: ["organization_id", "course_id", "id"],
+    unique: true,
+    usedBy: "target of credential_requirements_module_fk (required module must be in the course)",
+  },
+  {
+    table: "credential_requirements",
+    name: "credential_requirements_program_idx",
+    columns: ["organization_id", "program_id", "course_id"],
+    unique: false,
+    usedBy: "covers the program and course foreign keys; listRequirements; course archive guard",
+  },
+  {
+    table: "credential_requirements",
+    name: "credential_requirements_module_idx",
+    columns: ["organization_id", "course_id", "module_id"],
+    unique: false,
+    usedBy: "covers credential_requirements_module_fk; module archive guard",
+  },
+  {
+    table: "credential_requirements",
+    name: "credential_requirements_min_hours_key",
+    columns: ["organization_id", "program_id"],
+    unique: true,
+    predicate:
+      "((kind = 'min_hours'::requirement_kind) AND (status = 'active'::program_status))",
+    usedBy: "one active minimum-hours requirement per program",
+  },
+  {
+    table: "credential_requirements",
+    name: "credential_requirements_course_key",
+    columns: ["organization_id", "program_id", "course_id"],
+    unique: true,
+    predicate: "((kind = 'course'::requirement_kind) AND (status = 'active'::program_status))",
+    usedBy: "a course is required at most once per program",
+  },
+  {
+    table: "credential_requirements",
+    name: "credential_requirements_module_key",
+    columns: ["organization_id", "program_id", "module_id"],
+    unique: true,
+    predicate: "((kind = 'module'::requirement_kind) AND (status = 'active'::program_status))",
+    usedBy: "a module is required at most once per program",
+  },
+  // Stage 7.6: cohort trainers
+  {
+    table: "cohort_trainers",
+    name: "cohort_trainers_cohort_idx",
+    columns: ["organization_id", "cohort_id", "user_id"],
+    unique: false,
+    usedBy: "covers cohort_trainers_cohort_fk; listCohortTrainers",
+  },
+  {
+    table: "cohort_trainers",
+    name: "cohort_trainers_member_idx",
+    columns: ["organization_id", "user_id"],
+    unique: false,
+    usedBy: "covers cohort_trainers_member_fk; my cohorts; role-change trigger",
+  },
+  {
+    table: "cohort_trainers",
+    name: "cohort_trainers_active_key",
+    columns: ["organization_id", "cohort_id", "user_id"],
+    unique: true,
+    predicate: "(status = 'active'::program_status)",
+    usedBy: "a person is an active trainer of a cohort at most once",
   },
 ];
 
