@@ -17,7 +17,11 @@ if (existsSync(".env.db")) process.loadEnvFile(".env.db");
 const OWNER = "credentialtrack_owner";
 const APP = "credentialtrack_app";
 const RLS = "credentialtrack_rls";
-const DATABASES = ["credentialtrack", "credentialtrack_test"];
+// Deployments create only the app database: CT_DATABASES=credentialtrack (comma-separated).
+const DATABASES = (process.env.CT_DATABASES ?? "credentialtrack,credentialtrack_test")
+  .split(",")
+  .map((name) => name.trim())
+  .filter(Boolean);
 
 const required = (name: string) => {
   const value = process.env[name];

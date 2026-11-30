@@ -770,11 +770,23 @@ was skipped or any `tests/db/*.test.ts` file ran no tests. CI does not use any l
   `.env.db`-equivalents: the owner role can switch to the RLS helper role.
 - Organization URLs are unique, so trying a taken slug reveals that it exists.
 
+## Deployment (AWS)
+
+Step-by-step guide for deploying by hand: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
+CloudFront (HTTPS) → Application Load Balancer → ECS Fargate (production image, `Dockerfile`
+target `runner`) → RDS PostgreSQL 17 in private subnets with verified TLS. A one-off ECS task
+(target `migrator`, `scripts/db/deploy-migrate.mts`) creates the database roles and applies the
+migrations. Secrets come from Secrets Manager.
+
 ## Cost and cleanup (dev)
 
-About **US$0.40/month** (one Secrets Manager secret); Cognito is free up to 10,000 monthly
-active users. Remove all dev resources with:
+- Auth stack only: about **US$0.40/month** (one Secrets Manager secret); Cognito is free up to
+  10,000 monthly active users.
+- App hosting stack (`CredentialTrack-App-dev`): about **US$75–80/month** while it exists.
+
+Remove the app hosting (deletes the AWS database) and then everything else:
 
 ```bash
-cd infra && npx cdk destroy --profile credentialtrack
+cd infra && npx cdk destroy CredentialTrack-App-dev --profile credentialtrack
+cd infra && npx cdk destroy --all --profile credentialtrack
 ```

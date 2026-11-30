@@ -26,7 +26,8 @@ const nextConfig: NextConfig = {
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
-  /* config options here */
+  // Self-contained server bundle for the production Docker image (Dockerfile "runner" stage).
+  output: "standalone",
   // Docker on Windows does not forward file-change events into the container,
   // so docker-compose.yml sets WATCH_POLLING=true to check files for changes every second.
   ...(process.env.WATCH_POLLING === "true" && { watchOptions: { pollIntervalMs: 1000 } }),

@@ -27,7 +27,15 @@ export interface AuthStackProps extends StackProps {
  * - Confidential app client for the Next.js server (OAuth 2.0 authorization code flow)
  * - Secrets Manager secret holding the client secret and the session encryption key
  */
+const LOCAL_URL = "http://localhost:3000";
+
 export class AuthStack extends Stack {
+  /** Values the app stack needs (CDK passes them across stacks). */
+  public readonly issuerUrl: string;
+  public readonly domainUrl: string;
+  public readonly clientId: string;
+  public readonly authSecret: secretsmanager.ISecret;
+
   constructor(scope: Construct, id: string, props: AuthStackProps) {
     super(scope, id, props);
 
@@ -105,8 +113,9 @@ export class AuthStack extends Stack {
           // Lets a signed-in user read/update their own profile attributes.
           cognito.OAuthScope.COGNITO_ADMIN,
         ],
-        callbackUrls: [`${appUrl}/auth/callback`],
-        logoutUrls: [appUrl],
+        // Local development always works; a deployed app URL (-c appUrl=https://...) is added.
+        callbackUrls: [...new Set([LOCAL_URL, appUrl])].map((url) => `${url}/auth/callback`),
+        logoutUrls: [...new Set([LOCAL_URL, appUrl])],
       },
       supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
       // Explicit allowlists: users may only write email + name (needed for sign-up and the
@@ -174,5 +183,10 @@ export class AuthStack extends Stack {
     });
     new CfnOutput(this, "CognitoDomainUrl", { value: domain.baseUrl() });
     new CfnOutput(this, "AuthSecretName", { value: authSecret.secretName });
+
+    this.issuerUrl = `https://cognito-idp.${this.region}.amazonaws.com/${userPool.userPoolId}`;
+    this.domainUrl = domain.baseUrl();
+    this.clientId = client.userPoolClientId;
+    this.authSecret = authSecret;
   }
 }

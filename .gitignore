@@ -39,6 +39,7 @@ yarn-error.log*
 /infra/node_modules
 /infra/cdk.out
 /infra/cdk.context.json
+/infra/cdk-outputs.json
 
 # vercel
 .vercel

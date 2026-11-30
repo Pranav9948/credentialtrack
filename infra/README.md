@@ -20,3 +20,8 @@ Region is fixed to `ap-southeast-2`.
 
 - `CredentialTrack-Auth-dev`: Cognito User Pool, Managed Login domain, app client,
   and the `credentialtrack/dev/auth` secret in Secrets Manager.
+- `CredentialTrack-App-dev` (Stage 7.7): VPC, RDS PostgreSQL 17, ECR, ECS Fargate web service
+  and one-off migration task, Application Load Balancer, CloudFront (HTTPS). **Costs money**
+  while it exists (~US$75–80/month). Step-by-step first deployment: [../docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md).
+  Context: `-c imageTag=v1` (which images to run), `-c appUrl=https://...` (added to Cognito's
+  allowed callback/logout URLs; localhost always stays), `-c desiredCount=0|1`.
