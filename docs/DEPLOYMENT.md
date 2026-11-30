@@ -80,7 +80,7 @@ aws sts get-caller-identity --profile credentialtrack
 
 **Expect:** JSON with `"Account": "1234..."`.
 
-- If you see "Token has expired" / "SSO session": run `aws sso login --profile credentialtrack`,
+- If you see "Token has expired" / "SSO session": run `aws login --profile credentialtrack`,
   approve in the browser, then run the command again.
 - If you see "The config profile (credentialtrack) could not be found": stop and tell me —
   this profile was used to create the Cognito stack, so it should exist.
@@ -302,10 +302,13 @@ aws logs tail /credentialtrack/dev --log-stream-name-prefix migrate --since 30m 
 ✅ Database ready.
 ```
 
-> ⚠️ **One thing I could not test without AWS:** creating the `credentialtrack_rls` role
-> needs the `BYPASSRLS` permission. If the log shows _"permission denied to create role"_ or
-> _"must be superuser"_, **stop here and send me the log** — the infrastructure is fine; only
-> the role setup needs adjusting. Nothing is broken and you can pause safely (Part 11.1).
+> **Why this works on RDS:** the RDS master user is _not_ a real superuser. Since PostgreSQL 16
+> it may not even mention `SUPERUSER`, `REPLICATION` or `BYPASSRLS` when creating or changing a
+> role, and no role we create can have `BYPASSRLS`. The bootstrap therefore leaves those
+> attributes out (new roles never have them), makes the owner own the database through a
+> temporary, automatically revoked grant, and does the in-database setup as the owner itself.
+> The RLS helper role gets its row access from its own policies (migration 0014) instead of
+> `BYPASSRLS`. If the log still shows _"permission denied"_, stop and send me the log.
 
 Running the migration task again later is safe: it skips anything already done.
 
@@ -417,7 +420,7 @@ The Auth stack (Cognito) costs nothing at this size and stays.
 
 | Problem                                                      | What to do                                                                                          |
 | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| `Token has expired` / `SSO session`                          | `aws sso login --profile credentialtrack`, then repeat the command                                  |
+| `Token has expired` / `SSO session`                          | `aws login --profile credentialtrack`, then repeat the command                                      |
 | `cdk deploy` fails and says `ROLLBACK_COMPLETE`              | Copy the first red error line and send it to me. Nothing is half-built: CloudFormation undid it     |
 | Browser shows **504/503** right after deploy                 | Wait 3–5 minutes (the container is starting), refresh                                               |
 | Browser shows **502** for more than 10 minutes               | Part 9 logs: look for `Invalid server environment variables` or database errors and send them to me |

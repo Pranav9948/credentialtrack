@@ -33,6 +33,7 @@ CMD ["npm", "run", "dev", "--", "--hostname", "0.0.0.0", "--port", "3000"]
 # certificate against it (sslmode=verify-full).
 FROM base AS rds-ca
 ADD https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /certs/rds-global-bundle.pem
+RUN chmod 644 /certs/rds-global-bundle.pem
 
 # Build: NEXT_PUBLIC_* values are compiled into the bundle, so the public URL of the
 # deployment (the CloudFront address) must be given at build time.

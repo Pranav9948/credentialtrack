@@ -1,13 +1,25 @@
 /**
  * Creates the database roles and databases (safe to run again): `npm run db:bootstrap`
  *
- * Connects with DATABASE_ADMIN_URL (superuser, from .env.db) and sets up:
+ * Connects with DATABASE_ADMIN_URL and sets up:
  *   credentialtrack_owner  owns the databases and schema; runs migrations. Not a superuser.
- *   credentialtrack_app    used by the app at runtime: NOSUPERUSER, NOBYPASSRLS, NOCREATEDB,
+ *   credentialtrack_app    used by the app at runtime: no superuser, no BYPASSRLS, NOCREATEDB,
  *                          NOCREATEROLE, NOINHERIT; can only read/write tables, not change them.
- * Databases: credentialtrack (development) and credentialtrack_test (automated tests).
+ *   credentialtrack_rls    cannot log in; owns the SECURITY DEFINER helper functions that the RLS
+ *                          policies call. Gets its row access from its own policies
+ *                          (drizzle/0014_rls_helper_policies.sql), NOT from BYPASSRLS.
+ * Databases: credentialtrack (development) and credentialtrack_test (automated tests), or
+ * CT_DATABASES=a,b (deployments create only credentialtrack).
  *
- * Passwords come from .env.db and are never printed.
+ * Works with two kinds of admin:
+ *   - a real superuser (local Docker, CI): also forces the protected attributes off;
+ *   - the Amazon RDS master user (CREATEROLE + CREATEDB, NOT a superuser). Since PostgreSQL 16
+ *     such a role may not even MENTION SUPERUSER, REPLICATION or BYPASSRLS in CREATE/ALTER ROLE
+ *     unless it has them itself. New roles never have them (that is the default), so the script
+ *     leaves them out and verifies afterwards instead.
+ *
+ * Passwords come from the environment (.env.db locally, Secrets Manager on AWS) and are never
+ * printed.
  */
 import { existsSync } from "node:fs";
 import pg from "pg";
@@ -17,7 +29,6 @@ if (existsSync(".env.db")) process.loadEnvFile(".env.db");
 const OWNER = "credentialtrack_owner";
 const APP = "credentialtrack_app";
 const RLS = "credentialtrack_rls";
-// Deployments create only the app database: CT_DATABASES=credentialtrack (comma-separated).
 const DATABASES = (process.env.CT_DATABASES ?? "credentialtrack,credentialtrack_test")
   .split(",")
   .map((name) => name.trim())
@@ -43,106 +54,171 @@ async function exec(client: pg.Client, template: string, ...args: string[]) {
   await client.query(rows[0].sql);
 }
 
-async function connect(database?: string) {
+/** Same server and TLS settings as the admin URL, optionally another user and database. */
+async function connect(options: { database?: string; user?: string; password?: string } = {}) {
   const url = new URL(adminUrl);
-  if (database) url.pathname = `/${database}`;
+  if (options.database) url.pathname = `/${options.database}`;
+  if (options.user) url.username = encodeURIComponent(options.user);
+  if (options.password) url.password = encodeURIComponent(options.password);
   const client = new pg.Client({ connectionString: url.toString() });
   await client.connect();
   return client;
 }
 
+const roleExists = async (client: pg.Client, role: string) =>
+  Boolean((await client.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [role])).rowCount);
+
 const admin = await connect();
+let temporaryOwnerGrant = false;
+let isSuperuserAdmin = true; // set from the server below; true = no cleanup needed
 try {
-  // ---- Roles --------------------------------------------------------------------------
-  const roleOptions: Record<string, string> = {
-    [OWNER]: "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS",
-    [APP]: "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT",
-  };
-  const passwords: Record<string, string> = { [OWNER]: ownerPassword, [APP]: appPassword };
-
-  for (const role of [OWNER, APP]) {
-    const exists = await admin.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [role]);
-    const verb = exists.rowCount ? "ALTER" : "CREATE";
-    await exec(
-      admin,
-      `${verb} ROLE %I WITH ${roleOptions[role]} PASSWORD %L`,
-      role,
-      passwords[role],
-    );
-    console.log(`✅ Role ${role} ${exists.rowCount ? "updated" : "created"}`);
-  }
-  // RLS helper role: cannot log in; owns the small SECURITY DEFINER helper functions that
-  // RLS policies call (e.g. "is the current user an owner of org X?"). BYPASSRLS lets those
-  // functions read memberships without re-triggering the same policies (infinite recursion).
-  // The functions only return booleans/ids. The app role is NEVER a member of this role.
-  const rlsExists = await admin.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [RLS]);
-  await exec(
-    admin,
-    `${rlsExists.rowCount ? "ALTER" : "CREATE"} ROLE %I WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS NOINHERIT`,
-    RLS,
+  const me = await admin.query<{ rolname: string; rolsuper: boolean }>(
+    "SELECT rolname, rolsuper FROM pg_roles WHERE rolname = current_user",
   );
-  // The owner may hand function ownership to the helper role during migrations
-  // (SET option), but does not inherit its BYPASSRLS (attributes are never inherited).
-  await exec(admin, "GRANT %I TO %I WITH INHERIT FALSE, SET TRUE", RLS, OWNER);
-  console.log(`✅ Role ${RLS} ${rlsExists.rowCount ? "updated" : "created"}`);
+  const adminRole = me.rows[0].rolname;
+  const isSuperuser = me.rows[0].rolsuper;
+  isSuperuserAdmin = isSuperuser;
+  console.log(`Connected as ${isSuperuser ? "a superuser" : "a non-superuser admin (e.g. RDS)"}`);
 
-  // Safety: the app role must not be a member of any other role (e.g. the owner).
-  const memberships = await admin.query(
+  // Attributes only a superuser may write. A non-superuser leaves them out: new roles never
+  // get them, and the verification below fails if an existing role somehow has them.
+  const protectedOff = isSuperuser ? " NOSUPERUSER NOREPLICATION NOBYPASSRLS" : "";
+
+  // ---- Roles --------------------------------------------------------------------------
+  const roles: { name: string; options: string; password?: string }[] = [
+    {
+      name: OWNER,
+      options: `LOGIN INHERIT NOCREATEDB NOCREATEROLE${protectedOff}`,
+      password: ownerPassword,
+    },
+    {
+      name: APP,
+      options: `LOGIN NOINHERIT NOCREATEDB NOCREATEROLE${protectedOff}`,
+      password: appPassword,
+    },
+    // NOLOGIN: nobody can connect as it. Its row access comes from 0014's policies.
+    { name: RLS, options: `NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE${protectedOff}` },
+  ];
+  for (const role of roles) {
+    const exists = await roleExists(admin, role.name);
+    const verb = exists ? "ALTER" : "CREATE";
+    if (role.password) {
+      await exec(
+        admin,
+        `${verb} ROLE %I WITH ${role.options} PASSWORD %L`,
+        role.name,
+        role.password,
+      );
+    } else {
+      await exec(admin, `${verb} ROLE %I WITH ${role.options}`, role.name);
+    }
+    console.log(`✅ Role ${role.name} ${exists ? "updated" : "created"}`);
+  }
+
+  // The owner may SET ROLE to the helper role during migrations (to create its functions), but
+  // never inherits its privileges. GRANT is idempotent (an existing grant is updated).
+  await exec(admin, "GRANT %I TO %I WITH INHERIT FALSE, SET TRUE", RLS, OWNER);
+
+  // Safety: the app role must not be a member of any other role (e.g. the owner or helper).
+  const appMemberships = await admin.query<{ rolname: string }>(
     `SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
      JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = $1`,
     [APP],
   );
-  for (const { rolname } of memberships.rows) await exec(admin, "REVOKE %I FROM %I", rolname, APP);
+  for (const { rolname } of appMemberships.rows) {
+    await exec(admin, "REVOKE %I FROM %I", rolname, APP);
+  }
 
   // ---- Databases ----------------------------------------------------------------------
+  // Making credentialtrack_owner the OWNER of a database requires (PostgreSQL 16+) that a
+  // non-superuser admin can SET ROLE to it. The RDS master user created the role, so it holds
+  // ADMIN OPTION on it and may grant itself that ability - temporarily, only when needed, and
+  // always taken back (finally block below). Its ADMIN OPTION (needed to change the password
+  // on the next run) is a separate grant and is kept.
   for (const database of DATABASES) {
-    const exists = await admin.query("SELECT 1 FROM pg_database WHERE datname = $1", [database]);
-    if (!exists.rowCount) {
+    const db = await admin.query<{ owner: string }>(
+      "SELECT pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = $1",
+      [database],
+    );
+    const needsOwnerChange = !db.rowCount || db.rows[0].owner !== OWNER;
+    if (needsOwnerChange && !isSuperuser && !temporaryOwnerGrant) {
+      await exec(admin, "GRANT %I TO %I WITH INHERIT FALSE, SET TRUE", OWNER, adminRole);
+      temporaryOwnerGrant = true;
+    }
+    if (!db.rowCount) {
       await exec(admin, "CREATE DATABASE %I OWNER %I", database, OWNER);
       console.log(`✅ Database ${database} created`);
-    } else {
+    } else if (needsOwnerChange) {
       await exec(admin, "ALTER DATABASE %I OWNER TO %I", database, OWNER);
+      console.log(`✅ Database ${database} now owned by ${OWNER}`);
+    } else {
       console.log(`✅ Database ${database} exists`);
     }
-    await exec(admin, "REVOKE ALL ON DATABASE %I FROM PUBLIC", database);
-    await exec(admin, "GRANT CONNECT ON DATABASE %I TO %I", database, APP);
 
-    // Schema permissions inside each database.
-    const db = await connect(database);
+    // Inside the database, act AS the owner (its password was just set). The owner owns the
+    // database, so it may change the public schema and set its own default privileges - no
+    // superuser needed, identical locally and on RDS.
+    const asOwner = await connect({ database, user: OWNER, password: ownerPassword });
     try {
-      await exec(db, "ALTER SCHEMA public OWNER TO %I", OWNER);
-      await db.query("REVOKE ALL ON SCHEMA public FROM PUBLIC");
-      await exec(db, "GRANT USAGE ON SCHEMA public TO %I", APP);
+      await exec(asOwner, "REVOKE ALL ON DATABASE %I FROM PUBLIC", database);
+      await exec(asOwner, "GRANT CONNECT ON DATABASE %I TO %I", database, APP);
+      await exec(asOwner, "ALTER SCHEMA public OWNER TO %I", OWNER);
+      await asOwner.query("REVOKE ALL ON SCHEMA public FROM PUBLIC");
+      await exec(asOwner, "GRANT USAGE ON SCHEMA public TO %I", APP);
       // Tables the owner creates later (migrations) are automatically usable - but not
-      // alterable - by the app role. RLS policies (Step 5.2) then restrict which ROWS.
+      // alterable - by the app role. RLS policies then restrict which ROWS.
       await exec(
-        db,
+        asOwner,
         "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I",
         OWNER,
         APP,
       );
       await exec(
-        db,
+        asOwner,
         "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %I",
         OWNER,
         APP,
       );
       console.log(`✅ Schema permissions set in ${database}`);
     } finally {
-      await db.end();
+      await asOwner.end();
     }
   }
 
   // ---- Verify -------------------------------------------------------------------------
   const { rows } = await admin.query(
-    `SELECT rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolinherit
-     FROM pg_roles WHERE rolname = ANY($1) ORDER BY rolname`,
+    `SELECT rolname, rolsuper, rolreplication, rolbypassrls, rolcreatedb, rolcreaterole,
+            rolinherit, rolcanlogin
+       FROM pg_roles WHERE rolname = ANY($1) ORDER BY rolname`,
     [[OWNER, APP, RLS]],
   );
   console.table(rows);
-  const app = rows.find((r) => r.rolname === APP);
-  if (!app || app.rolsuper || app.rolbypassrls || app.rolcreatedb || app.rolcreaterole) {
-    throw new Error(`${APP} has unsafe privileges`);
+  for (const r of rows) {
+    if (r.rolsuper || r.rolreplication || r.rolbypassrls || r.rolcreatedb || r.rolcreaterole) {
+      throw new Error(
+        `${r.rolname} has a privileged attribute (superuser, replication, BYPASSRLS, createdb or ` +
+          `createrole). Run this script once as a superuser to remove it.`,
+      );
+    }
+  }
+  if (rows.find((r) => r.rolname === RLS)?.rolcanlogin) throw new Error(`${RLS} must not log in`);
+
+  // Only the owner may switch to the helper role (to create its functions in migrations), and
+  // never inherits its rights. The RDS master user's automatic ADMIN grant (it created the role)
+  // is allowed: that user is already the database administrator.
+  const helperMembers = await admin.query<{ member: string; inherit: boolean; set: boolean }>(
+    `SELECT u.rolname AS member, m.inherit_option AS inherit, m.set_option AS set
+       FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
+       JOIN pg_roles u ON u.oid = m.member
+      WHERE r.rolname = $1 AND (m.inherit_option OR m.set_option)`,
+    [RLS],
+  );
+  for (const m of helperMembers.rows) {
+    if (m.member !== OWNER || m.inherit) {
+      throw new Error(
+        `${m.member} must not be able to use ${RLS} (only ${OWNER}, without INHERIT)`,
+      );
+    }
   }
   const appMemberOf = await admin.query(
     `SELECT 1 FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = $1`,
@@ -151,5 +227,15 @@ try {
   if (appMemberOf.rowCount) throw new Error(`${APP} must not be a member of any role`);
   console.log("✅ Bootstrap complete.");
 } finally {
-  await admin.end();
+  try {
+    // Non-superuser admin: always take back the temporary grant - also one left behind by an
+    // earlier run that crashed. Revokes only grants made BY this admin (the automatic ADMIN
+    // grant stays); if there is none, PostgreSQL only prints a warning.
+    if (temporaryOwnerGrant || !isSuperuserAdmin) {
+      admin.on("notice", () => {}); // the "has not been granted" warning is expected
+      await exec(admin, "REVOKE %I FROM CURRENT_USER", OWNER);
+    }
+  } finally {
+    await admin.end();
+  }
 }
