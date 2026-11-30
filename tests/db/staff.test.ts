@@ -122,8 +122,12 @@ describe.skipIf(!hasTestDatabase)("staff management (app role, real database)", 
   const decision = (u: Key, permission: "members:view" | "members:manage", slug = A.slug) =>
     access.evaluateOrgAccess(sessionFor(u), slug, permission).then((r) => r.status);
   const membershipId = async (user: string) =>
-    (await q("SELECT id FROM memberships WHERE organization_id = $1 AND user_id = $2", [A.id, user]))
-      .rows[0]?.id as string;
+    (
+      await q("SELECT id FROM memberships WHERE organization_id = $1 AND user_id = $2", [
+        A.id,
+        user,
+      ])
+    ).rows[0]?.id as string;
 
   describe("who can open the Staff page", () => {
     it("owner, admin, coordinator and assessor can view; learners are denied", async () => {
@@ -175,7 +179,10 @@ describe.skipIf(!hasTestDatabase)("staff management (app role, real database)", 
       expect(data.invitations.map((i) => i.email)).not.toContain(`b.invite.${run}@t72.example`);
 
       // Even a forged access pointing at B (not a member) sees nothing: RLS.
-      const forged = { ...(await accessFor("owner")), org: { id: B.id, slug: B.slug, name: B.name } };
+      const forged = {
+        ...(await accessFor("owner")),
+        org: { id: B.id, slug: B.slug, name: B.name },
+      };
       const forgedData = await staff.getStaffPageData(forged);
       expect(forgedData.staff).toEqual([]);
       expect(forgedData.invitations).toEqual([]);
@@ -244,9 +251,7 @@ describe.skipIf(!hasTestDatabase)("staff management (app role, real database)", 
     it("owner protections are unchanged: an admin cannot change or remove an owner", async () => {
       const mgr = await accessFor("admin", "members:manage");
       const ownerId = await membershipId(U.owner2.id);
-      await expect(
-        members.changeMemberRole(mgr, ownerId, "admin"),
-      ).rejects.toThrow();
+      await expect(members.changeMemberRole(mgr, ownerId, "admin")).rejects.toThrow();
       await expect(members.removeMember(mgr, ownerId)).rejects.toThrow();
       const row = (await q("SELECT role FROM memberships WHERE id = $1", [ownerId])).rows[0];
       expect(row?.role).toBe("owner");
@@ -267,9 +272,7 @@ describe.skipIf(!hasTestDatabase)("staff management (app role, real database)", 
           U.otherStaff.id,
         ])
       ).rows[0].id as string;
-      await expect(
-        members.changeMemberRole(mgr, bId, "learner"),
-      ).rejects.toThrow();
+      await expect(members.changeMemberRole(mgr, bId, "learner")).rejects.toThrow();
       const row = (await q("SELECT role FROM memberships WHERE id = $1", [bId])).rows[0];
       expect(row?.role).toBe("admin");
     });

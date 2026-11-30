@@ -44,7 +44,10 @@ async function Programs({ params }: { params: Promise<{ slug: string }> }) {
         <Section title="My cohorts (trainer)">
           <ul className={listClass}>
             {myCohorts.map((m) => (
-              <li key={m.assignmentId} className="flex items-center justify-between gap-4 p-3 text-sm">
+              <li
+                key={m.assignmentId}
+                className="flex items-center justify-between gap-4 p-3 text-sm"
+              >
                 <Link href={`${base}/cohorts/${m.cohort.id}`} className="hover:underline">
                   <span className="font-medium">{m.program.name}</span> — {m.cohort.name}{" "}
                   <span className="text-zinc-500">
@@ -95,7 +98,13 @@ async function Programs({ params }: { params: Promise<{ slug: string }> }) {
           >
             <Field label="Name" name="name" required maxLength={200} />
             <Field label="Code" name="code" maxLength={50} optional />
-            <Field label="Description" name="description" type="textarea" maxLength={2000} optional />
+            <Field
+              label="Description"
+              name="description"
+              type="textarea"
+              maxLength={2000}
+              optional
+            />
           </ActionForm>
         </Section>
       )}

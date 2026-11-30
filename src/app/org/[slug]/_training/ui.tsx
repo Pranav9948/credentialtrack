@@ -87,7 +87,7 @@ export function Section({ title, children }: { title: string; children: ReactNod
 
 export function Badge({ children }: { children: ReactNode }) {
   return (
-    <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-xs capitalize text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+    <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-xs text-zinc-700 capitalize dark:bg-zinc-800 dark:text-zinc-300">
       {children}
     </span>
   );

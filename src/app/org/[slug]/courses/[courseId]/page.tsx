@@ -45,7 +45,10 @@ async function CourseDetail({ params }: { params: Promise<{ slug: string; course
       <OrgNav slug={s} name={access.org.name} role={access.role} current="programs" />
 
       <div>
-        <Link href={`/org/${s}/programs/${program.id}`} className="text-sm text-zinc-500 hover:underline">
+        <Link
+          href={`/org/${s}/programs/${program.id}`}
+          className="text-sm text-zinc-500 hover:underline"
+        >
           ← {program.name}
         </Link>
         <h2 className="mt-1 text-xl font-semibold">
@@ -72,7 +75,11 @@ async function CourseDetail({ params }: { params: Promise<{ slug: string; course
                   {canManage && (
                     <MoveButtons
                       up={i > 0 ? moveModuleAction.bind(null, s, m.id, "up") : undefined}
-                      down={i < modules.length - 1 ? moveModuleAction.bind(null, s, m.id, "down") : undefined}
+                      down={
+                        i < modules.length - 1
+                          ? moveModuleAction.bind(null, s, m.id, "down")
+                          : undefined
+                      }
                     />
                   )}
                 </div>
@@ -89,7 +96,13 @@ async function CourseDetail({ params }: { params: Promise<{ slug: string; course
                         variant="subtle"
                         className="flex flex-wrap items-end gap-3"
                       >
-                        <Field label="Name" name="name" required maxLength={200} defaultValue={m.name} />
+                        <Field
+                          label="Name"
+                          name="name"
+                          required
+                          maxLength={200}
+                          defaultValue={m.name}
+                        />
                         <Field
                           label="Description"
                           name="description"
@@ -149,10 +162,17 @@ async function CourseDetail({ params }: { params: Promise<{ slug: string; course
             />
           </ActionForm>
           <ActionForm
-            action={setCourseStatusAction.bind(null, s, course.id, archived ? "active" : "archived")}
+            action={setCourseStatusAction.bind(
+              null,
+              s,
+              course.id,
+              archived ? "active" : "archived",
+            )}
             submitLabel={archived ? "Unarchive course" : "Archive course"}
             variant={archived ? "subtle" : "danger"}
-            confirmText={archived ? undefined : "Archive this course? It will accept no new modules."}
+            confirmText={
+              archived ? undefined : "Archive this course? It will accept no new modules."
+            }
           />
         </Section>
       )}

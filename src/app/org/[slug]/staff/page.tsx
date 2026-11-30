@@ -35,7 +35,10 @@ async function Staff({ params }: { params: Promise<{ slug: string }> }) {
             const editable =
               data.canManage && !m.isSelf && (data.canManageOwners || m.role !== "owner");
             return (
-              <li key={m.membershipId} className="flex flex-wrap items-center justify-between gap-4 p-4">
+              <li
+                key={m.membershipId}
+                className="flex flex-wrap items-center justify-between gap-4 p-4"
+              >
                 <div>
                   <p className="font-medium">
                     {m.name || "(no name)"}{" "}
@@ -84,7 +87,9 @@ async function Staff({ params }: { params: Promise<{ slug: string }> }) {
                       <p className="font-medium">{i.email}</p>
                       <p className="text-sm text-zinc-500">
                         <span className="capitalize">{i.role}</span> ·{" "}
-                        {i.expired ? "expired" : `expires ${i.expiresAt.toISOString().slice(0, 10)}`}
+                        {i.expired
+                          ? "expired"
+                          : `expires ${i.expiresAt.toISOString().slice(0, 10)}`}
                       </p>
                     </div>
                     {(data.canManageOwners || i.role !== "owner") && (

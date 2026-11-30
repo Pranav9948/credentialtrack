@@ -88,10 +88,10 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
     const db = await appPool.connect();
     try {
       await db.query("BEGIN");
-      await db.query("SELECT set_config('app.user_id', $1, true), set_config('app.org_id', $2, true)", [
-        U[u].id,
-        org,
-      ]);
+      await db.query(
+        "SELECT set_config('app.user_id', $1, true), set_config('app.org_id', $2, true)",
+        [U[u].id, org],
+      );
       return await fn(db);
     } finally {
       await db.query("ROLLBACK").catch(() => {});
@@ -117,14 +117,23 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
     await admin.connect();
     appPool = new pg.Pool({ connectionString: TEST_DB.app, max: 2 });
     for (const u of Object.values(U)) {
-      await q("INSERT INTO users (id, cognito_sub, email, name) VALUES ($1,$2,$3,$4)", [u.id, u.sub, u.email, u.name]);
+      await q("INSERT INTO users (id, cognito_sub, email, name) VALUES ($1,$2,$3,$4)", [
+        u.id,
+        u.sub,
+        u.email,
+        u.name,
+      ]);
     }
     await q(
       "INSERT INTO organizations (id, slug, name, created_by_user_id) VALUES ($1,$2,'T75 A',$3), ($4,$5,'T75 B',$6)",
       [A.id, A.slug, U.owner.id, B.id, B.slug, U.otherOwner.id],
     );
     const add = (org: string, user: string, role: string) =>
-      q("INSERT INTO memberships (organization_id, user_id, role) VALUES ($1,$2,$3)", [org, user, role]);
+      q("INSERT INTO memberships (organization_id, user_id, role) VALUES ($1,$2,$3)", [
+        org,
+        user,
+        role,
+      ]);
     await add(A.id, U.owner.id, "owner");
     await add(A.id, U.coord.id, "coordinator");
     await add(A.id, U.assessor.id, "assessor");
@@ -169,10 +178,14 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
       status: "success",
       message: "Minimum set to 40 approved hours.",
     });
-    expect(await actions.setMinimumHoursAction(A.slug, P, idle, fd({ hours: "37.5" }))).toMatchObject({
+    expect(
+      await actions.setMinimumHoursAction(A.slug, P, idle, fd({ hours: "37.5" })),
+    ).toMatchObject({
       status: "success",
     });
-    expect(await active()).toEqual([{ kind: "min_hours", min_minutes: 2250, course_id: null, module_id: null }]);
+    expect(await active()).toEqual([
+      { kind: "min_hours", min_minutes: 2250, course_id: null, module_id: null },
+    ]);
     for (const [hours, message] of [
       ["0", "Hours must be more than 0."],
       ["abc", "Hours must be a number."],
@@ -188,22 +201,32 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
 
   it("requires a course and a module; duplicates are friendly errors", async () => {
     as("coord");
-    expect(await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: C1 }))).toEqual({
-      status: "success",
-      message: "Course requirement added.",
-    });
-    expect(await actions.addModuleRequirementAction(A.slug, P, idle, fd({ moduleId: M1 }))).toEqual({
-      status: "success",
-      message: "Module requirement added.",
-    });
-    expect(await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: C1 }))).toMatchObject({
+    expect(await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: C1 }))).toEqual(
+      {
+        status: "success",
+        message: "Course requirement added.",
+      },
+    );
+    expect(await actions.addModuleRequirementAction(A.slug, P, idle, fd({ moduleId: M1 }))).toEqual(
+      {
+        status: "success",
+        message: "Module requirement added.",
+      },
+    );
+    expect(
+      await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: C1 })),
+    ).toMatchObject({
       fieldErrors: { courseId: "This course is already required." },
     });
-    expect(await actions.addModuleRequirementAction(A.slug, P, idle, fd({ moduleId: M1 }))).toMatchObject({
+    expect(
+      await actions.addModuleRequirementAction(A.slug, P, idle, fd({ moduleId: M1 })),
+    ).toMatchObject({
       fieldErrors: { moduleId: "This module is already required." },
     });
     const list = (await views.getProgramPageData(await actor("assessor"), P)).requirements;
-    expect(list.map((r) => [r.kind, r.course?.name ?? null, r.module?.name ?? null, r.minMinutes])).toEqual([
+    expect(
+      list.map((r) => [r.kind, r.course?.name ?? null, r.module?.name ?? null, r.minMinutes]),
+    ).toEqual([
       ["min_hours", null, null, 2250],
       ["course", "Theory", null, null],
       ["module", "Theory", "Safety", null],
@@ -212,19 +235,29 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
 
   it("archived courses/modules cannot be required; another program's or org's are not found", async () => {
     as("coord");
-    expect(await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: C2 }))).toMatchObject({
+    expect(
+      await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: C2 })),
+    ).toMatchObject({
       message: "Archived courses cannot be required.",
     });
-    expect(await actions.addModuleRequirementAction(A.slug, P, idle, fd({ moduleId: M2 }))).toMatchObject({
+    expect(
+      await actions.addModuleRequirementAction(A.slug, P, idle, fd({ moduleId: M2 })),
+    ).toMatchObject({
       message: "Archived modules cannot be required.",
     });
-    expect(await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: CX }))).toMatchObject({
+    expect(
+      await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: CX })),
+    ).toMatchObject({
       message: "Course not found in this program.",
     });
-    expect(await actions.addModuleRequirementAction(A.slug, P, idle, fd({ moduleId: MX }))).toMatchObject({
+    expect(
+      await actions.addModuleRequirementAction(A.slug, P, idle, fd({ moduleId: MX })),
+    ).toMatchObject({
       message: "Module not found in this program.",
     });
-    expect(await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: CB }))).toMatchObject({
+    expect(
+      await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: CB })),
+    ).toMatchObject({
       message: "Course not found in this program.",
     });
   });
@@ -244,10 +277,14 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
   it("assessors and learners cannot change requirements", async () => {
     for (const u of ["assessor", "learner"] as const) {
       as(u);
-      expect(await actions.setMinimumHoursAction(A.slug, P, idle, fd({ hours: "1" }))).toMatchObject({
+      expect(
+        await actions.setMinimumHoursAction(A.slug, P, idle, fd({ hours: "1" })),
+      ).toMatchObject({
         message: "You do not have permission to manage credential requirements.",
       });
-      expect(await actions.addCourseRequirementAction(A.slug, P2, idle, fd({ courseId: CX }))).toMatchObject({
+      expect(
+        await actions.addCourseRequirementAction(A.slug, P2, idle, fd({ courseId: CX })),
+      ).toMatchObject({
         status: "error",
       });
     }
@@ -256,30 +293,61 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
 
   it("another organization cannot see or change them", async () => {
     as("otherOwner");
-    const [req] = (await q("SELECT id FROM credential_requirements WHERE program_id = $1 LIMIT 1", [P])).rows;
-    expect(await actions.removeRequirementAction(A.slug, req.id)).toMatchObject({ message: "Organization not found." });
-    expect(await actions.removeRequirementAction(B.slug, req.id)).toMatchObject({ message: "Requirement not found." });
+    const [req] = (
+      await q("SELECT id FROM credential_requirements WHERE program_id = $1 LIMIT 1", [P])
+    ).rows;
+    expect(await actions.removeRequirementAction(A.slug, req.id)).toMatchObject({
+      message: "Organization not found.",
+    });
+    expect(await actions.removeRequirementAction(B.slug, req.id)).toMatchObject({
+      message: "Requirement not found.",
+    });
     expect(await actions.setMinimumHoursAction(B.slug, P, idle, fd({ hours: "1" }))).toMatchObject({
       message: "Program not found.",
     });
-    await expect(views.getProgramPageData(await actor("otherOwner", B.slug), P)).rejects.toThrow("Program not found.");
+    await expect(views.getProgramPageData(await actor("otherOwner", B.slug), P)).rejects.toThrow(
+      "Program not found.",
+    );
   });
 
   it("removing keeps history, frees the course for archiving, and allows re-adding", async () => {
     as("coord");
-    const ids = (await q("SELECT id, kind FROM credential_requirements WHERE program_id = $1 AND status = 'active'", [P])).rows;
+    const ids = (
+      await q(
+        "SELECT id, kind FROM credential_requirements WHERE program_id = $1 AND status = 'active'",
+        [P],
+      )
+    ).rows;
     for (const r of ids.filter((r) => r.kind !== "min_hours")) {
-      expect(await actions.removeRequirementAction(A.slug, r.id)).toEqual({ status: "success", message: "Requirement removed." });
+      expect(await actions.removeRequirementAction(A.slug, r.id)).toEqual({
+        status: "success",
+        message: "Requirement removed.",
+      });
     }
-    expect(await actions.removeRequirementAction(A.slug, ids.find((r) => r.kind === "course").id)).toMatchObject({
+    expect(
+      await actions.removeRequirementAction(A.slug, ids.find((r) => r.kind === "course").id),
+    ).toMatchObject({
       message: "Removed requirements cannot be changed.",
     });
-    expect(await actions.setModuleStatusAction(A.slug, M1, "archived")).toMatchObject({ status: "success" });
+    expect(await actions.setModuleStatusAction(A.slug, M1, "archived")).toMatchObject({
+      status: "success",
+    });
     await actions.setModuleStatusAction(A.slug, M1, "active");
-    expect(await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: C1 }))).toMatchObject({ status: "success" });
-    const all = (await q("SELECT count(*)::int AS n FROM credential_requirements WHERE program_id = $1", [P])).rows[0].n;
+    expect(
+      await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: C1 })),
+    ).toMatchObject({ status: "success" });
+    const all = (
+      await q("SELECT count(*)::int AS n FROM credential_requirements WHERE program_id = $1", [P])
+    ).rows[0].n;
     expect(all).toBe(4); // min_hours, course (removed), module (removed), course (new)
-    const audit = (await q("SELECT action FROM audit_events WHERE organization_id = $1 AND action LIKE 'requirement.%'", [A.id])).rows.map((r) => r.action).sort();
+    const audit = (
+      await q(
+        "SELECT action FROM audit_events WHERE organization_id = $1 AND action LIKE 'requirement.%'",
+        [A.id],
+      )
+    ).rows
+      .map((r) => r.action)
+      .sort();
     expect(audit).toEqual([
       "requirement.created",
       "requirement.created",
@@ -294,7 +362,9 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
   it("archived program: no new requirements", async () => {
     await q("UPDATE programs SET status = 'archived' WHERE id = $1", [P2]);
     as("coord");
-    expect(await actions.addCourseRequirementAction(A.slug, P2, idle, fd({ courseId: CX }))).toMatchObject({
+    expect(
+      await actions.addCourseRequirementAction(A.slug, P2, idle, fd({ courseId: CX })),
+    ).toMatchObject({
       message: "Archived programs cannot receive new requirements.",
     });
     await q("UPDATE programs SET status = 'active' WHERE id = $1", [P2]);
@@ -302,9 +372,27 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
 
   describe("database protections (raw SQL as the app role)", () => {
     it("RLS: staff see requirements; learners and other organizations see none", async () => {
-      expect(await asApp("assessor", A.id, async (db) => (await db.query("SELECT id FROM credential_requirements")).rowCount)).toBeGreaterThan(0);
-      expect(await asApp("learner", A.id, async (db) => (await db.query("SELECT id FROM credential_requirements")).rowCount)).toBe(0);
-      expect(await asApp("otherOwner", A.id, async (db) => (await db.query("SELECT id FROM credential_requirements")).rowCount)).toBe(0);
+      expect(
+        await asApp(
+          "assessor",
+          A.id,
+          async (db) => (await db.query("SELECT id FROM credential_requirements")).rowCount,
+        ),
+      ).toBeGreaterThan(0);
+      expect(
+        await asApp(
+          "learner",
+          A.id,
+          async (db) => (await db.query("SELECT id FROM credential_requirements")).rowCount,
+        ),
+      ).toBe(0);
+      expect(
+        await asApp(
+          "otherOwner",
+          A.id,
+          async (db) => (await db.query("SELECT id FROM credential_requirements")).rowCount,
+        ),
+      ).toBe(0);
     });
 
     it("assessors cannot insert; nobody can delete or change the target", async () => {
@@ -318,8 +406,12 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
       });
       await asApp("owner", A.id, async (db) => {
         expect((await attempt(db, "DELETE FROM credential_requirements"))?.code).toBe("42501");
-        expect((await attempt(db, "UPDATE credential_requirements SET course_id = $1", [CX]))?.code).toBe("42501");
-        expect((await attempt(db, "UPDATE credential_requirements SET kind = 'course'"))?.code).toBe("42501");
+        expect(
+          (await attempt(db, "UPDATE credential_requirements SET course_id = $1", [CX]))?.code,
+        ).toBe("42501");
+        expect(
+          (await attempt(db, "UPDATE credential_requirements SET kind = 'course'"))?.code,
+        ).toBe("42501");
       });
     });
 

@@ -430,8 +430,7 @@ export const EXPECTED_INDEXES: readonly ExpectedIndex[] = [
     name: "credential_requirements_min_hours_key",
     columns: ["organization_id", "program_id"],
     unique: true,
-    predicate:
-      "((kind = 'min_hours'::requirement_kind) AND (status = 'active'::program_status))",
+    predicate: "((kind = 'min_hours'::requirement_kind) AND (status = 'active'::program_status))",
     usedBy: "one active minimum-hours requirement per program",
   },
   {

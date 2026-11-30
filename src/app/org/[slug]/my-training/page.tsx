@@ -50,7 +50,8 @@ async function MyTraining({ params }: { params: Promise<{ slug: string }> }) {
               {e.cohort && (
                 <>
                   {" "}
-                  · Cohort {e.cohort.startDate} → {e.cohort.endDate} <Badge>{e.cohort.status}</Badge>
+                  · Cohort {e.cohort.startDate} → {e.cohort.endDate}{" "}
+                  <Badge>{e.cohort.status}</Badge>
                 </>
               )}
             </p>
@@ -103,7 +104,13 @@ async function MyTraining({ params }: { params: Promise<{ slug: string }> }) {
                         variant="subtle"
                         className="flex flex-wrap items-end gap-3"
                       >
-                        <Field label="Date" name="activityDate" type="date" required defaultValue={h.activityDate} />
+                        <Field
+                          label="Date"
+                          name="activityDate"
+                          type="date"
+                          required
+                          defaultValue={h.activityDate}
+                        />
                         <Field
                           label="Minutes"
                           name="minutes"

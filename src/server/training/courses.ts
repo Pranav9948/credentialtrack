@@ -2,7 +2,13 @@ import "server-only";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withDbContext } from "@/server/db/context";
-import { PROGRAM_STATUSES, auditEvents, courses, programs, type ProgramStatus } from "@/server/db/schema";
+import {
+  PROGRAM_STATUSES,
+  auditEvents,
+  courses,
+  programs,
+  type ProgramStatus,
+} from "@/server/db/schema";
 import { NotFoundError, RuleViolationError } from "@/server/errors";
 import {
   changedFields,
@@ -208,7 +214,11 @@ export async function updateCourse(
 
       const changed = changedFields(current, input);
       if (changed.length === 0) return current;
-      if (changed.includes("status") && input.status === "active" && program.status === "archived") {
+      if (
+        changed.includes("status") &&
+        input.status === "active" &&
+        program.status === "archived"
+      ) {
         throw new RuleViolationError("Archived programs cannot receive new or unarchived courses.");
       }
       const set = Object.fromEntries(changed.map((f) => [f, input[f]]));
@@ -222,10 +232,16 @@ export async function updateCourse(
       const fields = changed.filter((f) => f !== "status");
       if (fields.length > 0) await audit(tx, actor, "course.updated", id, { fields });
       if (changed.includes("status")) {
-        await audit(tx, actor, row.status === "archived" ? "course.archived" : "course.unarchived", id, {
-          from: current.status,
-          to: row.status,
-        });
+        await audit(
+          tx,
+          actor,
+          row.status === "archived" ? "course.archived" : "course.unarchived",
+          id,
+          {
+            from: current.status,
+            to: row.status,
+          },
+        );
       }
       return row;
     });
@@ -277,14 +293,20 @@ export async function reorderCourses(
   ids: string[],
 ): Promise<Course[]> {
   try {
-    return await withDbContext(dbContext(actor), (tx) => applyOrder(tx, actor, programId, () => ids));
+    return await withDbContext(dbContext(actor), (tx) =>
+      applyOrder(tx, actor, programId, () => ids),
+    );
   } catch (error) {
     throw conflictFor(error, CONFLICTS) ?? error;
   }
 }
 
 /** Move one course up or down within its program. */
-export async function moveCourse(actor: OrgActor, id: string, direction: Direction): Promise<Course[]> {
+export async function moveCourse(
+  actor: OrgActor,
+  id: string,
+  direction: Direction,
+): Promise<Course[]> {
   try {
     return await withDbContext(dbContext(actor), async (tx) => {
       const [ref] = await tx

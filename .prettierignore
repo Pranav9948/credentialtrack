@@ -8,3 +8,5 @@ next-env.d.ts
 package-lock.json
 infra/cdk.out
 vitest-report.json
+# drizzle-kit output: generated, and append-only once committed (scripts/db/check-migrations.mts)
+drizzle/meta

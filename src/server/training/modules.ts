@@ -2,7 +2,13 @@ import "server-only";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withDbContext } from "@/server/db/context";
-import { PROGRAM_STATUSES, auditEvents, courses, modules, type ProgramStatus } from "@/server/db/schema";
+import {
+  PROGRAM_STATUSES,
+  auditEvents,
+  courses,
+  modules,
+  type ProgramStatus,
+} from "@/server/db/schema";
 import { NotFoundError, RuleViolationError } from "@/server/errors";
 import {
   changedFields,
@@ -206,10 +212,16 @@ export async function updateModule(
       const fields = changed.filter((f) => f !== "status");
       if (fields.length > 0) await audit(tx, actor, "module.updated", id, { fields });
       if (changed.includes("status")) {
-        await audit(tx, actor, row.status === "archived" ? "module.archived" : "module.unarchived", id, {
-          from: current.status,
-          to: row.status,
-        });
+        await audit(
+          tx,
+          actor,
+          row.status === "archived" ? "module.archived" : "module.unarchived",
+          id,
+          {
+            from: current.status,
+            to: row.status,
+          },
+        );
       }
       return row;
     });
@@ -244,7 +256,8 @@ async function applyOrder(
       .set({ position })
       .where(and(eq(modules.id, id), eq(modules.organizationId, actor.org.id)));
   }
-  if (changed) await audit(tx, actor, "module.reordered", courseId, { courseId, count: order.length });
+  if (changed)
+    await audit(tx, actor, "module.reordered", courseId, { courseId, count: order.length });
   return tx
     .select(columns)
     .from(modules)
@@ -258,13 +271,19 @@ export async function reorderModules(
   ids: string[],
 ): Promise<Module[]> {
   try {
-    return await withDbContext(dbContext(actor), (tx) => applyOrder(tx, actor, courseId, () => ids));
+    return await withDbContext(dbContext(actor), (tx) =>
+      applyOrder(tx, actor, courseId, () => ids),
+    );
   } catch (error) {
     throw conflictFor(error, CONFLICTS) ?? error;
   }
 }
 
-export async function moveModule(actor: OrgActor, id: string, direction: Direction): Promise<Module[]> {
+export async function moveModule(
+  actor: OrgActor,
+  id: string,
+  direction: Direction,
+): Promise<Module[]> {
   try {
     return await withDbContext(dbContext(actor), async (tx) => {
       const [ref] = await tx

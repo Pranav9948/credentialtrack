@@ -242,13 +242,13 @@ Server-rendered pages with Server Actions, built only on the Stage 6 services (e
 there and in the database). Each action re-checks the same permission the API uses
 (`src/server/training/ui-permissions.ts`).
 
-| Page | Who | What |
-|---|---|---|
-| `/org/{slug}/programs` | staff | List programs; owners, admins and coordinators create them |
-| `/org/{slug}/programs/{id}` | staff | Cohorts; edit, archive or unarchive the program; create cohorts |
-| `/org/{slug}/cohorts/{id}` | staff | Enrollments; enrol learners (picker), complete or withdraw; edit the cohort and change its status (planned → active → completed, or cancelled) |
-| `/org/{slug}/cohorts/{id}/hours` | staff (hours:approve) | Review queue: approve, or reject with a required reason; reviewed entries and totals per learner |
-| `/org/{slug}/my-training` | learners | Own enrollments; log hours, edit or withdraw submitted entries; approved/pending totals and rejection notes |
+| Page                             | Who                   | What                                                                                                                                           |
+| -------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/org/{slug}/programs`           | staff                 | List programs; owners, admins and coordinators create them                                                                                     |
+| `/org/{slug}/programs/{id}`      | staff                 | Cohorts; edit, archive or unarchive the program; create cohorts                                                                                |
+| `/org/{slug}/cohorts/{id}`       | staff                 | Enrollments; enrol learners (picker), complete or withdraw; edit the cohort and change its status (planned → active → completed, or cancelled) |
+| `/org/{slug}/cohorts/{id}/hours` | staff (hours:approve) | Review queue: approve, or reject with a required reason; reviewed entries and totals per learner                                               |
+| `/org/{slug}/my-training`        | learners              | Own enrollments; log hours, edit or withdraw submitted entries; approved/pending totals and rejection notes                                    |
 
 Nobody reviews their own hours. Refusals from the services and database guards are shown as
 friendly messages.
@@ -292,7 +292,7 @@ live in one place (`TRAINER_ROLES` and `app.is_trainer_role`) so a dedicated rol
 later. Assessors see their assigned cohorts under **My cohorts** on the Programs page.
 
 - Only active assessors of the same organization, only planned or active cohorts (service check
-  + `app.cohort_trainers_guard`; foreign keys to the cohort and to the membership).
+  - `app.cohort_trainers_guard`; foreign keys to the cohort and to the membership).
 - Changing a trainer's role or disabling their membership ends their assignments automatically
   (audited `trainer.removed`, reason `role_changed`); removing the member deletes them.
 - Removing an assignment keeps it as history; the person can be assigned again.

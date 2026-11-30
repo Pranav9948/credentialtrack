@@ -49,7 +49,10 @@ async function HoursReview({ params }: { params: Promise<{ slug: string; cohortI
       <OrgNav slug={s} name={access.org.name} role={access.role} current="programs" />
 
       <div>
-        <Link href={`/org/${s}/cohorts/${d.cohort.id}`} className="text-sm text-zinc-500 hover:underline">
+        <Link
+          href={`/org/${s}/cohorts/${d.cohort.id}`}
+          className="text-sm text-zinc-500 hover:underline"
+        >
           ← {d.program.name} / {d.cohort.name}
         </Link>
         <h2 className="mt-1 text-xl font-semibold">Training hours review</h2>
@@ -72,7 +75,7 @@ async function HoursReview({ params }: { params: Promise<{ slug: string; cohortI
                     {h.activityDate} · {formatMinutes(h.minutes)} · submitted{" "}
                     {formatDate(h.submittedAt)}
                   </p>
-                  <p className="whitespace-pre-wrap text-sm text-zinc-600 dark:text-zinc-400">
+                  <p className="text-sm whitespace-pre-wrap text-zinc-600 dark:text-zinc-400">
                     {h.description}
                   </p>
                 </div>
@@ -85,7 +88,12 @@ async function HoursReview({ params }: { params: Promise<{ slug: string; cohortI
                       submitLabel="Approve"
                       className="flex items-start gap-2"
                     >
-                      <input name="note" placeholder="Note (optional)" maxLength={1000} className={inputClass} />
+                      <input
+                        name="note"
+                        placeholder="Note (optional)"
+                        maxLength={1000}
+                        className={inputClass}
+                      />
                     </ActionForm>
                     <ActionForm
                       action={rejectHoursAction.bind(null, s, h.id)}

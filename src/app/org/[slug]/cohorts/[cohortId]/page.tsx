@@ -59,7 +59,10 @@ async function CohortDetail({ params }: { params: Promise<{ slug: string; cohort
       <OrgNav slug={s} name={access.org.name} role={access.role} current="programs" />
 
       <div>
-        <Link href={`/org/${s}/programs/${program.id}`} className="text-sm text-zinc-500 hover:underline">
+        <Link
+          href={`/org/${s}/programs/${program.id}`}
+          className="text-sm text-zinc-500 hover:underline"
+        >
           ← {program.name}
         </Link>
         <h2 className="mt-1 text-xl font-semibold">
@@ -98,10 +101,12 @@ async function CohortDetail({ params }: { params: Promise<{ slug: string; cohort
             ))}
           </ul>
         )}
-        {d.canManageCohort && d.nextStatuses.length > 0 && (
-          d.trainerCandidates.length === 0 ? (
+        {d.canManageCohort &&
+          d.nextStatuses.length > 0 &&
+          (d.trainerCandidates.length === 0 ? (
             <p className="text-sm text-zinc-500">
-              No assessors available to assign. Trainers must be active members with the assessor role.
+              No assessors available to assign. Trainers must be active members with the assessor
+              role.
             </p>
           ) : (
             <ActionForm
@@ -120,8 +125,7 @@ async function CohortDetail({ params }: { params: Promise<{ slug: string; cohort
                 </select>
               </label>
             </ActionForm>
-          )
-        )}
+          ))}
       </Section>
 
       <Section title="Enrollments">
@@ -217,8 +221,20 @@ async function CohortDetail({ params }: { params: Promise<{ slug: string; cohort
             className="flex max-w-md flex-col gap-3"
           >
             <Field label="Name" name="name" required maxLength={200} defaultValue={cohort.name} />
-            <Field label="Start date" name="startDate" type="date" required defaultValue={cohort.startDate} />
-            <Field label="End date" name="endDate" type="date" required defaultValue={cohort.endDate} />
+            <Field
+              label="Start date"
+              name="startDate"
+              type="date"
+              required
+              defaultValue={cohort.startDate}
+            />
+            <Field
+              label="End date"
+              name="endDate"
+              type="date"
+              required
+              defaultValue={cohort.endDate}
+            />
           </ActionForm>
           <div className="flex flex-wrap gap-2">
             {d.nextStatuses.map((next) => (

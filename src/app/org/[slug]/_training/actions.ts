@@ -6,7 +6,12 @@ import { z } from "zod";
 import { checkOrgPermission, type OrgAccess } from "@/server/authz/org-access";
 import { AppError, fromDatabaseError } from "@/server/errors";
 import { requestLogger } from "@/server/log/request";
-import { cohortCreateSchema, cohortUpdateSchema, createCohort, updateCohort } from "@/server/training/cohorts";
+import {
+  cohortCreateSchema,
+  cohortUpdateSchema,
+  createCohort,
+  updateCohort,
+} from "@/server/training/cohorts";
 import { idParam } from "@/server/training/common";
 import {
   courseCreateSchema,

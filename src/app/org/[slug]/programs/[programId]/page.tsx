@@ -30,11 +30,7 @@ export default function ProgramPage({ params }: PageProps<"/org/[slug]/programs/
   );
 }
 
-async function ProgramDetail({
-  params,
-}: {
-  params: Promise<{ slug: string; programId: string }>;
-}) {
+async function ProgramDetail({ params }: { params: Promise<{ slug: string; programId: string }> }) {
   const { slug, programId } = await params;
   const access = await requireOrgPermission(
     slug,
@@ -90,7 +86,11 @@ async function ProgramDetail({
                   {canManageProgram && (
                     <MoveButtons
                       up={i > 0 ? moveCourseAction.bind(null, s, c.id, "up") : undefined}
-                      down={i < courses.length - 1 ? moveCourseAction.bind(null, s, c.id, "down") : undefined}
+                      down={
+                        i < courses.length - 1
+                          ? moveCourseAction.bind(null, s, c.id, "down")
+                          : undefined
+                      }
                     />
                   )}
                 </div>
@@ -122,10 +122,14 @@ async function ProgramDetail({
               <li key={r.id} className="flex items-center justify-between gap-4 p-3 text-sm">
                 <span>
                   {r.kind === "min_hours" && (
-                    <>At least <strong>{(r.minMinutes ?? 0) / 60}</strong> approved training hours</>
+                    <>
+                      At least <strong>{(r.minMinutes ?? 0) / 60}</strong> approved training hours
+                    </>
                   )}
                   {r.kind === "course" && (
-                    <>Complete course <strong>{r.course?.name ?? "(unavailable)"}</strong></>
+                    <>
+                      Complete course <strong>{r.course?.name ?? "(unavailable)"}</strong>
+                    </>
                   )}
                   {r.kind === "module" && (
                     <>
@@ -272,7 +276,12 @@ async function ProgramDetail({
             />
           </ActionForm>
           <ActionForm
-            action={setProgramStatusAction.bind(null, s, program.id, archived ? "active" : "archived")}
+            action={setProgramStatusAction.bind(
+              null,
+              s,
+              program.id,
+              archived ? "active" : "archived",
+            )}
             submitLabel={archived ? "Unarchive program" : "Archive program"}
             variant={archived ? "subtle" : "danger"}
             confirmText={

@@ -84,10 +84,10 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
     const db = await appPool.connect();
     try {
       await db.query("BEGIN");
-      await db.query("SELECT set_config('app.user_id', $1, true), set_config('app.org_id', $2, true)", [
-        U[u].id,
-        org,
-      ]);
+      await db.query(
+        "SELECT set_config('app.user_id', $1, true), set_config('app.org_id', $2, true)",
+        [U[u].id, org],
+      );
       return await fn(db);
     } finally {
       await db.query("ROLLBACK").catch(() => {});
@@ -120,7 +120,11 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
       [A.id, A.slug, U.owner.id, B.id, B.slug, U.otherOwner.id],
     );
     const add = (org: string, user: string, role: string) =>
-      q("INSERT INTO memberships (organization_id, user_id, role) VALUES ($1,$2,$3)", [org, user, role]);
+      q("INSERT INTO memberships (organization_id, user_id, role) VALUES ($1,$2,$3)", [
+        org,
+        user,
+        role,
+      ]);
     await add(A.id, U.owner.id, "owner");
     await add(A.id, U.coord.id, "coordinator");
     await add(A.id, U.assessor.id, "assessor");
@@ -163,19 +167,28 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
         });
       }
       [c1, c2, c3] = await courseIds();
-      const rows = (await q("SELECT name, position FROM courses WHERE program_id = $1 ORDER BY position", [P])).rows;
+      const rows = (
+        await q("SELECT name, position FROM courses WHERE program_id = $1 ORDER BY position", [P])
+      ).rows;
       expect(rows).toEqual([
         { name: "Theory", position: 0 },
         { name: "Practical", position: 1 },
         { name: "Assessment", position: 2 },
       ]);
-      const audit = (await q("SELECT count(*)::int AS n FROM audit_events WHERE organization_id = $1 AND action = 'course.created'", [A.id])).rows[0].n;
+      const audit = (
+        await q(
+          "SELECT count(*)::int AS n FROM audit_events WHERE organization_id = $1 AND action = 'course.created'",
+          [A.id],
+        )
+      ).rows[0].n;
       expect(audit).toBe(3);
     });
 
     it("duplicate names (any letter case) are a friendly field error", async () => {
       as("coord");
-      expect(await actions.createCourseAction(A.slug, P, idle, fd({ name: "theory" }))).toMatchObject({
+      expect(
+        await actions.createCourseAction(A.slug, P, idle, fd({ name: "theory" })),
+      ).toMatchObject({
         status: "error",
         fieldErrors: { name: "A course with this name already exists in this program." },
       });
@@ -187,11 +200,17 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
         expect(await actions.createCourseAction(A.slug, P, idle, fd({ name: "X" }))).toMatchObject({
           message: "You do not have permission to manage courses.",
         });
-        expect(await actions.updateCourseAction(A.slug, c1, idle, fd({ name: "X" }))).toMatchObject({
+        expect(await actions.updateCourseAction(A.slug, c1, idle, fd({ name: "X" }))).toMatchObject(
+          {
+            status: "error",
+          },
+        );
+        expect(await actions.setCourseStatusAction(A.slug, c1, "archived")).toMatchObject({
           status: "error",
         });
-        expect(await actions.setCourseStatusAction(A.slug, c1, "archived")).toMatchObject({ status: "error" });
-        expect(await actions.moveCourseAction(A.slug, c1, "down")).toMatchObject({ status: "error" });
+        expect(await actions.moveCourseAction(A.slug, c1, "down")).toMatchObject({
+          status: "error",
+        });
       }
       expect(await courseIds()).toEqual([c1, c2, c3]);
     });
@@ -199,9 +218,16 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
     it("edits a course", async () => {
       as("owner");
       expect(
-        await actions.updateCourseAction(A.slug, c1, idle, fd({ name: "Theory 101", code: "T1", description: "Intro" })),
+        await actions.updateCourseAction(
+          A.slug,
+          c1,
+          idle,
+          fd({ name: "Theory 101", code: "T1", description: "Intro" }),
+        ),
       ).toEqual({ status: "success", message: "Course saved." });
-      expect((await q("SELECT name, code, description FROM courses WHERE id = $1", [c1])).rows[0]).toEqual({
+      expect(
+        (await q("SELECT name, code, description FROM courses WHERE id = $1", [c1])).rows[0],
+      ).toEqual({
         name: "Theory 101",
         code: "T1",
         description: "Intro",
@@ -210,7 +236,10 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
 
     it("moves courses up and down (ends stay put) and audits the reorder", async () => {
       as("coord");
-      expect(await actions.moveCourseAction(A.slug, c3, "up")).toEqual({ status: "success", message: "Order saved." });
+      expect(await actions.moveCourseAction(A.slug, c3, "up")).toEqual({
+        status: "success",
+        message: "Order saved.",
+      });
       expect(await courseIds()).toEqual([c1, c3, c2]);
       await actions.moveCourseAction(A.slug, c1, "up"); // already first: unchanged
       expect(await courseIds()).toEqual([c1, c3, c2]);
@@ -220,13 +249,22 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
         status: "error",
         message: "Invalid direction.",
       });
-      const n = (await q("SELECT count(*)::int AS n FROM audit_events WHERE organization_id = $1 AND action = 'course.reordered'", [A.id])).rows[0].n;
+      const n = (
+        await q(
+          "SELECT count(*)::int AS n FROM audit_events WHERE organization_id = $1 AND action = 'course.reordered'",
+          [A.id],
+        )
+      ).rows[0].n;
       expect(n).toBe(2);
     });
 
     it("a full reorder must list every course exactly once", async () => {
       const coord = await actor("coord");
-      for (const bad of [[c1, c2], [c1, c2, c3, c3], [c1, c2, randomUUID()]]) {
+      for (const bad of [
+        [c1, c2],
+        [c1, c2, c3, c3],
+        [c1, c2, randomUUID()],
+      ]) {
         await expect(coursesSvc.reorderCourses(coord, P, bad)).rejects.toThrow(
           "The new order must list every course of this program exactly once.",
         );
@@ -237,21 +275,35 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
 
     it("another organization cannot see, change or reorder the courses", async () => {
       as("otherOwner");
-      expect(await actions.updateCourseAction(A.slug, c1, idle, fd({ name: "Hacked" }))).toMatchObject({
+      expect(
+        await actions.updateCourseAction(A.slug, c1, idle, fd({ name: "Hacked" })),
+      ).toMatchObject({
         message: "Organization not found.",
       });
-      expect(await actions.updateCourseAction(B.slug, c1, idle, fd({ name: "Hacked" }))).toMatchObject({
+      expect(
+        await actions.updateCourseAction(B.slug, c1, idle, fd({ name: "Hacked" })),
+      ).toMatchObject({
         message: "Course not found.",
       });
-      expect(await actions.moveCourseAction(B.slug, c1, "down")).toMatchObject({ message: "Course not found." });
-      expect(await actions.createCourseAction(B.slug, P, idle, fd({ name: "Sneaky" }))).toMatchObject({
+      expect(await actions.moveCourseAction(B.slug, c1, "down")).toMatchObject({
+        message: "Course not found.",
+      });
+      expect(
+        await actions.createCourseAction(B.slug, P, idle, fd({ name: "Sneaky" })),
+      ).toMatchObject({
         message: "Program not found.",
       });
       const other = await actor("otherOwner", B.slug);
-      await expect(coursesSvc.reorderCourses(other, P, [c1, c2, c3])).rejects.toThrow("Program not found.");
+      await expect(coursesSvc.reorderCourses(other, P, [c1, c2, c3])).rejects.toThrow(
+        "Program not found.",
+      );
       await expect(views.getCoursePageData(other, c1)).rejects.toThrow("Course not found.");
-      await expect(views.getCoursePageData(await actor("coord"), "not-a-uuid")).rejects.toThrow("Course not found.");
-      expect((await q("SELECT name FROM courses WHERE id = $1", [c1])).rows[0].name).toBe("Theory 101");
+      await expect(views.getCoursePageData(await actor("coord"), "not-a-uuid")).rejects.toThrow(
+        "Course not found.",
+      );
+      expect((await q("SELECT name FROM courses WHERE id = $1", [c1])).rows[0].name).toBe(
+        "Theory 101",
+      );
     });
   });
 
@@ -262,16 +314,27 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
     it("adds, edits and moves modules within a course", async () => {
       as("coord");
       for (const name of ["Safety rules", "Controls"]) {
-        expect(await actions.createModuleAction(A.slug, c1, idle, fd({ name }))).toMatchObject({ status: "success" });
+        expect(await actions.createModuleAction(A.slug, c1, idle, fd({ name }))).toMatchObject({
+          status: "success",
+        });
       }
       [m1, m2] = await moduleIds(c1);
-      expect(await actions.updateModuleAction(A.slug, m2, idle, fd({ name: "Controls & levers", description: "" }))).toEqual({
+      expect(
+        await actions.updateModuleAction(
+          A.slug,
+          m2,
+          idle,
+          fd({ name: "Controls & levers", description: "" }),
+        ),
+      ).toEqual({
         status: "success",
         message: "Module saved.",
       });
       expect(await actions.moveModuleAction(A.slug, m2, "up")).toMatchObject({ status: "success" });
       expect(await moduleIds(c1)).toEqual([m2, m1]);
-      expect(await actions.createModuleAction(A.slug, c1, idle, fd({ name: "controls & LEVERS" }))).toMatchObject({
+      expect(
+        await actions.createModuleAction(A.slug, c1, idle, fd({ name: "controls & LEVERS" })),
+      ).toMatchObject({
         fieldErrors: { name: "A module with this name already exists in this course." },
       });
       const d = await views.getCoursePageData(await actor("assessor"), c1);
@@ -296,36 +359,76 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
         status: "success",
         message: "Course archived.",
       });
-      expect(await actions.createModuleAction(A.slug, c1, idle, fd({ name: "New" }))).toMatchObject({
-        message: "Archived courses cannot receive new or unarchived modules.",
-      });
+      expect(await actions.createModuleAction(A.slug, c1, idle, fd({ name: "New" }))).toMatchObject(
+        {
+          message: "Archived courses cannot receive new or unarchived modules.",
+        },
+      );
       expect(await actions.setModuleStatusAction(A.slug, m1, "active")).toMatchObject({
         message: "Archived courses cannot receive new or unarchived modules.",
       });
 
       await q("UPDATE programs SET status = 'archived' WHERE id = $1", [P]);
-      expect(await actions.createCourseAction(A.slug, P, idle, fd({ name: "Later" }))).toMatchObject({
+      expect(
+        await actions.createCourseAction(A.slug, P, idle, fd({ name: "Later" })),
+      ).toMatchObject({
         message: "Archived programs cannot receive new or unarchived courses.",
       });
       expect(await actions.setCourseStatusAction(A.slug, c1, "active")).toMatchObject({
         message: "Archived programs cannot receive new or unarchived courses.",
       });
       await q("UPDATE programs SET status = 'active' WHERE id = $1", [P]);
-      expect(await actions.setCourseStatusAction(A.slug, c1, "active")).toMatchObject({ message: "Course unarchived." });
-      expect(await actions.setModuleStatusAction(A.slug, m1, "active")).toMatchObject({ message: "Module unarchived." });
+      expect(await actions.setCourseStatusAction(A.slug, c1, "active")).toMatchObject({
+        message: "Course unarchived.",
+      });
+      expect(await actions.setModuleStatusAction(A.slug, m1, "active")).toMatchObject({
+        message: "Module unarchived.",
+      });
     });
   });
 
   describe("database protections (raw SQL as the app role)", () => {
     it("RLS: staff see courses; learners and other organizations see none", async () => {
       for (const u of ["owner", "coord", "assessor"] as const) {
-        expect(await asApp(u, A.id, async (db) => (await db.query("SELECT id FROM courses WHERE program_id = $1", [P])).rowCount)).toBe(3);
+        expect(
+          await asApp(
+            u,
+            A.id,
+            async (db) =>
+              (await db.query("SELECT id FROM courses WHERE program_id = $1", [P])).rowCount,
+          ),
+        ).toBe(3);
       }
-      expect(await asApp("learner", A.id, async (db) => (await db.query("SELECT id FROM courses")).rowCount)).toBe(0);
-      expect(await asApp("learner", A.id, async (db) => (await db.query("SELECT id FROM modules")).rowCount)).toBe(0);
-      expect(await asApp("otherOwner", B.id, async (db) => (await db.query("SELECT id FROM courses WHERE program_id = $1", [P])).rowCount)).toBe(0);
+      expect(
+        await asApp(
+          "learner",
+          A.id,
+          async (db) => (await db.query("SELECT id FROM courses")).rowCount,
+        ),
+      ).toBe(0);
+      expect(
+        await asApp(
+          "learner",
+          A.id,
+          async (db) => (await db.query("SELECT id FROM modules")).rowCount,
+        ),
+      ).toBe(0);
+      expect(
+        await asApp(
+          "otherOwner",
+          B.id,
+          async (db) =>
+            (await db.query("SELECT id FROM courses WHERE program_id = $1", [P])).rowCount,
+        ),
+      ).toBe(0);
       // Even naming A as the org context, a non-member sees nothing.
-      expect(await asApp("otherOwner", A.id, async (db) => (await db.query("SELECT id FROM courses")).rowCount)).toBe(0);
+      expect(
+        await asApp(
+          "otherOwner",
+          A.id,
+          async (db) => (await db.query("SELECT id FROM courses")).rowCount,
+        ),
+      ).toBe(0);
     });
 
     it("RLS: assessors cannot insert or update; updates by them change nothing", async () => {
@@ -345,7 +448,9 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
       await asApp("owner", A.id, async (db) => {
         expect((await attempt(db, "DELETE FROM courses WHERE id = $1", [c1]))?.code).toBe("42501");
         expect((await attempt(db, "DELETE FROM modules"))?.code).toBe("42501");
-        expect((await attempt(db, "UPDATE courses SET program_id = $1 WHERE id = $2", [PB, c1]))?.code).toBe("42501");
+        expect(
+          (await attempt(db, "UPDATE courses SET program_id = $1 WHERE id = $2", [PB, c1]))?.code,
+        ).toBe("42501");
         expect((await attempt(db, "UPDATE modules SET course_id = $1", [c2]))?.code).toBe("42501");
       });
     });
@@ -370,9 +475,13 @@ describe.skipIf(!hasTestDatabase)("courses and modules (real database)", () => {
 
     it("positions are unique per parent (checked at commit) and must be 0..9999", async () => {
       await asApp("owner", A.id, async (db) => {
-        expect((await attempt(db, "UPDATE courses SET position = -1 WHERE id = $1", [c1]))?.code).toBe("23514");
+        expect(
+          (await attempt(db, "UPDATE courses SET position = -1 WHERE id = $1", [c1]))?.code,
+        ).toBe("23514");
         await db.query("SET CONSTRAINTS courses_program_position_key IMMEDIATE");
-        expect((await attempt(db, "UPDATE courses SET position = 1 WHERE id = $1", [c1]))?.code).toBe("23505");
+        expect(
+          (await attempt(db, "UPDATE courses SET position = 1 WHERE id = $1", [c1]))?.code,
+        ).toBe("23505");
       });
     });
 

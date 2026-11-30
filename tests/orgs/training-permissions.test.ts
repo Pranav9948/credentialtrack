@@ -53,8 +53,7 @@ const ACTIONS: Record<keyof typeof TRAINING_ACTION_PERMISSIONS, MemberRole[]> = 
 
 describe("training page permissions", () => {
   it.each(Object.entries(PAGES))("%s page: only %j", (page, allowed) => {
-    const permission =
-      TRAINING_PAGE_PERMISSIONS[page as keyof typeof TRAINING_PAGE_PERMISSIONS];
+    const permission = TRAINING_PAGE_PERMISSIONS[page as keyof typeof TRAINING_PAGE_PERMISSIONS];
     for (const role of MEMBER_ROLES) {
       expect(hasPermission(role, permission), `${role} on ${page}`).toBe(allowed.includes(role));
     }
@@ -66,9 +65,7 @@ describe("training action permissions", () => {
     const permission =
       TRAINING_ACTION_PERMISSIONS[action as keyof typeof TRAINING_ACTION_PERMISSIONS];
     for (const role of MEMBER_ROLES) {
-      expect(hasPermission(role, permission), `${role} on ${action}`).toBe(
-        allowed.includes(role),
-      );
+      expect(hasPermission(role, permission), `${role} on ${action}`).toBe(allowed.includes(role));
     }
   });
 

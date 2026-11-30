@@ -159,8 +159,10 @@ export async function listRequirements(actor: OrgActor, programId: string): Prom
       kind: r.kind,
       minMinutes: r.minMinutes,
       createdAt: r.createdAt,
-      course: r.cId && r.cName && r.cStatus ? { id: r.cId, name: r.cName, status: r.cStatus } : null,
-      module: r.mId && r.mName && r.mStatus ? { id: r.mId, name: r.mName, status: r.mStatus } : null,
+      course:
+        r.cId && r.cName && r.cStatus ? { id: r.cId, name: r.cName, status: r.cStatus } : null,
+      module:
+        r.mId && r.mName && r.mStatus ? { id: r.mId, name: r.mName, status: r.mStatus } : null,
     }));
   });
 }
@@ -183,7 +185,12 @@ export async function listRequirementOptions(
       )
       .orderBy(asc(courses.position));
     const moduleRows = await tx
-      .select({ id: modules.id, name: modules.name, courseId: courses.id, courseName: courses.name })
+      .select({
+        id: modules.id,
+        name: modules.name,
+        courseId: courses.id,
+        courseName: courses.name,
+      })
       .from(modules)
       .innerJoin(
         courses,
@@ -302,7 +309,11 @@ export async function addCourseRequirement(
           createdByUserId: actor.user.id,
         })
         .returning({ id: credentialRequirements.id });
-      await audit(tx, actor, "requirement.created", row.id, { programId, kind: "course", courseId });
+      await audit(tx, actor, "requirement.created", row.id, {
+        programId,
+        kind: "course",
+        courseId,
+      });
       return row;
     });
   } catch (error) {
@@ -319,7 +330,11 @@ export async function addModuleRequirement(
     return await withDbContext(dbContext(actor), async (tx) => {
       await lockProgram(tx, actor, programId);
       const [mod] = await tx
-        .select({ courseId: modules.courseId, status: modules.status, courseStatus: courses.status })
+        .select({
+          courseId: modules.courseId,
+          status: modules.status,
+          courseStatus: courses.status,
+        })
         .from(modules)
         .innerJoin(
           courses,
@@ -371,7 +386,10 @@ export async function removeRequirement(actor: OrgActor, id: string): Promise<vo
       .select({ programId: credentialRequirements.programId })
       .from(credentialRequirements)
       .where(
-        and(eq(credentialRequirements.id, id), eq(credentialRequirements.organizationId, actor.org.id)),
+        and(
+          eq(credentialRequirements.id, id),
+          eq(credentialRequirements.organizationId, actor.org.id),
+        ),
       )
       .limit(1);
     if (!ref) throw requirementNotFound();
@@ -387,7 +405,10 @@ export async function removeRequirement(actor: OrgActor, id: string): Promise<vo
       .select({ status: credentialRequirements.status, kind: credentialRequirements.kind })
       .from(credentialRequirements)
       .where(
-        and(eq(credentialRequirements.id, id), eq(credentialRequirements.organizationId, actor.org.id)),
+        and(
+          eq(credentialRequirements.id, id),
+          eq(credentialRequirements.organizationId, actor.org.id),
+        ),
       )
       .for("update")
       .limit(1);
@@ -399,8 +420,14 @@ export async function removeRequirement(actor: OrgActor, id: string): Promise<vo
       .update(credentialRequirements)
       .set({ status: "archived" })
       .where(
-        and(eq(credentialRequirements.id, id), eq(credentialRequirements.organizationId, actor.org.id)),
+        and(
+          eq(credentialRequirements.id, id),
+          eq(credentialRequirements.organizationId, actor.org.id),
+        ),
       );
-    await audit(tx, actor, "requirement.removed", id, { programId: ref.programId, kind: current.kind });
+    await audit(tx, actor, "requirement.removed", id, {
+      programId: ref.programId,
+      kind: current.kind,
+    });
   });
 }

@@ -66,7 +66,10 @@ async function audit(
 }
 
 /** Active trainers of a cohort (cohort must be in this organization). */
-export async function listCohortTrainers(actor: OrgActor, cohortId: string): Promise<CohortTrainer[]> {
+export async function listCohortTrainers(
+  actor: OrgActor,
+  cohortId: string,
+): Promise<CohortTrainer[]> {
   return withDbContext(dbContext(actor), async (tx) => {
     const [cohort] = await tx
       .select({ id: cohorts.id })
@@ -105,7 +108,13 @@ export async function listTrainerCandidates(
     listCohortTrainers(actor, cohortId),
     withDbContext(dbContext(actor), (tx) =>
       tx
-        .select({ userId: memberships.userId, role: memberships.role, status: memberships.status, name: users.name, email: users.email })
+        .select({
+          userId: memberships.userId,
+          role: memberships.role,
+          status: memberships.status,
+          name: users.name,
+          email: users.email,
+        })
         .from(memberships)
         .innerJoin(users, eq(users.id, memberships.userId))
         .where(eq(memberships.organizationId, actor.org.id))
@@ -161,9 +170,15 @@ export async function assignTrainer(
 export async function removeTrainer(actor: OrgActor, assignmentId: string): Promise<void> {
   await withDbContext(dbContext(actor), async (tx) => {
     const [current] = await tx
-      .select({ status: cohortTrainers.status, cohortId: cohortTrainers.cohortId, userId: cohortTrainers.userId })
+      .select({
+        status: cohortTrainers.status,
+        cohortId: cohortTrainers.cohortId,
+        userId: cohortTrainers.userId,
+      })
       .from(cohortTrainers)
-      .where(and(eq(cohortTrainers.id, assignmentId), eq(cohortTrainers.organizationId, actor.org.id)))
+      .where(
+        and(eq(cohortTrainers.id, assignmentId), eq(cohortTrainers.organizationId, actor.org.id)),
+      )
       .for("update")
       .limit(1);
     if (!current) throw new NotFoundError("Trainer assignment not found.");
@@ -173,7 +188,9 @@ export async function removeTrainer(actor: OrgActor, assignmentId: string): Prom
     await tx
       .update(cohortTrainers)
       .set({ status: "archived" })
-      .where(and(eq(cohortTrainers.id, assignmentId), eq(cohortTrainers.organizationId, actor.org.id)));
+      .where(
+        and(eq(cohortTrainers.id, assignmentId), eq(cohortTrainers.organizationId, actor.org.id)),
+      );
     await audit(tx, actor, "trainer.removed", assignmentId, {
       cohortId: current.cohortId,
       userId: current.userId,
@@ -199,11 +216,17 @@ export async function listMyTrainerCohorts(actor: OrgActor): Promise<MyTrainerCo
       .from(cohortTrainers)
       .innerJoin(
         cohorts,
-        and(eq(cohorts.organizationId, cohortTrainers.organizationId), eq(cohorts.id, cohortTrainers.cohortId)),
+        and(
+          eq(cohorts.organizationId, cohortTrainers.organizationId),
+          eq(cohorts.id, cohortTrainers.cohortId),
+        ),
       )
       .innerJoin(
         programs,
-        and(eq(programs.organizationId, cohorts.organizationId), eq(programs.id, cohorts.programId)),
+        and(
+          eq(programs.organizationId, cohorts.organizationId),
+          eq(programs.id, cohorts.programId),
+        ),
       )
       .where(
         and(

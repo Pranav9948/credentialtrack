@@ -14,8 +14,9 @@ vi.mock("@/server/authz/org-access", async (orig) => {
   const actual = await orig<typeof import("@/server/authz/org-access")>();
   return {
     ...actual,
-    checkOrgPermission: vi.fn((slug: string, permission: Parameters<typeof actual.evaluateOrgAccess>[2]) =>
-      actual.evaluateOrgAccess(currentSession, slug, permission),
+    checkOrgPermission: vi.fn(
+      (slug: string, permission: Parameters<typeof actual.evaluateOrgAccess>[2]) =>
+        actual.evaluateOrgAccess(currentSession, slug, permission),
     ),
   };
 });
@@ -142,7 +143,8 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
       as("coord");
       const ok = await A_.createProgramAction(A.slug, idle, fd({ name: "Forklift", code: "FL-1" }));
       expect(ok).toEqual({ status: "success", message: 'Program "Forklift" created.' });
-      programId = (await q("SELECT id FROM programs WHERE organization_id = $1", [A.id])).rows[0].id;
+      programId = (await q("SELECT id FROM programs WHERE organization_id = $1", [A.id])).rows[0]
+        .id;
 
       const dup = await A_.createProgramAction(A.slug, idle, fd({ name: "Forklift" }));
       expect(dup).toMatchObject({
@@ -159,32 +161,48 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
           message: "You do not have permission to manage programs.",
         });
       }
-      expect((await q("SELECT count(*)::int AS n FROM programs WHERE organization_id = $1", [A.id])).rows[0].n).toBe(1);
+      expect(
+        (await q("SELECT count(*)::int AS n FROM programs WHERE organization_id = $1", [A.id]))
+          .rows[0].n,
+      ).toBe(1);
     });
 
     it("an admin edits the program", async () => {
       as("admin");
       expect(
-        await A_.updateProgramAction(A.slug, programId, idle, fd({ name: "Forklift Safety", code: "", description: "Basics" })),
+        await A_.updateProgramAction(
+          A.slug,
+          programId,
+          idle,
+          fd({ name: "Forklift Safety", code: "", description: "Basics" }),
+        ),
       ).toMatchObject({ status: "success" });
-      const row = (await q("SELECT name, code, description FROM programs WHERE id = $1", [programId])).rows[0];
+      const row = (
+        await q("SELECT name, code, description FROM programs WHERE id = $1", [programId])
+      ).rows[0];
       expect(row).toEqual({ name: "Forklift Safety", code: null, description: "Basics" });
     });
 
     it("cross-organization: another org's owner cannot touch it, via either slug", async () => {
       as("otherOwner");
-      expect(await A_.updateProgramAction(A.slug, programId, idle, fd({ name: "Hacked" }))).toEqual({
-        status: "error",
-        message: "Organization not found.",
-      });
-      expect(await A_.updateProgramAction(B.slug, programId, idle, fd({ name: "Hacked" }))).toMatchObject({
+      expect(await A_.updateProgramAction(A.slug, programId, idle, fd({ name: "Hacked" }))).toEqual(
+        {
+          status: "error",
+          message: "Organization not found.",
+        },
+      );
+      expect(
+        await A_.updateProgramAction(B.slug, programId, idle, fd({ name: "Hacked" })),
+      ).toMatchObject({
         status: "error",
         message: "Program not found.",
       });
-      await expect(views.getProgramPageData(await actor("otherOwner", B.slug), programId)).rejects.toThrow(
-        "Program not found.",
+      await expect(
+        views.getProgramPageData(await actor("otherOwner", B.slug), programId),
+      ).rejects.toThrow("Program not found.");
+      expect((await q("SELECT name FROM programs WHERE id = $1", [programId])).rows[0].name).toBe(
+        "Forklift Safety",
       );
-      expect((await q("SELECT name FROM programs WHERE id = $1", [programId])).rows[0].name).toBe("Forklift Safety");
     });
 
     it("archive blocks new cohorts; unarchive allows them again", async () => {
@@ -194,8 +212,16 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
         message: "Program archived.",
       });
       expect(
-        await A_.createCohortAction(A.slug, programId, idle, fd({ name: "C0", startDate: day(-1), endDate: day(1) })),
-      ).toMatchObject({ status: "error", message: "Archived programs cannot receive new cohorts." });
+        await A_.createCohortAction(
+          A.slug,
+          programId,
+          idle,
+          fd({ name: "C0", startDate: day(-1), endDate: day(1) }),
+        ),
+      ).toMatchObject({
+        status: "error",
+        message: "Archived programs cannot receive new cohorts.",
+      });
       expect(await A_.setProgramStatusAction(A.slug, programId, "active")).toEqual({
         status: "success",
         message: "Program unarchived.",
@@ -216,14 +242,29 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
       expect(bad.fieldErrors?.endDate).toBe("End date cannot be before the start date.");
 
       expect(
-        await A_.createCohortAction(A.slug, programId, idle, fd({ name: "Winter", startDate: day(-20), endDate: day(20), status: "planned" })),
+        await A_.createCohortAction(
+          A.slug,
+          programId,
+          idle,
+          fd({ name: "Winter", startDate: day(-20), endDate: day(20), status: "planned" }),
+        ),
       ).toMatchObject({ status: "success" });
       cohortId = (await q("SELECT id FROM cohorts WHERE program_id = $1", [programId])).rows[0].id;
 
       const skip = await A_.setCohortStatusAction(A.slug, cohortId, "completed");
-      expect(skip).toMatchObject({ status: "error", message: "That cohort status change is not allowed." });
+      expect(skip).toMatchObject({
+        status: "error",
+        message: "That cohort status change is not allowed.",
+      });
 
-      expect(await A_.updateCohortAction(A.slug, cohortId, idle, fd({ name: "Winter 2026", startDate: day(-20), endDate: day(20) }))).toMatchObject({
+      expect(
+        await A_.updateCohortAction(
+          A.slug,
+          cohortId,
+          idle,
+          fd({ name: "Winter 2026", startDate: day(-20), endDate: day(20) }),
+        ),
+      ).toMatchObject({
         status: "success",
       });
       expect(await A_.setCohortStatusAction(A.slug, cohortId, "active")).toEqual({
@@ -245,10 +286,12 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
     });
 
     it("a malformed or foreign cohort id is not found", async () => {
-      await expect(views.getCohortPageData(await actor("coord"), "nope")).rejects.toThrow("Cohort not found.");
-      await expect(views.getCohortPageData(await actor("otherOwner", B.slug), cohortId)).rejects.toThrow(
+      await expect(views.getCohortPageData(await actor("coord"), "nope")).rejects.toThrow(
         "Cohort not found.",
       );
+      await expect(
+        views.getCohortPageData(await actor("otherOwner", B.slug), cohortId),
+      ).rejects.toThrow("Cohort not found.");
     });
   });
 
@@ -256,31 +299,44 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
   describe("enrollments", () => {
     it("the learner selector offers only active learners who are not enrolled", async () => {
       const d = await views.getCohortPageData(await actor("coord"), cohortId);
-      expect(d.candidates.map((m) => m.userId).sort()).toEqual([U.learner.id, U.learner2.id].sort());
+      expect(d.candidates.map((m) => m.userId).sort()).toEqual(
+        [U.learner.id, U.learner2.id].sort(),
+      );
     });
 
     it("enrols learners; staff cannot be enrolled; duplicates are refused", async () => {
       as("coord");
-      expect(await A_.enrollLearnerAction(A.slug, cohortId, idle, fd({ userId: U.learner.id }))).toEqual({
+      expect(
+        await A_.enrollLearnerAction(A.slug, cohortId, idle, fd({ userId: U.learner.id })),
+      ).toEqual({
         status: "success",
         message: `${U.learner.name} enrolled.`,
       });
-      expect(await A_.enrollLearnerAction(A.slug, cohortId, idle, fd({ userId: U.learner2.id }))).toMatchObject({
+      expect(
+        await A_.enrollLearnerAction(A.slug, cohortId, idle, fd({ userId: U.learner2.id })),
+      ).toMatchObject({
         status: "success",
       });
-      expect(await A_.enrollLearnerAction(A.slug, cohortId, idle, fd({ userId: U.assessor.id }))).toMatchObject({
+      expect(
+        await A_.enrollLearnerAction(A.slug, cohortId, idle, fd({ userId: U.assessor.id })),
+      ).toMatchObject({
         status: "error",
         message: "Only learners can be enrolled.",
       });
-      expect(await A_.enrollLearnerAction(A.slug, cohortId, idle, fd({ userId: U.learner.id }))).toMatchObject({
+      expect(
+        await A_.enrollLearnerAction(A.slug, cohortId, idle, fd({ userId: U.learner.id })),
+      ).toMatchObject({
         status: "error",
         message: "This learner is already enrolled in this cohort.",
       });
-      expect(await A_.enrollLearnerAction(A.slug, cohortId, idle, fd({ userId: U.otherOwner.id }))).toMatchObject({
+      expect(
+        await A_.enrollLearnerAction(A.slug, cohortId, idle, fd({ userId: U.otherOwner.id })),
+      ).toMatchObject({
         status: "error",
         message: "Member not found.",
       });
-      const rows = (await q("SELECT id, user_id FROM enrollments WHERE cohort_id = $1", [cohortId])).rows;
+      const rows = (await q("SELECT id, user_id FROM enrollments WHERE cohort_id = $1", [cohortId]))
+        .rows;
       enrollmentId = rows.find((r) => r.user_id === U.learner.id).id;
       enrollment2Id = rows.find((r) => r.user_id === U.learner2.id).id;
 
@@ -312,11 +368,25 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
       expect(future.fieldErrors?.activityDate).toBe(
         "The activity date must be within the cohort dates and not in the future.",
       );
-      const noMinutes = await A_.logHoursAction(A.slug, enrollmentId, idle, fd({ activityDate: day(-1), minutes: "", description: "x" }));
+      const noMinutes = await A_.logHoursAction(
+        A.slug,
+        enrollmentId,
+        idle,
+        fd({ activityDate: day(-1), minutes: "", description: "x" }),
+      );
       expect(noMinutes.status).toBe("error");
-      for (const [minutes, text] of [["90", "Theory"], ["30", "Drill"], ["45", "Yard"]]) {
+      for (const [minutes, text] of [
+        ["90", "Theory"],
+        ["30", "Drill"],
+        ["45", "Yard"],
+      ]) {
         expect(
-          await A_.logHoursAction(A.slug, enrollmentId, idle, fd({ activityDate: day(-1), minutes, description: text })),
+          await A_.logHoursAction(
+            A.slug,
+            enrollmentId,
+            idle,
+            fd({ activityDate: day(-1), minutes, description: text }),
+          ),
         ).toEqual({ status: "success", message: "Hours submitted for review." });
       }
       expect((await entries(enrollmentId)).map((e) => e.minutes)).toEqual([90, 30, 45]);
@@ -326,7 +396,12 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
       as("learner");
       const [first, second] = await entries(enrollmentId);
       expect(
-        await A_.editHoursAction(A.slug, first.id, idle, fd({ activityDate: day(-2), minutes: "120", description: "Theory (long)" })),
+        await A_.editHoursAction(
+          A.slug,
+          first.id,
+          idle,
+          fd({ activityDate: day(-2), minutes: "120", description: "Theory (long)" }),
+        ),
       ).toEqual({ status: "success", message: "Entry saved." });
       expect(await A_.withdrawHoursAction(A.slug, second.id)).toEqual({
         status: "success",
@@ -347,17 +422,29 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
       as("learner2");
       const [first] = await entries(enrollmentId);
       expect(
-        await A_.logHoursAction(A.slug, enrollmentId, idle, fd({ activityDate: day(-1), minutes: "60", description: "x" })),
+        await A_.logHoursAction(
+          A.slug,
+          enrollmentId,
+          idle,
+          fd({ activityDate: day(-1), minutes: "60", description: "x" }),
+        ),
       ).toMatchObject({ status: "error", message: "Enrollment not found." });
       expect(await A_.withdrawHoursAction(A.slug, first.id)).toMatchObject({ status: "error" });
-      expect(await A_.editHoursAction(A.slug, first.id, idle, fd({ minutes: "1" }))).toMatchObject({ status: "error" });
+      expect(await A_.editHoursAction(A.slug, first.id, idle, fd({ minutes: "1" }))).toMatchObject({
+        status: "error",
+      });
       expect((await entries(enrollmentId))[0]).toMatchObject({ minutes: 120, status: "submitted" });
     });
 
     it("staff cannot log hours (learners only)", async () => {
       as("coord");
       expect(
-        await A_.logHoursAction(A.slug, enrollmentId, idle, fd({ activityDate: day(-1), minutes: "60", description: "x" })),
+        await A_.logHoursAction(
+          A.slug,
+          enrollmentId,
+          idle,
+          fd({ activityDate: day(-1), minutes: "60", description: "x" }),
+        ),
       ).toMatchObject({ message: "Only learners can log their own hours." });
     });
   });
@@ -392,11 +479,15 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
         status: "error",
         fieldErrors: { note: "Please give a reason." },
       });
-      expect(await A_.rejectHoursAction(A.slug, third.id, idle, fd({ note: "No evidence" }))).toEqual({
+      expect(
+        await A_.rejectHoursAction(A.slug, third.id, idle, fd({ note: "No evidence" })),
+      ).toEqual({
         status: "success",
         message: "Hours rejected.",
       });
-      expect(await A_.approveHoursAction(A.slug, first.id, idle, fd())).toMatchObject({ status: "error" });
+      expect(await A_.approveHoursAction(A.slug, first.id, idle, fd())).toMatchObject({
+        status: "error",
+      });
 
       const d = await views.getHoursReviewData(await actor("assessor"), cohortId);
       expect(d.queue).toEqual([]);
@@ -409,9 +500,9 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
     });
 
     it("another organization cannot see or review the queue", async () => {
-      await expect(views.getHoursReviewData(await actor("otherOwner", B.slug), cohortId)).rejects.toThrow(
-        "Cohort not found.",
-      );
+      await expect(
+        views.getHoursReviewData(await actor("otherOwner", B.slug), cohortId),
+      ).rejects.toThrow("Cohort not found.");
       as("otherOwner");
       const [first] = await entries(enrollmentId);
       expect(await A_.rejectHoursAction(B.slug, first.id, idle, fd({ note: "x" }))).toMatchObject({
@@ -432,7 +523,9 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
         cohort: { name: "Winter 2026", status: "active" },
       });
       expect(item.hours?.totals).toEqual({ approvedMinutes: 120, pendingMinutes: 0 });
-      expect(item.hours?.entries.find((e) => e.status === "rejected")?.reviewNote).toBe("No evidence");
+      expect(item.hours?.entries.find((e) => e.status === "rejected")?.reviewNote).toBe(
+        "No evidence",
+      );
       // Only their own: learner2's enrollment is not here.
       const mine = await views.getMyTrainingData(await actor("learner"));
       expect(mine.map((e) => e.id)).toEqual([enrollmentId]);
@@ -456,15 +549,24 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
 
     it("withdraws an active enrollment with a note; the learner can no longer log hours", async () => {
       as("coord");
-      expect(await A_.withdrawEnrollmentAction(A.slug, enrollment2Id, idle, fd({ note: "Moved away" }))).toEqual({
+      expect(
+        await A_.withdrawEnrollmentAction(A.slug, enrollment2Id, idle, fd({ note: "Moved away" })),
+      ).toEqual({
         status: "success",
         message: "Enrollment withdrawn.",
       });
-      const row = (await q("SELECT status, withdrawal_note FROM enrollments WHERE id = $1", [enrollment2Id])).rows[0];
+      const row = (
+        await q("SELECT status, withdrawal_note FROM enrollments WHERE id = $1", [enrollment2Id])
+      ).rows[0];
       expect(row).toEqual({ status: "withdrawn", withdrawal_note: "Moved away" });
       as("learner2");
       expect(
-        await A_.logHoursAction(A.slug, enrollment2Id, idle, fd({ activityDate: day(-1), minutes: "60", description: "x" })),
+        await A_.logHoursAction(
+          A.slug,
+          enrollment2Id,
+          idle,
+          fd({ activityDate: day(-1), minutes: "60", description: "x" }),
+        ),
       ).toMatchObject({ status: "error" });
     });
   });

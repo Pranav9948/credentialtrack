@@ -121,12 +121,15 @@ jobs:
         run: npm run db:check
 
       - name: Test (unit + database integration, as credentialtrack_app)
+        id: tests
         # Synthetic data, mocked Cognito, no AWS. Writes a JSON report for the guard below.
         run: npx vitest run --reporter=default --reporter=json --outputFile=vitest-report.json
 
       - name: Fail if any test was skipped
         # Every tests/db/*.test.ts file must have run tests; nothing may be skipped.
-        if: ${{ !cancelled() }}
+        # Runs even when tests FAILED (the report exists), but not when an earlier step failed
+        # and the test step never ran (there is no report then; that earlier failure is the error).
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         run: node scripts/ci/assert-tests-ran.mjs vitest-report.json
 
       - name: Build
