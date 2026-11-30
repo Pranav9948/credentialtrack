@@ -44,10 +44,11 @@ function run(step: string, args: string[], env: Record<string, string>) {
 }
 
 // 1. Roles and database (as the RDS master user).
-run("Bootstrap roles and database", ["node", "scripts/db/bootstrap.mts"], {
+const bootstrapEnv = {
   DATABASE_ADMIN_URL: url(required("DB_MASTER_USER"), required("DB_MASTER_PASSWORD"), "postgres"),
   CT_DATABASES: database,
-});
+};
+run("Bootstrap roles and database", ["node", "scripts/db/bootstrap.mts"], bootstrapEnv);
 
 // 2. Migrations (as the owner role).
 const ownerUrl = url("credentialtrack_owner", required("CT_OWNER_DB_PASSWORD"), database);
@@ -55,7 +56,11 @@ run("Apply migrations", ["node", "node_modules/drizzle-kit/bin.cjs", "migrate"],
   DRIZZLE_DATABASE_URL: ownerUrl,
 });
 
-// 3. Verify as the app role: connects, not privileged, RLS forced everywhere.
+// 3. Bootstrap again: finishes what had to wait for the migrations (e.g. removing a legacy
+//    BYPASSRLS from credentialtrack_rls once the 0014 helper policies exist). No-op otherwise.
+run("Finish role setup", ["node", "scripts/db/bootstrap.mts"], bootstrapEnv);
+
+// 4. Verify as the app role: connects, not privileged, RLS forced everywhere.
 console.log("\n=== Verify the app role ===");
 const client = new pg.Client({
   connectionString: url("credentialtrack_app", required("CT_APP_DB_PASSWORD"), database),
@@ -67,6 +72,14 @@ try {
   );
   if (role.rows[0]?.rolsuper || role.rows[0]?.rolbypassrls) {
     throw new Error("credentialtrack_app must not be superuser or bypass RLS");
+  }
+  // No CredentialTrack role may keep a privileged attribute (incl. a legacy BYPASSRLS).
+  const privileged = await client.query(
+    `SELECT rolname FROM pg_roles WHERE rolname LIKE 'credentialtrack\\_%'
+       AND (rolsuper OR rolreplication OR rolbypassrls OR rolcreatedb OR rolcreaterole)`,
+  );
+  if (privileged.rowCount) {
+    throw new Error(`Roles still privileged: ${privileged.rows.map((r) => r.rolname).join(", ")}`);
   }
   const unprotected = await client.query(
     `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

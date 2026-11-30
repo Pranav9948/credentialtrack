@@ -23,6 +23,12 @@
  */
 import { existsSync } from "node:fs";
 import pg from "pg";
+import {
+  TABLES_MISSING_HELPER_POLICY_SQL,
+  planProtectedAttributeRemoval,
+  refusalMessage,
+  type RoleAttributes,
+} from "./role-plan.mts";
 
 if (existsSync(".env.db")) process.loadEnvFile(".env.db");
 
@@ -80,24 +86,15 @@ try {
   isSuperuserAdmin = isSuperuser;
   console.log(`Connected as ${isSuperuser ? "a superuser" : "a non-superuser admin (e.g. RDS)"}`);
 
-  // Attributes only a superuser may write. A non-superuser leaves them out: new roles never
-  // get them, and the verification below fails if an existing role somehow has them.
-  const protectedOff = isSuperuser ? " NOSUPERUSER NOREPLICATION NOBYPASSRLS" : "";
-
   // ---- Roles --------------------------------------------------------------------------
+  // SUPERUSER / REPLICATION / BYPASSRLS are never written here (new roles never have them;
+  // PostgreSQL 16+ refuses even "NO..." from an admin that lacks the attribute). Any that an
+  // existing role still has are removed one by one further below (see role-plan.mts).
   const roles: { name: string; options: string; password?: string }[] = [
-    {
-      name: OWNER,
-      options: `LOGIN INHERIT NOCREATEDB NOCREATEROLE${protectedOff}`,
-      password: ownerPassword,
-    },
-    {
-      name: APP,
-      options: `LOGIN NOINHERIT NOCREATEDB NOCREATEROLE${protectedOff}`,
-      password: appPassword,
-    },
+    { name: OWNER, options: "LOGIN INHERIT NOCREATEDB NOCREATEROLE", password: ownerPassword },
+    { name: APP, options: "LOGIN NOINHERIT NOCREATEDB NOCREATEROLE", password: appPassword },
     // NOLOGIN: nobody can connect as it. Its row access comes from 0014's policies.
-    { name: RLS, options: `NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE${protectedOff}` },
+    { name: RLS, options: "NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE" },
   ];
   for (const role of roles) {
     const exists = await roleExists(admin, role.name);
@@ -135,6 +132,7 @@ try {
   // ADMIN OPTION on it and may grant itself that ability - temporarily, only when needed, and
   // always taken back (finally block below). Its ADMIN OPTION (needed to change the password
   // on the next run) is a separate grant and is kept.
+  const tablesMissingHelperPolicy: string[] = [];
   for (const database of DATABASES) {
     const db = await admin.query<{ owner: string }>(
       "SELECT pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = $1",
@@ -180,10 +178,47 @@ try {
         APP,
       );
       console.log(`✅ Schema permissions set in ${database}`);
+
+      // Are the RLS helper policies (migration 0014) in place? A new, empty database is ready.
+      const missing = await asOwner.query<{ relname: string }>(TABLES_MISSING_HELPER_POLICY_SQL);
+      for (const { relname } of missing.rows)
+        tablesMissingHelperPolicy.push(`${database}.${relname}`);
     } finally {
       await asOwner.end();
     }
   }
+
+  // ---- Protected attributes left over from older versions -----------------------------
+  // e.g. credentialtrack_rls WITH BYPASSRLS, created by an earlier deployment attempt. Only the
+  // attributes actually set are touched, one statement each, so PostgreSQL's own rule decides
+  // (the RDS master user can remove BYPASSRLS: it created the role with it).
+  const current = await admin.query<RoleAttributes>(
+    `SELECT rolname, rolsuper, rolreplication, rolbypassrls FROM pg_roles
+      WHERE rolname = ANY($1) ORDER BY rolname`,
+    [[OWNER, APP, RLS]],
+  );
+  const plan = planProtectedAttributeRemoval(current.rows, {
+    helperRole: RLS,
+    helperPoliciesReady: tablesMissingHelperPolicy.length === 0,
+  });
+  for (const change of plan.remove) {
+    try {
+      await exec(admin, `ALTER ROLE %I WITH NO${change.attribute}`, change.role);
+      console.log(`✅ Removed ${change.attribute} from ${change.role}`);
+    } catch (error) {
+      if ((error as { code?: string }).code === "42501") {
+        throw new Error(refusalMessage(change, adminRole), { cause: error });
+      }
+      throw error;
+    }
+  }
+  for (const p of plan.postponed) {
+    console.warn(
+      `⚠️  Kept ${p.attribute} on ${p.role} for now: ${p.reason} ` +
+        `(missing on: ${tablesMissingHelperPolicy.slice(0, 5).join(", ")}${tablesMissingHelperPolicy.length > 5 ? ", ..." : ""}).`,
+    );
+  }
+  const postponed = new Set(plan.postponed.map((p) => `${p.role}:${p.attribute}`));
 
   // ---- Verify -------------------------------------------------------------------------
   const { rows } = await admin.query(
@@ -194,10 +229,17 @@ try {
   );
   console.table(rows);
   for (const r of rows) {
-    if (r.rolsuper || r.rolreplication || r.rolbypassrls || r.rolcreatedb || r.rolcreaterole) {
+    const bypassAllowedForNow = r.rolbypassrls && postponed.has(`${r.rolname}:BYPASSRLS`);
+    if (
+      r.rolsuper ||
+      r.rolreplication ||
+      (r.rolbypassrls && !bypassAllowedForNow) ||
+      r.rolcreatedb ||
+      r.rolcreaterole
+    ) {
       throw new Error(
-        `${r.rolname} has a privileged attribute (superuser, replication, BYPASSRLS, createdb or ` +
-          `createrole). Run this script once as a superuser to remove it.`,
+        `${r.rolname} still has a privileged attribute (superuser, replication, BYPASSRLS, ` +
+          `createdb or createrole) after the bootstrap tried to remove it.`,
       );
     }
   }
@@ -225,7 +267,11 @@ try {
     [APP],
   );
   if (appMemberOf.rowCount) throw new Error(`${APP} must not be a member of any role`);
-  console.log("✅ Bootstrap complete.");
+  console.log(
+    plan.postponed.length
+      ? "✅ Bootstrap complete - run the migrations, then this script once more to finish."
+      : "✅ Bootstrap complete.",
+  );
 } finally {
   try {
     // Non-superuser admin: always take back the temporary grant - also one left behind by an
