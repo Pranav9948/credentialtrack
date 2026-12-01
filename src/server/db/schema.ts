@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   customType,
@@ -10,6 +11,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -666,6 +668,127 @@ export const hourEntries = pgTable(
     check(
       "hour_entries_no_self_review",
       sql`${t.reviewedByUserId} IS NULL OR ${t.reviewedByUserId} <> ${t.learnerUserId}`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------------------- completions
+// Stage 8.2. A learner's EXPLICITLY recorded completion of a course or a module, for one
+// enrollment (decision B). Never deleted: revoking keeps the row (status 'revoked', who, when).
+// Matches the input of the progress calculator (src/server/training/progress-calc.ts).
+// Privileges, RLS, guard and helper are in the SAME migration (drizzle/0015_completions.sql).
+
+export const COMPLETION_KINDS = ["course", "module"] as const;
+export type CompletionKind = (typeof COMPLETION_KINDS)[number];
+export const COMPLETION_STATUSES = ["active", "revoked"] as const;
+export type CompletionStatus = (typeof COMPLETION_STATUSES)[number];
+export const completionStatus = pgEnum("completion_status", COMPLETION_STATUSES);
+
+export const completions = pgTable(
+  "completions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    enrollmentId: uuid("enrollment_id").notNull(),
+    /** Set by the database from the enrollment (never trusted from the caller). */
+    learnerUserId: uuid("learner_user_id").notNull(),
+    /** "course" or "module" (the requirement_kind type; "min_hours" is refused by a CHECK). */
+    // TypeScript-only narrowing ($type): the completions_shape CHECK refuses "min_hours".
+    kind: requirementKind("kind").$type<CompletionKind>().notNull(),
+    /** Always set; for a module, the module's course. */
+    courseId: uuid("course_id").notNull(),
+    moduleId: uuid("module_id"),
+    status: completionStatus("status").notNull().default("active"),
+    note: text("note"),
+    /** Set by the database guard (the recording user, now()). */
+    recordedByUserId: uuid("recorded_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Set by the database guard when revoked. */
+    revokedByUserId: uuid("revoked_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    // Same organization AND same learner as the enrollment.
+    foreignKey({
+      name: "completions_enrollment_fk",
+      columns: [t.organizationId, t.enrollmentId, t.learnerUserId],
+      foreignColumns: [enrollments.organizationId, enrollments.id, enrollments.userId],
+    }).onDelete("cascade"),
+    // Course of the same organization (the guard checks it is in the cohort's program).
+    foreignKey({
+      name: "completions_course_fk",
+      columns: [t.organizationId, t.courseId],
+      foreignColumns: [courses.organizationId, courses.id],
+    }).onDelete("cascade"),
+    // Only checked when module_id is set: the module must belong to THAT course.
+    foreignKey({
+      name: "completions_module_fk",
+      columns: [t.organizationId, t.courseId, t.moduleId],
+      foreignColumns: [modules.organizationId, modules.courseId, modules.id],
+    }).onDelete("cascade"),
+    // Covers the enrollment foreign key; one enrollment's completions (progress).
+    index("completions_enrollment_idx").on(t.organizationId, t.enrollmentId, t.learnerUserId),
+    // Covers the course and module foreign keys.
+    index("completions_course_module_idx").on(t.organizationId, t.courseId, t.moduleId),
+    // At most one ACTIVE completion per enrollment and course / module (revoked ones are history).
+    uniqueIndex("completions_active_course_key")
+      .on(t.organizationId, t.enrollmentId, t.courseId)
+      .where(sql`${t.kind} = 'course' AND ${t.status} = 'active'`),
+    uniqueIndex("completions_active_module_key")
+      .on(t.organizationId, t.enrollmentId, t.moduleId)
+      .where(sql`${t.kind} = 'module' AND ${t.status} = 'active'`),
+    check(
+      "completions_shape",
+      sql`(${t.kind} = 'course' AND ${t.moduleId} IS NULL)
+        OR (${t.kind} = 'module' AND ${t.moduleId} IS NOT NULL)`,
+    ),
+    check(
+      "completions_revocation",
+      sql`(${t.status} = 'active' AND ${t.revokedAt} IS NULL AND ${t.revokedByUserId} IS NULL)
+        OR (${t.status} = 'revoked' AND ${t.revokedAt} IS NOT NULL)`,
+    ),
+    // Same convention as hour_entries: length here, characters validated by the app (Zod).
+    check(
+      "completions_note_length",
+      sql`${t.note} IS NULL OR char_length(${t.note}) BETWEEN 1 AND 1000`,
+    ),
+  ],
+);
+
+// -------------------------------------------------------------- progress revisions
+// Stage 8.7. One row per cohort: a counter raised by database triggers in the SAME transaction
+// as every progress-related change (hours, enrollments, completions, cohort, requirements), so
+// it only ever increases and becomes visible exactly when the change commits. The publisher
+// sends a snapshot together with its revision; the receiver keeps only newer revisions.
+// published_revision = last revision successfully published (catch-up for anything later).
+// The app role cannot write here: only trusted triggers/functions (drizzle/0017).
+
+export const cohortProgressRevisions = pgTable(
+  "cohort_progress_revisions",
+  {
+    organizationId: uuid("organization_id").notNull(),
+    cohortId: uuid("cohort_id").notNull(),
+    revision: bigint("revision", { mode: "number" }).notNull().default(0),
+    publishedRevision: bigint("published_revision", { mode: "number" }).notNull().default(0),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ name: "cohort_progress_revisions_pkey", columns: [t.organizationId, t.cohortId] }),
+    // Same organization as the cohort; deleting the cohort/organization removes the row.
+    foreignKey({
+      name: "cohort_progress_revisions_cohort_fk",
+      columns: [t.organizationId, t.cohortId],
+      foreignColumns: [cohorts.organizationId, cohorts.id],
+    }).onDelete("cascade"),
+    check(
+      "cohort_progress_revisions_order",
+      sql`${t.revision} >= 0 AND ${t.publishedRevision} BETWEEN 0 AND ${t.revision}`,
     ),
   ],
 );

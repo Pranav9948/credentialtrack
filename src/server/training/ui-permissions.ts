@@ -11,6 +11,11 @@ export const TRAINING_PAGE_PERMISSIONS = {
   programs: "programs:view",
   program: "programs:view",
   cohort: "cohorts:view",
+  cohorts: "cohorts:view",
+  // Stage 8.6 (the loaders check the same permissions again).
+  cohortProgress: "enrollments:view",
+  learnerProgress: "enrollments:view",
+  myProgress: "records:view-own",
   course: "programs:view",
   hoursReview: "hours:approve",
   myTraining: "records:view-own",
@@ -34,6 +39,10 @@ export const TRAINING_ACTION_PERMISSIONS = {
   removeRequirement: "programs:manage",
   assignTrainer: "cohorts:manage",
   removeTrainer: "cohorts:manage",
+  // Stage 8.3. Assessors additionally need an active trainer assignment to the cohort
+  // (checked by the service and the database, not by the role alone).
+  recordCompletion: "assessments:conduct",
+  revokeCompletion: "assessments:conduct",
   createCohort: "cohorts:manage",
   updateCohort: "cohorts:manage",
   setCohortStatus: "cohorts:manage",

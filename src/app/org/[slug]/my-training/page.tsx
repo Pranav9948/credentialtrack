@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Suspense } from "react";
 import { OrgNav } from "@/components/org-nav";
 import { requireOrgPermission } from "@/server/authz/org-access";
@@ -34,6 +35,11 @@ async function MyTraining({ params }: { params: Promise<{ slug: string }> }) {
   return (
     <div className="flex flex-col gap-8">
       <OrgNav slug={s} name={access.org.name} role={access.role} current="my-training" />
+      <p className="text-sm">
+        <Link href={`/org/${s}/my-progress`} className="underline">
+          See your progress toward each program&apos;s requirements →
+        </Link>
+      </p>
 
       {items.length === 0 && (
         <p className="text-sm text-zinc-500">You are not enrolled in any cohort yet.</p>

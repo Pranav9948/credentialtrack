@@ -18,7 +18,9 @@ export default function OrgDashboardPage({ params }: PageProps<"/org/[slug]/dash
 
 const DESCRIPTIONS: Record<string, string> = {
   programs: "Programs, cohorts, enrollments and training-hours review.",
+  cohorts: "All cohorts of the organization, with status, dates, learners and trainers.",
   "my-training": "Your enrollments, and log your training hours.",
+  "my-progress": "Your progress toward each program's requirements.",
   staff: "Owners, admins, coordinators and assessors: invite, change roles, remove.",
   members: "Everyone in the organization, including learners.",
   settings: "Organization name and contact details.",

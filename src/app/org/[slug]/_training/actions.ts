@@ -27,6 +27,11 @@ import {
   moveModule,
   updateModule,
 } from "@/server/training/modules";
+import {
+  recordCompletion,
+  recordCompletionSchema,
+  revokeCompletion,
+} from "@/server/training/completions";
 import { directionSchema } from "@/server/training/ordering";
 import { assignTrainer, assignTrainerSchema, removeTrainer } from "@/server/training/trainers";
 import {
@@ -62,6 +67,32 @@ import {
   updateProgram,
 } from "@/server/training/programs";
 import { TRAINING_ACTION_PERMISSIONS, type TrainingAction } from "@/server/training/ui-permissions";
+import { requestProgressRefresh } from "@/server/realtime/publisher";
+
+/**
+ * Actions that change cohort progress (Stage 8.7): after they succeed, a live-progress refresh
+ * is requested. (PostgreSQL raises the revisions itself, so a missed request is caught up by the
+ * next one or by a staff progress page opening.)
+ */
+const PROGRESS_ACTIONS: ReadonlySet<TrainingAction> = new Set<TrainingAction>([
+  "setMinimumHours",
+  "addCourseRequirement",
+  "addModuleRequirement",
+  "removeRequirement",
+  "recordCompletion",
+  "revokeCompletion",
+  "createCohort",
+  "updateCohort",
+  "setCohortStatus",
+  "enrollLearner",
+  "withdrawEnrollment",
+  "completeEnrollment",
+  "approveHours",
+  "rejectHours",
+  "logHours",
+  "editHours",
+  "withdrawHours",
+]);
 
 /**
  * Training Server Actions (Stage 7.3). Each one:
@@ -95,6 +126,8 @@ const FORBIDDEN: Record<TrainingAction, string> = {
   removeRequirement: "You do not have permission to manage credential requirements.",
   assignTrainer: "You do not have permission to manage cohort trainers.",
   removeTrainer: "You do not have permission to manage cohort trainers.",
+  recordCompletion: "You do not have permission to record completions.",
+  revokeCompletion: "You do not have permission to revoke completions.",
   createCohort: "You do not have permission to manage cohorts.",
   updateCohort: "You do not have permission to manage cohorts.",
   setCohortStatus: "You do not have permission to manage cohorts.",
@@ -155,6 +188,10 @@ async function run<T>(
       parsed.data,
     );
     refresh();
+    // After the change committed: best-effort live-progress refresh (never throws/blocks).
+    if (PROGRESS_ACTIONS.has(action)) {
+      requestProgressRefresh({ user: access.user, org: access.org });
+    }
     return { status: "success", message };
   } catch (error) {
     const known = error instanceof AppError ? error : fromDatabaseError(error);
@@ -505,6 +542,51 @@ export async function removeTrainerAction(
     async (actor) => {
       await removeTrainer(actor, assignmentId);
       return "Trainer removed.";
+    },
+  );
+}
+
+// --------------------------------------------------------------------------- completions
+
+/** Form fields: kind ("course" | "module"), courseId or moduleId, note (optional). */
+export async function recordCompletionAction(
+  slug: string,
+  enrollmentId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  const kind = text(fd, "kind");
+  return run(
+    slug,
+    "recordCompletion",
+    [enrollmentId],
+    () =>
+      recordCompletionSchema.safeParse(
+        kind === "module"
+          ? { kind, moduleId: text(fd, "moduleId"), note: text(fd, "note") }
+          : { kind, courseId: text(fd, "courseId"), note: text(fd, "note") },
+      ),
+    async (actor, input) => {
+      await recordCompletion(actor, enrollmentId, input);
+      return input.kind === "module"
+        ? "Module marked as completed."
+        : "Course marked as completed.";
+    },
+  );
+}
+
+export async function revokeCompletionAction(
+  slug: string,
+  completionId: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "revokeCompletion",
+    [completionId],
+    () => z.object({}).safeParse({}),
+    async (actor) => {
+      await revokeCompletion(actor, completionId);
+      return "Completion revoked.";
     },
   );
 }

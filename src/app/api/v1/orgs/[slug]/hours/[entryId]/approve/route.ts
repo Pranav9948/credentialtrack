@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withProgressRefresh } from "@/server/realtime/publisher";
 import { apiRoute } from "@/server/api/handler";
 import { idParam } from "@/server/training/common";
 import { approveSchema, reviewHours } from "@/server/training/hours";
@@ -17,5 +18,8 @@ export const POST = apiRoute(
     org: { slug: ({ params }) => params.slug, permission: "hours:approve", required: true },
   },
   async ({ user, org, params, body }) =>
-    reviewHours({ user, org }, params.entryId, "approved", body.note ?? null),
+    withProgressRefresh(
+      { user, org },
+      await reviewHours({ user, org }, params.entryId, "approved", body.note ?? null),
+    ),
 );

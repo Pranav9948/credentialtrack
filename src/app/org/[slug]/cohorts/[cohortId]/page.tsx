@@ -71,11 +71,17 @@ async function CohortDetail({ params }: { params: Promise<{ slug: string; cohort
         <p className="text-sm text-zinc-500">
           {cohort.startDate} → {cohort.endDate}
         </p>
-        {d.canReviewHours && (
-          <Link href={`/org/${s}/cohorts/${cohort.id}/hours`} className="text-sm underline">
-            Review training hours →
+        <div className="flex flex-wrap gap-4">
+          {/* Everyone who can open this page (cohorts:view = staff) may view progress. */}
+          <Link href={`/org/${s}/cohorts/${cohort.id}/progress`} className="text-sm underline">
+            Progress →
           </Link>
-        )}
+          {d.canReviewHours && (
+            <Link href={`/org/${s}/cohorts/${cohort.id}/hours`} className="text-sm underline">
+              Review training hours →
+            </Link>
+          )}
+        </div>
       </div>
 
       <Section title="Trainers">
@@ -137,7 +143,12 @@ async function CohortDetail({ params }: { params: Promise<{ slug: string; cohort
               <li key={e.id} className="flex flex-wrap items-start justify-between gap-4 p-4">
                 <div>
                   <p className="font-medium">
-                    {e.learner ? e.learner.name || "(no name)" : "(former member)"}{" "}
+                    <Link
+                      href={`/org/${s}/enrollments/${e.id}/progress`}
+                      className="hover:underline"
+                    >
+                      {e.learner ? e.learner.name || "(no name)" : "(former member)"}
+                    </Link>{" "}
                     <Badge>{e.status}</Badge>
                   </p>
                   {e.learner?.email && <p className="text-sm text-zinc-500">{e.learner.email}</p>}

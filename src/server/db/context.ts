@@ -17,6 +17,16 @@ export interface DbContext {
 
 type Transaction = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
+/**
+ * Optional transaction settings. Default: PostgreSQL's READ COMMITTED, read-write.
+ * Progress loaders use { isolationLevel: "repeatable read", accessMode: "read only" } so every
+ * query in the transaction sees the SAME database snapshot.
+ */
+export interface TransactionOptions {
+  isolationLevel?: "read committed" | "repeatable read" | "serializable";
+  accessMode?: "read only" | "read write";
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -30,6 +40,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function withDbContext<T>(
   context: DbContext,
   fn: (tx: Transaction) => Promise<T>,
+  options: TransactionOptions = {},
 ): Promise<T> {
   for (const [key, value] of Object.entries({
     userId: context.userId,
@@ -45,5 +56,5 @@ export async function withDbContext<T>(
              set_config('app.cognito_sub', ${context.cognitoSub ?? ""}, true)
     `);
     return fn(tx);
-  });
+  }, options);
 }

@@ -143,6 +143,11 @@ export const FK_INDEX_ALLOWLIST: Readonly<Record<string, string>> = {
   // Stage 7.6
   cohort_trainers_assigned_by_user_id_users_id_fk:
     "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 8.2
+  completions_recorded_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  completions_revoked_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
 };
 
 /** True if a valid, non-partial index starts with exactly the FK's columns (any order). */
@@ -471,6 +476,37 @@ export const EXPECTED_INDEXES: readonly ExpectedIndex[] = [
     unique: true,
     predicate: "(status = 'active'::program_status)",
     usedBy: "a person is an active trainer of a cohort at most once",
+  },
+  // Stage 8.2: completions
+  {
+    table: "completions",
+    name: "completions_enrollment_idx",
+    columns: ["organization_id", "enrollment_id", "learner_user_id"],
+    unique: false,
+    usedBy: "covers completions_enrollment_fk; one enrollment's completions (progress)",
+  },
+  {
+    table: "completions",
+    name: "completions_course_module_idx",
+    columns: ["organization_id", "course_id", "module_id"],
+    unique: false,
+    usedBy: "covers completions_course_fk and completions_module_fk",
+  },
+  {
+    table: "completions",
+    name: "completions_active_course_key",
+    columns: ["organization_id", "enrollment_id", "course_id"],
+    unique: true,
+    predicate: "((kind = 'course'::requirement_kind) AND (status = 'active'::completion_status))",
+    usedBy: "at most one active completion per enrollment and course",
+  },
+  {
+    table: "completions",
+    name: "completions_active_module_key",
+    columns: ["organization_id", "enrollment_id", "module_id"],
+    unique: true,
+    predicate: "((kind = 'module'::requirement_kind) AND (status = 'active'::completion_status))",
+    usedBy: "at most one active completion per enrollment and module",
   },
 ];
 

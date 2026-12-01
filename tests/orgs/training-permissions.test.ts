@@ -14,6 +14,10 @@ const PAGES: Record<keyof typeof TRAINING_PAGE_PERMISSIONS, MemberRole[]> = {
   programs: ["owner", "admin", "coordinator", "assessor"],
   program: ["owner", "admin", "coordinator", "assessor"],
   cohort: ["owner", "admin", "coordinator", "assessor"],
+  cohorts: ["owner", "admin", "coordinator", "assessor"],
+  cohortProgress: ["owner", "admin", "coordinator", "assessor"],
+  learnerProgress: ["owner", "admin", "coordinator", "assessor"],
+  myProgress: ["learner"],
   course: ["owner", "admin", "coordinator", "assessor"],
   hoursReview: ["owner", "admin", "coordinator", "assessor"],
   myTraining: ["learner"],
@@ -38,6 +42,8 @@ const ACTIONS: Record<keyof typeof TRAINING_ACTION_PERMISSIONS, MemberRole[]> = 
   removeRequirement: MANAGERS,
   assignTrainer: MANAGERS,
   removeTrainer: MANAGERS,
+  recordCompletion: ["owner", "admin", "coordinator", "assessor"],
+  revokeCompletion: ["owner", "admin", "coordinator", "assessor"],
   createCohort: MANAGERS,
   updateCohort: MANAGERS,
   setCohortStatus: MANAGERS,
@@ -80,10 +86,12 @@ describe("training navigation", () => {
     for (const role of ["owner", "admin", "coordinator", "assessor"] as const) {
       const keys = navItemsFor(role).map((i) => i.key);
       expect(keys).toContain("programs");
+      expect(keys).toContain("cohorts");
       expect(keys).not.toContain("my-training");
     }
     const learner = navItemsFor("learner").map((i) => i.key);
     expect(learner).toContain("my-training");
     expect(learner).not.toContain("programs");
+    expect(learner).not.toContain("cohorts");
   });
 });

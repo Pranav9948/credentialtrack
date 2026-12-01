@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withProgressRefresh } from "@/server/realtime/publisher";
 import { apiRoute } from "@/server/api/handler";
 import { idParam } from "@/server/training/common";
 import { editHoursSchema, editMyHours } from "@/server/training/hours";
@@ -17,5 +18,6 @@ export const PATCH = apiRoute(
     body: editHoursSchema,
     org: { slug: ({ params }) => params.slug, permission: "hours:submit-own", required: true },
   },
-  async ({ user, org, params, body }) => editMyHours({ user, org }, params.entryId, body),
+  async ({ user, org, params, body }) =>
+    withProgressRefresh({ user, org }, await editMyHours({ user, org }, params.entryId, body)),
 );

@@ -1,16 +1,18 @@
 import "server-only";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withDbContext } from "@/server/db/context";
 import {
   COHORT_STATUSES,
   auditEvents,
+  cohortTrainers,
   cohorts,
+  enrollments,
   programs,
   type CohortStatus,
 } from "@/server/db/schema";
 import { NotFoundError, RuleViolationError, ValidationError } from "@/server/errors";
-import { changedFields, conflictFor, dbContext, nameField, type OrgActor } from "./common";
+import { changedFields, conflictFor, dbContext, idParam, nameField, type OrgActor } from "./common";
 
 /**
  * Cohorts (Stage 6.5): runs / intakes of a program. Same organization rules as programs.
@@ -111,6 +113,93 @@ export async function listCohorts(actor: OrgActor, programId: string): Promise<C
       .from(cohorts)
       .where(and(eq(cohorts.organizationId, actor.org.id), eq(cohorts.programId, programId)))
       .orderBy(asc(cohorts.startDate), asc(cohorts.name));
+  });
+}
+
+/** A cohort in the organization-wide list (Stage 8.5). */
+export interface OrgCohortListItem {
+  id: string;
+  name: string;
+  status: CohortStatus;
+  startDate: string;
+  endDate: string;
+  program: { id: string; name: string; status: "active" | "archived" };
+  /** Enrollments with status "active". */
+  activeLearners: number;
+  /** Trainer assignments with status "active". */
+  trainers: number;
+}
+
+export const orgCohortFilterSchema = z
+  .object({
+    status: z
+      .enum([...COHORT_STATUSES, "all"])
+      .catch("all")
+      .default("all"),
+    programId: idParam.optional().catch(undefined),
+  })
+  .strip();
+export type OrgCohortFilter = z.infer<typeof orgCohortFilterSchema>;
+
+/**
+ * Every cohort of the organization (optionally one status / one program), newest start date
+ * first, with its program and live counts. Staff only (the page checks cohorts:view; RLS
+ * shows a learner nothing here). Invalid filter values fall back to "all" (they come from
+ * the URL).
+ */
+export async function listOrgCohorts(
+  actor: OrgActor,
+  filter: Partial<OrgCohortFilter> = {},
+): Promise<OrgCohortListItem[]> {
+  const { status, programId } = orgCohortFilterSchema.parse(filter);
+  return withDbContext(dbContext(actor), async (tx) => {
+    const rows = await tx
+      .select({
+        id: cohorts.id,
+        name: cohorts.name,
+        status: cohorts.status,
+        startDate: cohorts.startDate,
+        endDate: cohorts.endDate,
+        programId: programs.id,
+        programName: programs.name,
+        programStatus: programs.status,
+        activeLearners: sql<number>`(
+          SELECT count(*)::int FROM ${enrollments}
+           WHERE ${enrollments.organizationId} = ${cohorts.organizationId}
+             AND ${enrollments.cohortId} = ${cohorts.id}
+             AND ${enrollments.status} = 'active')`,
+        trainers: sql<number>`(
+          SELECT count(*)::int FROM ${cohortTrainers}
+           WHERE ${cohortTrainers.organizationId} = ${cohorts.organizationId}
+             AND ${cohortTrainers.cohortId} = ${cohorts.id}
+             AND ${cohortTrainers.status} = 'active')`,
+      })
+      .from(cohorts)
+      .innerJoin(
+        programs,
+        and(
+          eq(programs.organizationId, cohorts.organizationId),
+          eq(programs.id, cohorts.programId),
+        ),
+      )
+      .where(
+        and(
+          eq(cohorts.organizationId, actor.org.id),
+          status === "all" ? undefined : eq(cohorts.status, status),
+          programId ? eq(cohorts.programId, programId) : undefined,
+        ),
+      )
+      .orderBy(desc(cohorts.startDate), asc(cohorts.name), asc(cohorts.id));
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      status: r.status,
+      startDate: r.startDate,
+      endDate: r.endDate,
+      program: { id: r.programId, name: r.programName, status: r.programStatus },
+      activeLearners: Number(r.activeLearners),
+      trainers: Number(r.trainers),
+    }));
   });
 }
 

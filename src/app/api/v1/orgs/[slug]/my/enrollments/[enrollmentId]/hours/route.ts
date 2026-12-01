@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withProgressRefresh } from "@/server/realtime/publisher";
 import { apiRoute, withStatus } from "@/server/api/handler";
 import { idParam } from "@/server/training/common";
 import { listMyHours, logHours, logHoursSchema } from "@/server/training/hours";
@@ -29,5 +30,8 @@ export const POST = apiRoute(
     org: { slug: ({ params }) => params.slug, permission: "hours:submit-own", required: true },
   },
   async ({ user, org, params, body }) =>
-    withStatus(201, await logHours({ user, org }, params.enrollmentId, body)),
+    withProgressRefresh(
+      { user, org },
+      withStatus(201, await logHours({ user, org }, params.enrollmentId, body)),
+    ),
 );

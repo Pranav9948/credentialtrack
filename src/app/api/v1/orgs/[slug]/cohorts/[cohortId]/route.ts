@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withProgressRefresh } from "@/server/realtime/publisher";
 import { apiRoute } from "@/server/api/handler";
 import { cohortUpdateSchema, getCohort, updateCohort } from "@/server/training/cohorts";
 import { idParam } from "@/server/training/common";
@@ -27,5 +28,6 @@ export const PATCH = apiRoute(
     body: cohortUpdateSchema,
     org: { slug: ({ params }) => params.slug, permission: "cohorts:manage", required: true },
   },
-  async ({ user, org, params, body }) => updateCohort({ user, org }, params.cohortId, body),
+  async ({ user, org, params, body }) =>
+    withProgressRefresh({ user, org }, await updateCohort({ user, org }, params.cohortId, body)),
 );

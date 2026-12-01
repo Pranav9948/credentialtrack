@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withProgressRefresh } from "@/server/realtime/publisher";
 import { apiRoute } from "@/server/api/handler";
 import { idParam } from "@/server/training/common";
 import { withdrawEnrollment, withdrawSchema } from "@/server/training/enrollments";
@@ -18,5 +19,8 @@ export const POST = apiRoute(
     org: { slug: ({ params }) => params.slug, permission: "learners:enroll", required: true },
   },
   async ({ user, org, params, body }) =>
-    withdrawEnrollment({ user, org }, params.enrollmentId, body),
+    withProgressRefresh(
+      { user, org },
+      await withdrawEnrollment({ user, org }, params.enrollmentId, body),
+    ),
 );

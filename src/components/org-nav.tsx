@@ -15,7 +15,9 @@ export interface OrgNavItem {
 export const ORG_NAV_ITEMS: readonly OrgNavItem[] = [
   { key: "overview", label: "Overview", path: "dashboard", permission: "org:view" },
   { key: "programs", label: "Programs", path: "programs", permission: "programs:view" },
+  { key: "cohorts", label: "Cohorts", path: "cohorts", permission: "cohorts:view" },
   { key: "my-training", label: "My training", path: "my-training", permission: "records:view-own" },
+  { key: "my-progress", label: "My progress", path: "my-progress", permission: "records:view-own" },
   { key: "staff", label: "Staff", path: "staff", permission: "members:view" },
   { key: "members", label: "All members", path: "members", permission: "members:view" },
   { key: "settings", label: "Settings", path: "settings", permission: "org:update" },

@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { checkOrgPermission, type OrgAccess } from "@/server/authz/org-access";
 import { requestLogger } from "@/server/log/request";
+import { requestProgressRefresh } from "@/server/realtime/publisher";
 import {
   MemberActionError,
   changeMemberRole,
@@ -52,6 +53,9 @@ async function run(
   try {
     const message = await operation(access);
     refresh(); // show the updated member list
+    // Removing a member / changing a role can withdraw enrollments inside the database:
+    // best-effort live-progress catch-up after the commit (never throws/blocks).
+    requestProgressRefresh(access);
     return { status: "success", message };
   } catch (error) {
     if (error instanceof MemberActionError) return { status: "error", message: error.message };

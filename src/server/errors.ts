@@ -191,6 +191,18 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
     "Only active assessors can be assigned as trainers.",
   "Trainers can only be assigned to planned or active cohorts":
     "Trainers can only be assigned to planned or active cohorts.",
+  // Stage 8.2: app.completions_guard() (drizzle/0015_completions.sql)
+  "A new completion must be active": "A new completion must be active.",
+  "A completion must be for a course or a module": "A completion must be for a course or a module.",
+  "Completions can only be recorded for active enrollments":
+    "Completions can only be recorded for active enrollments.",
+  "This course is not part of the cohort's program":
+    "This course is not part of the cohort's program.",
+  "Archived courses cannot be completed": "Archived courses cannot be completed.",
+  "Archived modules cannot be completed": "Archived modules cannot be completed.",
+  "Revoked completions cannot be changed": "Revoked completions cannot be changed.",
+  "Completions of completed or withdrawn enrollments cannot be changed":
+    "Completions of completed or withdrawn enrollments cannot be changed.",
 };
 
 /**

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withProgressRefresh } from "@/server/realtime/publisher";
 import { apiRoute, withStatus } from "@/server/api/handler";
 import { idParam } from "@/server/training/common";
 import {
@@ -34,5 +35,8 @@ export const POST = apiRoute(
     org: { slug: ({ params }) => params.slug, permission: "learners:enroll", required: true },
   },
   async ({ user, org, params, body }) =>
-    withStatus(201, await enrollLearner({ user, org }, params.cohortId, body)),
+    withProgressRefresh(
+      { user, org },
+      withStatus(201, await enrollLearner({ user, org }, params.cohortId, body)),
+    ),
 );
