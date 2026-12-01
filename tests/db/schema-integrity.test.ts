@@ -49,13 +49,14 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "enrollments",
       "hour_entries",
       "invitations",
+      "materials",
       "memberships",
       "modules",
       "organizations",
       "programs",
       "users",
     ]);
-    expect(catalog.foreignKeys).toHaveLength(36);
+    expect(catalog.foreignKeys).toHaveLength(39);
     expect(catalog.indexes.length).toBeGreaterThanOrEqual(28);
   });
 
@@ -84,6 +85,7 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "enrollments",
       "hour_entries",
       "invitations",
+      "materials",
       "memberships",
       "modules",
       "programs",
@@ -92,7 +94,7 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
   });
 
   it("every hot-path index exists with its expected definition", () => {
-    expect(EXPECTED_INDEXES).toHaveLength(39);
+    expect(EXPECTED_INDEXES).toHaveLength(42);
     expect(expectedIndexProblems(catalog.indexes)).toEqual([]);
   });
 

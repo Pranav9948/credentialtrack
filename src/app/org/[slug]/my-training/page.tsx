@@ -3,7 +3,9 @@ import { Suspense } from "react";
 import { OrgNav } from "@/components/org-nav";
 import { requireOrgPermission } from "@/server/authz/org-access";
 import { TRAINING_PAGE_PERMISSIONS } from "@/server/training/ui-permissions";
+import { listMyMaterials, type LearnerMaterial } from "@/server/training/materials";
 import { getMyTrainingData } from "@/server/training/views";
+import { fileTypeLabel, formatBytes } from "../_training/material-format";
 import { ActionForm } from "../_training/action-form";
 import { editHoursAction, logHoursAction, withdrawHoursAction } from "../_training/actions";
 import { Badge, Field, Section, formatDate, formatMinutes, listClass } from "../_training/ui";
@@ -29,6 +31,9 @@ async function MyTraining({ params }: { params: Promise<{ slug: string }> }) {
     `/org/${slug}/my-training`,
   );
   const items = await getMyTrainingData(access);
+  // Stage 9.6: only what RLS lets this learner see (app.learner_can_view_material). No links
+  // or keys here - "Open" checks access again every time.
+  const myMaterials = await listMyMaterials(access);
   const s = access.org.slug;
   const today = new Date().toISOString().slice(0, 10);
 
@@ -44,6 +49,8 @@ async function MyTraining({ params }: { params: Promise<{ slug: string }> }) {
       {items.length === 0 && (
         <p className="text-sm text-zinc-500">You are not enrolled in any cohort yet.</p>
       )}
+
+      <LearnerMaterials slug={s} materials={myMaterials} />
 
       {items.map((e) => (
         <Section
@@ -152,5 +159,51 @@ async function MyTraining({ params }: { params: Promise<{ slug: string }> }) {
         </Section>
       ))}
     </div>
+  );
+}
+
+/** Stage 9.6: the learning materials this learner may open, grouped by program. */
+function LearnerMaterials({ slug, materials }: { slug: string; materials: LearnerMaterial[] }) {
+  const byProgram = new Map<string, { name: string; items: LearnerMaterial[] }>();
+  for (const m of materials) {
+    const group = byProgram.get(m.programId) ?? { name: m.programName, items: [] };
+    group.items.push(m);
+    byProgram.set(m.programId, group);
+  }
+  return (
+    <Section title="Course materials">
+      {materials.length === 0 ? (
+        <p className="text-sm text-zinc-500">No materials are available to you yet.</p>
+      ) : (
+        [...byProgram.values()].map((group) => (
+          <div key={group.name} className="flex flex-col gap-2">
+            <h3 className="text-sm font-semibold">{group.name}</h3>
+            <ul className={listClass}>
+              {group.items.map((m) => (
+                <li key={m.id} className="flex flex-wrap items-start justify-between gap-4 p-3">
+                  <div>
+                    <p className="font-medium">{m.title}</p>
+                    <p className="text-xs text-zinc-500">
+                      {m.fileName} · {fileTypeLabel(m.mimeType)} · {formatBytes(m.sizeBytes)}
+                    </p>
+                    {m.description && (
+                      <p className="text-sm text-zinc-600 dark:text-zinc-400">{m.description}</p>
+                    )}
+                  </div>
+                  <a
+                    href={"/org/" + slug + "/materials/" + m.id + "/open"}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-sm underline"
+                  >
+                    Open
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
+      )}
+    </Section>
   );
 }

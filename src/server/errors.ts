@@ -16,7 +16,9 @@ export const ERROR_STATUS = {
   NOT_FOUND: 404,
   CONFLICT: 409,
   RULE_VIOLATION: 422,
+  RATE_LIMITED: 429,
   INTERNAL: 500,
+  UNAVAILABLE: 503,
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_STATUS;
@@ -80,6 +82,25 @@ export class RuleViolationError extends AppError {
   constructor(message = "That change is not allowed.", options?: AppErrorOptions) {
     super("RULE_VIOLATION", message, options);
     this.name = "RuleViolationError";
+  }
+}
+
+/** Too many requests in a short time (Stage 9.4 upload limits). */
+export class RateLimitedError extends AppError {
+  constructor(
+    message = "Too many requests. Please wait a moment and try again.",
+    options?: AppErrorOptions,
+  ) {
+    super("RATE_LIMITED", message, options);
+    this.name = "RateLimitedError";
+  }
+}
+
+/** A required service is turned off or not configured (e.g. file storage, Stage 9.4). */
+export class UnavailableError extends AppError {
+  constructor(message = "This feature is not available right now.", options?: AppErrorOptions) {
+    super("UNAVAILABLE", message, options);
+    this.name = "UnavailableError";
   }
 }
 
@@ -203,6 +224,16 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
   "Revoked completions cannot be changed": "Revoked completions cannot be changed.",
   "Completions of completed or withdrawn enrollments cannot be changed":
     "Completions of completed or withdrawn enrollments cannot be changed.",
+  // Stage 9.2: app.materials_guard() (drizzle/0018_materials.sql)
+  "A new material must start as a pending upload": "A new material must start as a pending upload.",
+  "Archived programs cannot receive new materials":
+    "Archived programs cannot receive new materials.",
+  "Archived courses cannot receive new materials": "Archived courses cannot receive new materials.",
+  "Archived modules cannot receive new materials": "Archived modules cannot receive new materials.",
+  "The organization's storage limit has been reached":
+    "Your organization's storage limit (2 GB) has been reached.",
+  "Rejected materials cannot be changed": "Rejected materials cannot be changed.",
+  "This material status change is not allowed": "This material status change is not allowed.",
 };
 
 /**

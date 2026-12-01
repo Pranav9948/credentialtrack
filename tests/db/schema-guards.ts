@@ -148,6 +148,9 @@ export const FK_INDEX_ALLOWLIST: Readonly<Record<string, string>> = {
     "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
   completions_revoked_by_user_id_users_id_fk:
     "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 9.2
+  materials_uploaded_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
 };
 
 /** True if a valid, non-partial index starts with exactly the FK's columns (any order). */
@@ -507,6 +510,28 @@ export const EXPECTED_INDEXES: readonly ExpectedIndex[] = [
     unique: true,
     predicate: "((kind = 'module'::requirement_kind) AND (status = 'active'::completion_status))",
     usedBy: "at most one active completion per enrollment and module",
+  },
+  // Stage 9.2: materials
+  {
+    table: "materials",
+    name: "materials_program_course_idx",
+    columns: ["organization_id", "program_id", "course_id"],
+    unique: false,
+    usedBy: "covers materials_course_fk; a course's materials; the storage quota sum",
+  },
+  {
+    table: "materials",
+    name: "materials_course_module_idx",
+    columns: ["organization_id", "course_id", "module_id"],
+    unique: false,
+    usedBy: "covers materials_module_fk; a module's materials",
+  },
+  {
+    table: "materials",
+    name: "materials_storage_key_key",
+    columns: ["storage_key"],
+    unique: true,
+    usedBy: "every stored file belongs to exactly one material",
   },
 ];
 

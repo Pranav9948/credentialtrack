@@ -50,3 +50,6 @@ next-env.d.ts
 
 # test reports
 /vitest-report.json
+
+# Local file storage (Stage 9.3, FILE_STORAGE_DRIVER=local) - uploaded files, never committed
+/.data/

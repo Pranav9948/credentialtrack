@@ -55,6 +55,8 @@ const ACTIONS: Record<keyof typeof TRAINING_ACTION_PERMISSIONS, MemberRole[]> = 
   logHours: ["learner"],
   editHours: ["learner"],
   withdrawHours: ["learner"],
+  updateMaterial: MANAGERS,
+  archiveMaterial: MANAGERS,
 };
 
 describe("training page permissions", () => {

@@ -54,6 +54,9 @@ export const TRAINING_ACTION_PERMISSIONS = {
   logHours: "hours:submit-own",
   editHours: "hours:submit-own",
   withdrawHours: "hours:submit-own",
+  // Stage 9.6: learning materials (uploads and replacements go through the 9.4 API routes).
+  updateMaterial: "programs:manage",
+  archiveMaterial: "programs:manage",
 } as const satisfies Record<string, Permission>;
 
 export type TrainingAction = keyof typeof TRAINING_ACTION_PERMISSIONS;

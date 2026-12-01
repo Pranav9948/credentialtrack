@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { OrgNav } from "@/components/org-nav";
 import { requireOrgPermission } from "@/server/authz/org-access";
 import { TRAINING_PAGE_PERMISSIONS } from "@/server/training/ui-permissions";
+import { listCourseMaterials } from "@/server/training/materials";
 import { getCoursePageData } from "@/server/training/views";
 import { ActionForm, MoveButtons } from "../../_training/action-form";
 import {
@@ -13,6 +14,7 @@ import {
   updateCourseAction,
   updateModuleAction,
 } from "../../_training/actions";
+import { MaterialsSection } from "../../_training/materials-section";
 import { Badge, Field, Section, listClass, orNotFound } from "../../_training/ui";
 
 export const metadata = { title: "Course" };
@@ -39,6 +41,8 @@ async function CourseDetail({ params }: { params: Promise<{ slug: string; course
   );
   const s = access.org.slug;
   const archived = course.status === "archived";
+  // Stage 9.6: never a storage key or a link; "Open" goes through the checked open route.
+  const courseMaterials = await listCourseMaterials(access, course.id);
 
   return (
     <div className="flex flex-col gap-8">
@@ -142,6 +146,16 @@ async function CourseDetail({ params }: { params: Promise<{ slug: string; course
           <p className="text-sm text-zinc-500">Unarchive this course to add modules.</p>
         )}
       </Section>
+
+      <MaterialsSection
+        slug={s}
+        courseId={course.id}
+        materials={courseMaterials}
+        modules={modules.filter((m) => m.status === "active")}
+        moduleNames={new Map(modules.map((m) => [m.id, m.name]))}
+        canManage={canManage}
+        courseArchived={archived}
+      />
 
       {canManage && (
         <Section title="Edit course">

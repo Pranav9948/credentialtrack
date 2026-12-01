@@ -32,6 +32,7 @@ import {
   recordCompletionSchema,
   revokeCompletion,
 } from "@/server/training/completions";
+import { archiveMaterial, updateMaterial, updateMaterialSchema } from "@/server/training/materials";
 import { directionSchema } from "@/server/training/ordering";
 import { assignTrainer, assignTrainerSchema, removeTrainer } from "@/server/training/trainers";
 import {
@@ -139,6 +140,8 @@ const FORBIDDEN: Record<TrainingAction, string> = {
   logHours: "Only learners can log their own hours.",
   editHours: "Only learners can change their own hours.",
   withdrawHours: "Only learners can withdraw their own hours.",
+  updateMaterial: "You do not have permission to manage materials.",
+  archiveMaterial: "You do not have permission to manage materials.",
 };
 
 function fromZod(error: z.ZodError): TrainingFormState {
@@ -809,6 +812,48 @@ export async function withdrawHoursAction(
     async (actor) => {
       await withdrawMyHours(actor, entryId);
       return "Entry withdrawn.";
+    },
+  );
+}
+
+// ------------------------------------------------------------------- materials (Stage 9.6)
+// Title/description and archiving. Uploads and replacements need the browser to send the file
+// straight to storage, so they use the API routes (src/app/api/v1/orgs/[slug]/materials).
+
+export async function updateMaterialAction(
+  slug: string,
+  materialId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "updateMaterial",
+    [materialId],
+    () =>
+      updateMaterialSchema.safeParse({
+        title: text(fd, "title"),
+        description: text(fd, "description"),
+      }),
+    async (actor, input) => {
+      await updateMaterial(actor, materialId, input);
+      return "Material saved.";
+    },
+  );
+}
+
+export async function archiveMaterialAction(
+  slug: string,
+  materialId: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "archiveMaterial",
+    [materialId],
+    () => z.object({}).safeParse({}),
+    async (actor) => {
+      await archiveMaterial(actor, materialId);
+      return "Material archived. Learners can no longer open it.";
     },
   );
 }

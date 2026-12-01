@@ -17,8 +17,9 @@ export async function orNotFound<T>(promise: Promise<T>): Promise<T> {
   }
 }
 
-export const inputClass =
-  "rounded-md border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900";
+import { inputClass } from "./ui-classes";
+
+export { inputClass };
 export const listClass =
   "divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800";
 
