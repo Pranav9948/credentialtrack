@@ -20,7 +20,12 @@ export const REVIEW_SORT_OPTIONS: { value: ReviewQueueSort; label: string }[] = 
 ];
 
 /** The query string for a review-queue view (defaults left out, so URLs stay short). */
-export function reviewQueueHref(base: string, q: ReviewQueueQuery, page = q.page): string {
+export function reviewQueueHref(
+  base: string,
+  // The page never sends pageSize (it always uses the default), so links do not carry it.
+  q: Pick<ReviewQueueQuery, "status" | "category" | "assigned" | "sort" | "dir" | "page">,
+  page = q.page,
+): string {
   const p = new URLSearchParams();
   if (q.status !== "submitted") p.set("status", q.status);
   if (q.category) p.set("category", q.category);

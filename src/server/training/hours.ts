@@ -479,7 +479,10 @@ export const REVIEW_QUEUE_SORTS = [
 ] as const;
 export type ReviewQueueSort = (typeof REVIEW_QUEUE_SORTS)[number];
 export const REVIEW_QUEUE_STATUSES = [...HOUR_ENTRY_STATUSES, "all"] as const;
+/** Default page size (the review page always uses it). */
 export const REVIEW_QUEUE_PAGE_SIZE = 50;
+/** Largest page size a client may ask for (API `pageSize`, Stage 10.8). */
+export const REVIEW_QUEUE_MAX_PAGE_SIZE = 100;
 
 const blankToUndefined = (v: unknown) => (v === "" ? undefined : v);
 
@@ -519,6 +522,18 @@ export const reviewQueueQuerySchema = z
         .max(1000, { message: "Page must be 1000 or less." })
         .default(1),
     ),
+    /** Entries per page: 1 to REVIEW_QUEUE_MAX_PAGE_SIZE (default REVIEW_QUEUE_PAGE_SIZE). */
+    pageSize: z.preprocess(
+      blankToUndefined,
+      z.coerce
+        .number({ message: "Page size must be a number." })
+        .int({ message: "Page size must be a whole number." })
+        .min(1, { message: "Page size must be 1 or more." })
+        .max(REVIEW_QUEUE_MAX_PAGE_SIZE, {
+          message: `Page size must be ${REVIEW_QUEUE_MAX_PAGE_SIZE} or less.`,
+        })
+        .default(REVIEW_QUEUE_PAGE_SIZE),
+    ),
   })
   .strict();
 export type ReviewQueueQuery = z.infer<typeof reviewQueueQuerySchema>;
@@ -527,7 +542,9 @@ export interface ReviewQueuePage {
   entries: StaffHourEntry[];
   query: ReviewQueueQuery;
   page: number;
+  pageSize: number;
   hasNext: boolean;
+  hasPrevious: boolean;
 }
 
 /**
@@ -537,7 +554,8 @@ export interface ReviewQueuePage {
  * (reviewHours); this only lists.
  */
 export async function listReviewQueue(
-  actor: OrgAccess,
+  // The page passes its OrgAccess; the API its verified user, organization and role.
+  actor: OrgActor & { role: OrgAccess["role"] },
   cohortId: string,
   input: unknown,
 ): Promise<ReviewQueuePage> {
@@ -573,13 +591,16 @@ export async function listReviewQueue(
         ),
       )
       .orderBy(...primary, dir(hourEntries.createdAt), dir(hourEntries.id))
-      .limit(REVIEW_QUEUE_PAGE_SIZE + 1)
-      .offset((q.page - 1) * REVIEW_QUEUE_PAGE_SIZE);
+      // One row more than the page tells us whether there is a next page (no count query).
+      .limit(q.pageSize + 1)
+      .offset((q.page - 1) * q.pageSize);
     return {
-      entries: rows.slice(0, REVIEW_QUEUE_PAGE_SIZE).map(toStaff),
+      entries: rows.slice(0, q.pageSize).map(toStaff),
       query: q,
       page: q.page,
-      hasNext: rows.length > REVIEW_QUEUE_PAGE_SIZE,
+      pageSize: q.pageSize,
+      hasNext: rows.length > q.pageSize,
+      hasPrevious: q.page > 1,
     };
   });
 }

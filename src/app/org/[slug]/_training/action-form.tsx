@@ -2,6 +2,7 @@
 
 import { useActionState, type ReactNode } from "react";
 import type { TrainingFormState } from "./actions";
+import { submitButtonState } from "./action-form-state";
 
 const idle: TrainingFormState = { status: "idle" };
 const styles = {
@@ -58,7 +59,7 @@ export function ActionForm({
   children?: ReactNode;
 }) {
   const [state, formAction, pending] = useActionState(action, idle);
-  const done = lockAfterSuccess && state.status === "success";
+  const button = submitButtonState(state, pending, lockAfterSuccess, submitLabel);
   const extra = Object.entries(state.fieldErrors ?? {}).filter(([, m]) => m !== state.message);
   return (
     <form
@@ -70,8 +71,8 @@ export function ActionForm({
     >
       {children}
       <div>
-        <button type="submit" disabled={pending || done} className={styles[variant]}>
-          {pending ? "Working…" : done ? "Done" : submitLabel}
+        <button type="submit" disabled={button.disabled} className={styles[variant]}>
+          {button.label}
         </button>
       </div>
       {state.message && (

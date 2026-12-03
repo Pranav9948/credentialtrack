@@ -105,11 +105,21 @@ export class ApiResult<T> {
   constructor(
     readonly status: number,
     readonly data: T,
+    /** Optional extra information next to `data` (e.g. paging), sent as `meta`. */
+    readonly meta?: Record<string, unknown>,
   ) {}
 }
 
 export function withStatus<T>(status: number, data: T): ApiResult<T> {
   return new ApiResult(status, data);
+}
+
+/**
+ * Stage 10.8: 200 with `{ data, meta }` - for lists that page (meta = paging details). `data`
+ * keeps the same shape as before, so existing clients are unaffected.
+ */
+export function withMeta<T>(data: T, meta: Record<string, unknown>): ApiResult<T> {
+  return new ApiResult(200, data, meta);
 }
 
 /** Next.js route handler signature (params is a Promise in Next.js 15+). */
@@ -239,7 +249,10 @@ export function apiRoute<
         params,
       });
       status = result instanceof ApiResult ? result.status : 200;
-      payload = { data: (result instanceof ApiResult ? result.data : result) ?? null };
+      payload = {
+        data: (result instanceof ApiResult ? result.data : result) ?? null,
+        ...(result instanceof ApiResult && result.meta ? { meta: result.meta } : {}),
+      };
     } catch (error) {
       failure = error;
       const response = toErrorResponse(error, requestId);
