@@ -1,5 +1,5 @@
-# Continuous Integration: runs automatically on every push to main and on every pull request.
-# If any step fails, the run is marked red (❌) on GitHub.
+# Continuous Integration: runs automatically on every push to main and on every pull request
+# that targets main. If any step fails, the run is marked red (❌) on GitHub. CI never deploys.
 
 name: CI
 
@@ -7,6 +7,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
 
 # Cancel an older run on the same branch when a newer commit is pushed.
 concurrency:
