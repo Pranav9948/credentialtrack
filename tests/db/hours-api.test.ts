@@ -186,6 +186,11 @@ describe.skipIf(!hasTestDatabase)("hour entries API (real database)", () => {
       ENR[learner.id] = res.body.data.id;
     };
     for (const l of LEARNERS) await enrolVia(U.coordinator, COHORT.a, l);
+    // Stage 10.3: assessors review only as active trainers of the cohort.
+    await admin.query(
+      "INSERT INTO cohort_trainers (organization_id, cohort_id, user_id) VALUES ($1, $2, $3)",
+      [A.id, COHORT.a, U.assessor.id],
+    );
     await enrolVia(B_COORD, COHORT.b, B_LEARNER, B.slug);
     await enrolVia(S_COORD, COHORT.s, S_LEARNER, S.slug);
     bEntry = (await logHours(B_LEARNER, ENR[B_LEARNER.id], good(), B.slug)).body.data.id;
@@ -211,12 +216,17 @@ describe.skipIf(!hasTestDatabase)("hour entries API (real database)", () => {
       expect(Object.keys(e).sort()).toEqual(
         [
           "activityDate",
+          "assignedReviewerUserId",
+          "category",
           "description",
           "enrollmentId",
           "id",
           "learnerUserId",
           "minutes",
           "reviewNote",
+          "revocationReason",
+          "revokedAt",
+          "revokedByUserId",
           "reviewedAt",
           "reviewedByUserId",
           "status",
@@ -236,7 +246,14 @@ describe.skipIf(!hasTestDatabase)("hour entries API (real database)", () => {
         {
           action: "hours.submitted",
           actor_user_id: l.id,
-          details: { entryId: e.id, enrollmentId: ENR[l.id], learnerUserId: l.id, minutes: 90 },
+          details: {
+            entryId: e.id,
+            enrollmentId: ENR[l.id],
+            learnerUserId: l.id,
+            minutes: 90,
+            category: "other",
+            reviewerUserId: null,
+          },
         },
       ]);
       expect(JSON.stringify(events)).not.toContain("medication");
@@ -279,13 +296,16 @@ describe.skipIf(!hasTestDatabase)("hour entries API (real database)", () => {
         enrollmentId: ENR[l.id],
         learnerUserId: l.id,
         minutes: 75,
+        category: "other",
         fields: ["minutes", "description"],
       });
       expect((await edit(LEARNERS[3], id, { minutes: 5 })).status).toBe(404); // not theirs
       await approve(U.coordinator, id);
       const late = await edit(l, id, { minutes: 5 });
       expect(late.status).toBe(422);
-      expect(late.body.error.message).toBe("Only submitted hour entries can be changed.");
+      expect(late.body.error.message).toBe(
+        "This entry has already been reviewed or withdrawn, so it can no longer be changed. Refresh the page to see its current status.",
+      );
       expect((await withdraw(l, id)).status).toBe(422);
     });
 

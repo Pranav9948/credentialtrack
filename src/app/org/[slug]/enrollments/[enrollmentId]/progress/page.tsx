@@ -86,6 +86,12 @@ async function LearnerProgress({
       <Section title="Progress">
         <ProgressBar progress={enrollment.progress} />
         <HoursSummary {...enrollment.hours} />
+        <Link
+          href={`/org/${s}/enrollments/${enrollment.enrollmentId}/hours`}
+          className="text-sm underline"
+        >
+          Approved hours ledger →
+        </Link>
       </Section>
 
       <Section title="Requirements">

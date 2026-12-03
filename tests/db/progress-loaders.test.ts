@@ -425,7 +425,13 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
         moduleId: r.module_id,
         status: r.status,
       }));
-      expect(learner.progress).toEqual(calc.calculateProgress(reqs, h, done));
+      // The independent query has no ORDER BY (row order is not defined), so compare the items
+      // by requirement id; the loader's display order is covered by the other tests.
+      const byId = (p: ReturnType<typeof calc.calculateProgress>) => ({
+        ...p,
+        items: [...p.items].sort((a, b) => a.requirementId.localeCompare(b.requirementId)),
+      });
+      expect(byId(learner.progress)).toEqual(byId(calc.calculateProgress(reqs, h, done)));
     }
   });
 

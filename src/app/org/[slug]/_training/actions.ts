@@ -53,6 +53,10 @@ import {
 } from "@/server/training/enrollments";
 import {
   approveSchema,
+  assignReviewer,
+  assignReviewerSchema,
+  revokeApproval,
+  revokeApprovalSchema,
   editHoursSchema,
   editMyHours,
   logHours,
@@ -69,6 +73,10 @@ import {
 } from "@/server/training/programs";
 import { TRAINING_ACTION_PERMISSIONS, type TrainingAction } from "@/server/training/ui-permissions";
 import { requestProgressRefresh } from "@/server/realtime/publisher";
+import { formatMinutes } from "./format";
+
+/** Stage 10.8: who an hours message is about (never more than the reviewer already sees). */
+const learnerName = (e: { learner: { name: string } | null }) => e.learner?.name || "the learner";
 
 /**
  * Actions that change cohort progress (Stage 8.7): after they succeed, a live-progress refresh
@@ -140,6 +148,8 @@ const FORBIDDEN: Record<TrainingAction, string> = {
   logHours: "Only learners can log their own hours.",
   editHours: "Only learners can change their own hours.",
   withdrawHours: "Only learners can withdraw their own hours.",
+  assignReviewer: "Only coordinators, admins and owners can assign reviewers.",
+  revokeApproval: "Only coordinators, admins and owners can revoke approvals.",
   updateMaterial: "You do not have permission to manage materials.",
   archiveMaterial: "You do not have permission to manage materials.",
 };
@@ -728,8 +738,8 @@ export async function approveHoursAction(
     [entryId],
     () => approveSchema.safeParse({ note: text(fd, "note") }),
     async (actor, input) => {
-      await reviewHours(actor, entryId, "approved", input.note ?? null);
-      return "Hours approved.";
+      const e = await reviewHours(actor, entryId, "approved", input.note ?? null);
+      return `Approved ${formatMinutes(e.minutes)} for ${learnerName(e)}. These hours now count toward progress.`;
     },
   );
 }
@@ -746,8 +756,8 @@ export async function rejectHoursAction(
     [entryId],
     () => rejectSchema.safeParse({ note: text(fd, "note") ?? "" }),
     async (actor, input) => {
-      await reviewHours(actor, entryId, "rejected", input.note);
-      return "Hours rejected.";
+      const e = await reviewHours(actor, entryId, "rejected", input.note);
+      return `Rejected ${formatMinutes(e.minutes)} for ${learnerName(e)}. The learner can see your reason.`;
     },
   );
 }
@@ -769,10 +779,12 @@ export async function logHoursAction(
         activityDate: text(fd, "activityDate"),
         minutes: num(fd, "minutes"),
         description: text(fd, "description"),
+        category: text(fd, "category") || undefined,
+        reviewerUserId: text(fd, "reviewerUserId") || undefined,
       }),
     async (actor, input) => {
-      await logHours(actor, enrollmentId, input);
-      return "Hours submitted for review.";
+      const e = await logHours(actor, enrollmentId, input);
+      return `Submitted ${formatMinutes(e.minutes)} for review. You can edit or withdraw it until it is reviewed.`;
     },
   );
 }
@@ -792,10 +804,11 @@ export async function editHoursAction(
         activityDate: text(fd, "activityDate") || undefined,
         minutes: num(fd, "minutes"),
         description: text(fd, "description"),
+        category: text(fd, "category") || undefined,
       }),
     async (actor, input) => {
       await editMyHours(actor, entryId, input);
-      return "Entry saved.";
+      return "Changes saved. The entry is still waiting for review.";
     },
   );
 }
@@ -811,7 +824,7 @@ export async function withdrawHoursAction(
     () => z.object({}).safeParse({}),
     async (actor) => {
       await withdrawMyHours(actor, entryId);
-      return "Entry withdrawn.";
+      return "Entry withdrawn. It will not be reviewed and does not count.";
     },
   );
 }
@@ -854,6 +867,50 @@ export async function archiveMaterialAction(
     async (actor) => {
       await archiveMaterial(actor, materialId);
       return "Material archived. Learners can no longer open it.";
+    },
+  );
+}
+
+// ------------------------------------------------------------- hours: reviewers (Stage 10.4)
+
+/** Coordinators and above (re)assign the reviewer of a submitted entry ("" = unassigned). */
+export async function assignReviewerAction(
+  slug: string,
+  entryId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "assignReviewer",
+    [entryId],
+    () => assignReviewerSchema.safeParse({ reviewerUserId: text(fd, "reviewerUserId") || null }),
+    async (actor, input) => {
+      const entry = await assignReviewer(actor, entryId, input.reviewerUserId);
+      return entry.reviewer
+        ? `Assigned to ${entry.reviewer.name || "the trainer"}.`
+        : "Reviewer cleared.";
+    },
+  );
+}
+
+// ------------------------------------------------------- hours: revoking (Stage 10.5)
+
+/** Owner/admin/coordinator take back an approval (a reason is required). */
+export async function revokeApprovalAction(
+  slug: string,
+  entryId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "revokeApproval",
+    [entryId],
+    () => revokeApprovalSchema.safeParse({ reason: text(fd, "reason") ?? "" }),
+    async (actor, input) => {
+      const e = await revokeApproval(actor, entryId, input.reason);
+      return `Approval revoked for ${learnerName(e)} (${formatMinutes(e.minutes)}). These hours no longer count; the entry stays in the history.`;
     },
   );
 }

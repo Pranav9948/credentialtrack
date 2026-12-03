@@ -18,6 +18,6 @@ describe("Staff link in the organization navigation", () => {
   });
 
   it("learners do not see Staff (or Members or Settings)", () => {
-    expect(keys("learner")).toEqual(["overview", "my-training", "my-progress"]);
+    expect(keys("learner")).toEqual(["overview", "my-training", "my-progress", "my-hours"]);
   });
 });

@@ -52,7 +52,9 @@ describe.skipIf(!hasTestDatabase)("hour entries: RLS, rules and lock order (app 
 
   const logSql = `INSERT INTO hour_entries (organization_id, enrollment_id, learner_user_id, activity_date, minutes, description)
                   VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`;
-  const editSql = "SELECT app.hours_edit($1, $2, $3::date, $4::integer, $5::text) AS id";
+  // Stage 10.2: hours_edit gained a category argument (NULL = keep the current one).
+  const editSql =
+    "SELECT app.hours_edit($1, $2, $3::date, $4::integer, $5::text, NULL::public.hour_category) AS id";
   const withdrawSql = "SELECT app.hours_withdraw($1, $2) AS id";
   const reviewSql = "SELECT app.hours_review($1, $2, $3::public.hour_entry_status, $4::text) AS id";
 
@@ -122,6 +124,14 @@ describe.skipIf(!hasTestDatabase)("hour entries: RLS, rules and lock order (app 
         status === "completed" ? "active" : status,
       ],
     );
+    // Stage 10.3: assessors review only as active trainers of the cohort - the fixture assessor
+    // trains every cohort of A (tests/db/hours-review-permissions.test.ts covers the refusals).
+    if (orgId === A.id && status !== "cancelled") {
+      await admin.query(
+        "INSERT INTO cohort_trainers (organization_id, cohort_id, user_id) VALUES ($1, $2, $3)",
+        [orgId, id, S.assessor.id],
+      );
+    }
     if (status === "completed")
       await admin.query("UPDATE cohorts SET status = 'completed' WHERE id = $1", [id]);
     return id;
@@ -196,6 +206,11 @@ describe.skipIf(!hasTestDatabase)("hour entries: RLS, rules and lock order (app 
       "UPDATE memberships SET role = 'assessor' WHERE organization_id = $1 AND user_id = $2",
       [A.id, LP.id],
     );
+    // ...and trains the cohort (Stage 10.3), so it can review OTHER learners' entries there.
+    await admin.query(
+      "INSERT INTO cohort_trainers (organization_id, cohort_id, user_id) VALUES ($1, $2, $3)",
+      [A.id, C.active, LP.id],
+    );
     await commitAs(coordA, (db) =>
       db.query("UPDATE enrollments SET status = 'withdrawn' WHERE id = $1", [E.lw]),
     );
@@ -254,9 +269,12 @@ describe.skipIf(!hasTestDatabase)("hour entries: RLS, rules and lock order (app 
       expect(await tablePrivileges("credentialtrack_rls", "hour_entries")).toEqual(["SELECT"]);
       expect(await updatableColumns("credentialtrack_rls", "hour_entries")).toEqual([
         "activity_date",
+        "assigned_reviewer_user_id",
+        "category",
         "description",
         "minutes",
         "review_note",
+        "revocation_reason",
         "status",
       ]);
       expect(await updatableColumns("credentialtrack_rls", "cohorts")).toEqual(["status"]);
@@ -298,7 +316,7 @@ describe.skipIf(!hasTestDatabase)("hour entries: RLS, rules and lock order (app 
       for (const fn of [
         "app.learner_can_view_hours(uuid, uuid)",
         "app.learner_can_log_hours(uuid, uuid)",
-        "app.hours_edit(uuid, uuid, date, integer, text)",
+        "app.hours_edit(uuid, uuid, date, integer, text, public.hour_category)",
         "app.hours_withdraw(uuid, uuid)",
         "app.hours_review(uuid, uuid, public.hour_entry_status, text)",
       ]) {
@@ -515,6 +533,7 @@ describe.skipIf(!hasTestDatabase)("hour entries: RLS, rules and lock order (app 
           enrollmentId: E.l2,
           learnerUserId: L2.id,
           minutes: 90,
+          category: "other",
           fields: ["minutes", "description"],
         });
         expect(JSON.stringify(audit.rows)).not.toContain("New text");

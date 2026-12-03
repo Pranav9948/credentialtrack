@@ -134,6 +134,48 @@
       "when": 1796148893419,
       "tag": "0018_materials",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796193118097,
+      "tag": "0019_hour_categories",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796193421392,
+      "tag": "0020_hours_review_trainers",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796194713873,
+      "tag": "0021_hour_reviewers",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796195901332,
+      "tag": "0022_revoke_hour_approvals",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796197530856,
+      "tag": "0023_hour_reviewer_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796199941400,
+      "tag": "0024_hours_audit_history",
+      "breakpoints": true
     }
   ]
 }

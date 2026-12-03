@@ -35,6 +35,8 @@ const EXPECTED: Record<Permission, [boolean, boolean, boolean, boolean, boolean]
   "reports:view": [true, true, true, false, false],
   "hours:submit-own": [false, false, false, false, true],
   "records:view-own": [false, false, false, false, true],
+  // Stage 10.7: the audit log (same as RLS on audit_events).
+  "audit:view": [true, true, false, false, false],
 };
 
 const ROLE_ORDER: MemberRole[] = ["owner", "admin", "coordinator", "assessor", "learner"];

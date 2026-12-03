@@ -214,6 +214,8 @@ export const auditEvents = pgTable(
   },
   (t) => [
     index("audit_events_organization_created_idx").on(t.organizationId, t.createdAt),
+    // Stage 10.7: per-entry history (app.hours_entry_history / app.my_hours_entry_history).
+    index("audit_events_target_idx").on(t.organizationId, t.targetType, t.targetId),
     check(
       "audit_events_action_format",
       sql`char_length(${t.action}) <= 100 AND ${t.action} ~ '^[a-z]+(\\.[a-z_]+)+$'`,
@@ -617,9 +619,30 @@ export const enrollments = pgTable(
 // app.hours_withdraw, app.hours_review in drizzle/0009_hour_entries.sql): the app role has no
 // UPDATE privilege, so every change takes its locks in the documented order.
 
-export const HOUR_ENTRY_STATUSES = ["submitted", "approved", "rejected", "withdrawn"] as const;
+// "revoked" (Stage 10.5): an approval taken back by owner/admin/coordinator - kept as history,
+// never counted. Checks compare status::text = 'revoked' (0022 adds the value and uses it in the
+// same migration transaction, where PostgreSQL does not allow the new enum literal yet).
+export const HOUR_ENTRY_STATUSES = [
+  "submitted",
+  "approved",
+  "rejected",
+  "withdrawn",
+  "revoked",
+] as const;
 export type HourEntryStatus = (typeof HOUR_ENTRY_STATUSES)[number];
 export const hourEntryStatus = pgEnum("hour_entry_status", HOUR_ENTRY_STATUSES);
+
+// Stage 10.2: what kind of training time it was. Fixed list (no category-specific requirements).
+// Changeable only while the entry is submitted, by the learner (drizzle/0019_hour_categories.sql).
+export const HOUR_CATEGORIES = [
+  "classroom",
+  "practical",
+  "online",
+  "supervised_placement",
+  "other",
+] as const;
+export type HourCategory = (typeof HOUR_CATEGORIES)[number];
+export const hourCategory = pgEnum("hour_category", HOUR_CATEGORIES);
 
 export const hourEntries = pgTable(
   "hour_entries",
@@ -633,6 +656,16 @@ export const hourEntries = pgTable(
     minutes: integer("minutes").notNull(),
     description: text("description").notNull(),
     status: hourEntryStatus("status").notNull().default("submitted"),
+    /** Stage 10.2. Existing entries became "other" when the column was added. */
+    category: hourCategory("category").notNull().default("other"),
+    /**
+     * Stage 10.4: the trainer the learner asked to review it (optional; reassignable by
+     * coordinators and above). Must be an ACTIVE trainer of the entry's cohort when set; shown
+     * as unassigned once that assignment ends. It does NOT limit who may review.
+     */
+    assignedReviewerUserId: uuid("assigned_reviewer_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     /** reviewed_* and withdrawn_at: set by app.hour_entries_guard() only. */
     reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
     reviewedByUserId: uuid("reviewed_by_user_id").references(() => users.id, {
@@ -640,6 +673,15 @@ export const hourEntries = pgTable(
     }),
     reviewNote: text("review_note"),
     withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+    /**
+     * Stage 10.5: revoking an approval. Set by the guard (who, when); the reason is required.
+     * The approval (reviewed_*, review_note) stays as history.
+     */
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedByUserId: uuid("revoked_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    revocationReason: text("revocation_reason"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -669,7 +711,17 @@ export const hourEntries = pgTable(
        OR (${t.status} = 'rejected' AND ${t.reviewedAt} IS NOT NULL AND ${t.withdrawnAt} IS NULL
             AND ${t.reviewNote} IS NOT NULL AND btrim(${t.reviewNote}) <> '')
        OR (${t.status} = 'withdrawn' AND ${t.withdrawnAt} IS NOT NULL AND ${t.reviewedAt} IS NULL
-            AND ${t.reviewedByUserId} IS NULL AND ${t.reviewNote} IS NULL)`,
+            AND ${t.reviewedByUserId} IS NULL AND ${t.reviewNote} IS NULL)
+       OR (${t.status}::text = 'revoked' AND ${t.reviewedAt} IS NOT NULL AND ${t.withdrawnAt} IS NULL)`,
+    ),
+    // Stage 10.5: revoked exactly when revoked_at is set, always with a non-empty reason.
+    check(
+      "hour_entries_revocation",
+      sql`(${t.status}::text <> 'revoked' AND ${t.revokedAt} IS NULL AND ${t.revokedByUserId} IS NULL
+            AND ${t.revocationReason} IS NULL)
+       OR (${t.status}::text = 'revoked' AND ${t.revokedAt} IS NOT NULL
+            AND ${t.revocationReason} IS NOT NULL AND ${t.revocationReason} ~ '[^[:space:]]'
+            AND char_length(${t.revocationReason}) <= 1000)`,
     ),
     // Nobody reviews their own hours (also refused by the guard).
     check(

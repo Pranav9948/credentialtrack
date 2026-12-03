@@ -56,7 +56,7 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "programs",
       "users",
     ]);
-    expect(catalog.foreignKeys).toHaveLength(39);
+    expect(catalog.foreignKeys).toHaveLength(41);
     expect(catalog.indexes.length).toBeGreaterThanOrEqual(28);
   });
 

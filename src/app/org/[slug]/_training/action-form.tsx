@@ -41,6 +41,7 @@ export function ActionForm({
   variant = "primary",
   confirmText,
   className = "flex flex-col gap-3",
+  lockAfterSuccess = false,
   children,
 }: {
   action: (prev: TrainingFormState, formData: FormData) => Promise<TrainingFormState>;
@@ -48,9 +49,16 @@ export function ActionForm({
   variant?: keyof typeof styles;
   confirmText?: string;
   className?: string;
+  /**
+   * Stage 10.8: keep the button disabled after a success (approve / reject / revoke), so a
+   * second click before the page refreshes cannot send the same decision again. The server and
+   * the database still refuse a second decision on their own.
+   */
+  lockAfterSuccess?: boolean;
   children?: ReactNode;
 }) {
   const [state, formAction, pending] = useActionState(action, idle);
+  const done = lockAfterSuccess && state.status === "success";
   const extra = Object.entries(state.fieldErrors ?? {}).filter(([, m]) => m !== state.message);
   return (
     <form
@@ -62,8 +70,8 @@ export function ActionForm({
     >
       {children}
       <div>
-        <button type="submit" disabled={pending} className={styles[variant]}>
-          {pending ? "Working…" : submitLabel}
+        <button type="submit" disabled={pending || done} className={styles[variant]}>
+          {pending ? "Working…" : done ? "Done" : submitLabel}
         </button>
       </div>
       {state.message && (

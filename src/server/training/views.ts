@@ -11,11 +11,14 @@ import {
   type MyEnrollment,
 } from "./enrollments";
 import {
-  listCohortHours,
+  cohortHourTotals,
   listMyHours,
-  totalsOf,
+  listReviewQueue,
+  listReviewerOptions,
   type HourEntry,
+  type ReviewQueueQuery,
   type HourTotals,
+  type ReviewerOption,
   type StaffHourEntry,
 } from "./hours";
 import { getProgram, type Program } from "./programs";
@@ -136,38 +139,61 @@ export interface LearnerTotals extends HourTotals {
 export interface HoursReviewData {
   cohort: Cohort;
   program: Program;
-  /** Submitted entries waiting for review, oldest first. */
+  /**
+   * Stage 10.8: ONE page of the cohort's hours, filtered and sorted in the database (default:
+   * submitted, oldest submission first). Approved, rejected, withdrawn and revoked entries are
+   * reached with the status filter.
+   */
   queue: StaffHourEntry[];
-  /** Approved and rejected entries, most recently reviewed first. */
-  reviewed: StaffHourEntry[];
-  /** Per enrollment: approved and pending (submitted) minutes. */
+  /** The validated filters and sort actually used. */
+  query: ReviewQueueQuery;
+  page: number;
+  hasNext: boolean;
+  /** Stage 10.4: the list is filtered to entries assigned to the caller. */
+  assignedToMe: boolean;
+  /** Per enrollment: approved and pending (submitted) minutes - whatever the filters. */
   totals: LearnerTotals[];
   cohortTotals: HourTotals;
 }
 
+/** The hours review page. `query`: the review queue filters (reviewQueueQuerySchema). */
 export async function getHoursReviewData(
   actor: OrgAccess,
   cohortId: string,
+  query: unknown = {},
 ): Promise<HoursReviewData> {
   const cohort = await getCohort(actor, validId(cohortId, "Cohort"));
-  const [program, enrollments, queue, approved, rejected] = await Promise.all([
+  const [program, enrollments, page, sums] = await Promise.all([
     getProgram(actor, cohort.programId),
     listCohortEnrollments(actor, cohortId),
-    listCohortHours(actor, cohortId, "submitted"),
-    listCohortHours(actor, cohortId, "approved"),
-    listCohortHours(actor, cohortId, "rejected"),
+    listReviewQueue(actor, cohortId, query),
+    cohortHourTotals(actor, cohortId),
   ]);
-  const counted = [...queue, ...approved];
+  const none: HourTotals = { approvedMinutes: 0, pendingMinutes: 0 };
   const totals = enrollments.map((e) => ({
     enrollmentId: e.id,
     learner: e.learner,
     status: e.status,
-    ...totalsOf(counted.filter((h) => h.enrollmentId === e.id)),
+    ...(sums.get(e.id) ?? none),
   }));
-  const reviewed = [...approved, ...rejected].sort(
-    (a, b) => (b.reviewedAt?.getTime() ?? 0) - (a.reviewedAt?.getTime() ?? 0),
+  const cohortTotals = [...sums.values()].reduce(
+    (t, x) => ({
+      approvedMinutes: t.approvedMinutes + x.approvedMinutes,
+      pendingMinutes: t.pendingMinutes + x.pendingMinutes,
+    }),
+    none,
   );
-  return { cohort, program, queue, reviewed, totals, cohortTotals: totalsOf(counted) };
+  return {
+    cohort,
+    program,
+    queue: page.entries,
+    query: page.query,
+    page: page.page,
+    hasNext: page.hasNext,
+    assignedToMe: page.query.assigned === "me",
+    totals,
+    cohortTotals,
+  };
 }
 
 export interface MyTrainingItem extends MyEnrollment {
@@ -175,6 +201,8 @@ export interface MyTrainingItem extends MyEnrollment {
   hours: { entries: HourEntry[]; totals: HourTotals } | null;
   /** The service accepts new hours: active enrollment in an active cohort. */
   canLog: boolean;
+  /** Stage 10.4: the cohort's active trainers, to choose a reviewer (only when canLog). */
+  reviewerOptions: ReviewerOption[];
 }
 
 export async function getMyTrainingData(actor: OrgAccess): Promise<MyTrainingItem[]> {
@@ -187,10 +215,12 @@ export async function getMyTrainingData(actor: OrgAccess): Promise<MyTrainingIte
       } catch (error) {
         if (!(error instanceof NotFoundError)) throw error;
       }
+      const canLog = e.status === "active" && e.cohort?.status === "active" && hours !== null;
       return {
         ...e,
         hours,
-        canLog: e.status === "active" && e.cohort?.status === "active" && hours !== null,
+        canLog,
+        reviewerOptions: canLog ? await listReviewerOptions(actor, e.id) : [],
       };
     }),
   );

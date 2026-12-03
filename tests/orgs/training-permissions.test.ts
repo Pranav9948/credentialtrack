@@ -21,6 +21,11 @@ const PAGES: Record<keyof typeof TRAINING_PAGE_PERMISSIONS, MemberRole[]> = {
   course: ["owner", "admin", "coordinator", "assessor"],
   hoursReview: ["owner", "admin", "coordinator", "assessor"],
   myTraining: ["learner"],
+  hoursLedger: ["owner", "admin", "coordinator", "assessor"],
+  myApprovedHours: ["learner"],
+  hoursHistory: ["owner", "admin", "coordinator", "assessor"],
+  myHoursHistory: ["learner"],
+  hoursAudit: ["owner", "admin"],
 };
 
 const MANAGERS: MemberRole[] = ["owner", "admin", "coordinator"];
@@ -55,6 +60,8 @@ const ACTIONS: Record<keyof typeof TRAINING_ACTION_PERMISSIONS, MemberRole[]> = 
   logHours: ["learner"],
   editHours: ["learner"],
   withdrawHours: ["learner"],
+  assignReviewer: MANAGERS,
+  revokeApproval: MANAGERS,
   updateMaterial: MANAGERS,
   archiveMaterial: MANAGERS,
 };

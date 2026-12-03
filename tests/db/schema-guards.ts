@@ -151,6 +151,12 @@ export const FK_INDEX_ALLOWLIST: Readonly<Record<string, string>> = {
   // Stage 9.2
   materials_uploaded_by_user_id_users_id_fk:
     "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 10.4
+  hour_entries_assigned_reviewer_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 10.5
+  hour_entries_revoked_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
 };
 
 /** True if a valid, non-partial index starts with exactly the FK's columns (any order). */

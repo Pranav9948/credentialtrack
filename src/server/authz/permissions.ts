@@ -35,6 +35,9 @@ export const PERMISSIONS = [
   "reports:view",
   "hours:submit-own",
   "records:view-own",
+  // Stage 10.7: read the organization audit log (owners/admins - the same rule as RLS on
+  // audit_events since drizzle/0006).
+  "audit:view",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -65,10 +68,18 @@ const MATRIX: Record<MemberRole, readonly Permission[]> = {
     "org:delete",
     "members:manage",
     "members:manage-owners",
+    "audit:view",
     ...MANAGE_TRAINING,
     ...ASSESS,
   ],
-  admin: [...STAFF_COMMON, "org:update", "members:manage", ...MANAGE_TRAINING, ...ASSESS],
+  admin: [
+    ...STAFF_COMMON,
+    "org:update",
+    "members:manage",
+    "audit:view",
+    ...MANAGE_TRAINING,
+    ...ASSESS,
+  ],
   coordinator: [...STAFF_COMMON, ...MANAGE_TRAINING, ...ASSESS],
   assessor: [...STAFF_COMMON, ...ASSESS],
   learner: ["org:view", "hours:submit-own", "records:view-own"],

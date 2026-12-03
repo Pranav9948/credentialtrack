@@ -6,6 +6,8 @@ import { TRAINING_PAGE_PERMISSIONS } from "@/server/training/ui-permissions";
 import { listMyMaterials, type LearnerMaterial } from "@/server/training/materials";
 import { getMyTrainingData } from "@/server/training/views";
 import { fileTypeLabel, formatBytes } from "../_training/material-format";
+import { HOUR_CATEGORY_LABELS, HOUR_CATEGORY_OPTIONS } from "../_training/hours-format";
+import { inputClass } from "../_training/ui-classes";
 import { ActionForm } from "../_training/action-form";
 import { editHoursAction, logHoursAction, withdrawHoursAction } from "../_training/actions";
 import { Badge, Field, Section, formatDate, formatMinutes, listClass } from "../_training/ui";
@@ -90,6 +92,22 @@ async function MyTraining({ params }: { params: Promise<{ slug: string }> }) {
               <Field label="Date" name="activityDate" type="date" required defaultValue={today} />
               <Field label="Minutes" name="minutes" type="number" required min={1} max={720} />
               <Field label="What did you do?" name="description" required maxLength={1000} />
+              <CategoryPicker />
+              {e.reviewerOptions.length > 0 && (
+                <label className="flex flex-col gap-1 text-sm">
+                  <span className="font-medium">
+                    Reviewer <span className="text-zinc-500">(optional)</span>
+                  </span>
+                  <select name="reviewerUserId" defaultValue="" className={inputClass}>
+                    <option value="">No preference</option>
+                    {e.reviewerOptions.map((r) => (
+                      <option key={r.userId} value={r.userId}>
+                        {r.name || "Trainer"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </ActionForm>
           )}
 
@@ -98,15 +116,31 @@ async function MyTraining({ params }: { params: Promise<{ slug: string }> }) {
               {e.hours.entries.map((h) => (
                 <li key={h.id} className="flex flex-col gap-2 p-4 text-sm">
                   <p>
-                    {h.activityDate} · {formatMinutes(h.minutes)} <Badge>{h.status}</Badge>
+                    {h.activityDate} · {formatMinutes(h.minutes)} ·{" "}
+                    {HOUR_CATEGORY_LABELS[h.category]} <Badge>{h.status}</Badge>{" "}
+                    <Link href={`/org/${s}/my-hours/${h.id}`} className="text-xs underline">
+                      History
+                    </Link>
                   </p>
                   <p className="whitespace-pre-wrap text-zinc-600 dark:text-zinc-400">
                     {h.description}
                   </p>
+                  {h.status === "submitted" && (
+                    <p className="text-zinc-500">
+                      Reviewer:{" "}
+                      {e.reviewerOptions.find((r) => r.userId === h.assignedReviewerUserId)?.name ??
+                        "Unassigned"}
+                    </p>
+                  )}
                   {h.reviewNote && (
                     <p className={h.status === "rejected" ? "text-red-700" : "text-zinc-500"}>
                       {h.status === "rejected" ? "Rejected: " : "Reviewer note: "}
                       {h.reviewNote}
+                    </p>
+                  )}
+                  {h.status === "revoked" && (
+                    <p className="text-red-700">
+                      Approval revoked: {h.revocationReason} (these hours no longer count)
                     </p>
                   )}
                   {h.status === "submitted" && (
@@ -140,6 +174,7 @@ async function MyTraining({ params }: { params: Promise<{ slug: string }> }) {
                           maxLength={1000}
                           defaultValue={h.description}
                         />
+                        <CategoryPicker defaultValue={h.category} />
                       </ActionForm>
                       <ActionForm
                         action={withdrawHoursAction.bind(null, s, h.id)}
@@ -205,5 +240,21 @@ function LearnerMaterials({ slug, materials }: { slug: string; materials: Learne
         ))
       )}
     </Section>
+  );
+}
+
+/** Stage 10.2: the kind of training time (submitted entries only; default "Other"). */
+function CategoryPicker({ defaultValue = "other" }: { defaultValue?: string }) {
+  return (
+    <label className="flex flex-col gap-1 text-sm">
+      <span className="font-medium">Category</span>
+      <select name="category" defaultValue={defaultValue} className={inputClass}>
+        {HOUR_CATEGORY_OPTIONS.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }

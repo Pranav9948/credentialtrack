@@ -615,7 +615,9 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
         await actions.approveHoursAction(A.slug, entry.id, { status: "idle" }, new FormData()),
       ).toEqual({
         status: "success",
-        message: "Hours approved.",
+        message: expect.stringMatching(
+          /^Approved \d+(h|m)( \d+m)? for .+\. These hours now count toward progress\.$/,
+        ),
       });
       await waitFor(
         async () =>
@@ -645,7 +647,12 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
             return f;
           })(),
         ),
-      ).toEqual({ status: "success", message: "Hours rejected." });
+      ).toEqual({
+        status: "success",
+        message: expect.stringMatching(
+          /^Rejected \d+(h|m)( \d+m)? for .+\. The learner can see your reason\.$/,
+        ),
+      });
       await new Promise((r) => setTimeout(r, 100));
       expect(
         (await q("SELECT status FROM hour_entries WHERE id = $1", [entry.id])).rows[0].status,

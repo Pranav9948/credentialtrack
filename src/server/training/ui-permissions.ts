@@ -19,6 +19,13 @@ export const TRAINING_PAGE_PERMISSIONS = {
   course: "programs:view",
   hoursReview: "hours:approve",
   myTraining: "records:view-own",
+  // Stage 10.6: approved-hours ledger (the loaders check the same permissions again).
+  hoursLedger: "enrollments:view",
+  myApprovedHours: "records:view-own",
+  // Stage 10.7: hours audit history (the loaders and database functions check again).
+  hoursHistory: "enrollments:view",
+  myHoursHistory: "records:view-own",
+  hoursAudit: "audit:view",
 } as const satisfies Record<string, Permission>;
 
 export const TRAINING_ACTION_PERMISSIONS = {
@@ -54,6 +61,10 @@ export const TRAINING_ACTION_PERMISSIONS = {
   logHours: "hours:submit-own",
   editHours: "hours:submit-own",
   withdrawHours: "hours:submit-own",
+  // Stage 10.4: coordinators and above (re)assign reviewers (enforced again by the database).
+  assignReviewer: "cohorts:manage",
+  // Stage 10.5: owner/admin/coordinator take back an approval (enforced again by the database).
+  revokeApproval: "cohorts:manage",
   // Stage 9.6: learning materials (uploads and replacements go through the 9.4 API routes).
   updateMaterial: "programs:manage",
   archiveMaterial: "programs:manage",

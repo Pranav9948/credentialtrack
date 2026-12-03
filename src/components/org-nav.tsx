@@ -18,8 +18,10 @@ export const ORG_NAV_ITEMS: readonly OrgNavItem[] = [
   { key: "cohorts", label: "Cohorts", path: "cohorts", permission: "cohorts:view" },
   { key: "my-training", label: "My training", path: "my-training", permission: "records:view-own" },
   { key: "my-progress", label: "My progress", path: "my-progress", permission: "records:view-own" },
+  { key: "my-hours", label: "My approved hours", path: "my-hours", permission: "records:view-own" },
   { key: "staff", label: "Staff", path: "staff", permission: "members:view" },
   { key: "members", label: "All members", path: "members", permission: "members:view" },
+  { key: "audit", label: "Hours audit", path: "audit/hours", permission: "audit:view" },
   { key: "settings", label: "Settings", path: "settings", permission: "org:update" },
 ];
 

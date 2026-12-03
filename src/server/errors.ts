@@ -182,8 +182,22 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
     "Hours can only be logged for active enrollments in active cohorts.",
   "The activity date must be within the cohort dates and not in the future":
     "The activity date must be within the cohort dates and not in the future.",
-  "Only submitted hour entries can be changed": "Only submitted hour entries can be changed.",
-  "A reason is required to reject hours": "A reason is required to reject hours.",
+  // Stage 10.8: say what happened and what to do (e.g. reviewed in another tab meanwhile).
+  "Only submitted hour entries can be changed":
+    "This entry has already been reviewed or withdrawn, so it can no longer be changed. Refresh the page to see its current status.",
+  "A reason is required to reject hours": "Please give a reason for rejecting these hours.",
+  // Stage 10.4: reviewers (drizzle/0021_hour_reviewers.sql)
+  "The reviewer must be an active trainer of this cohort":
+    "The reviewer must be an active trainer of this cohort.",
+  "The reviewer can only be changed on its own": "The reviewer can only be changed on its own.",
+  // Stage 10.5: revoking approvals (drizzle/0022_revoke_hour_approvals.sql)
+  "Only approved hour entries can be revoked":
+    "Only approved hours can be revoked. This entry may already have been revoked - refresh the page to see its current status.",
+  "A reason is required to revoke an approval": "Please give a reason for revoking this approval.",
+  "Hour entry details cannot be changed when revoking":
+    "Hour entry details cannot be changed when revoking.",
+  "Revocation reasons can only be set when revoking":
+    "Revocation reasons can only be set when revoking.",
   "Review notes can only be set when reviewing": "Review notes can only be set when reviewing.",
   "Hour entry details cannot be changed when withdrawing or reviewing":
     "Hour entry details cannot be changed when withdrawing or reviewing.",
