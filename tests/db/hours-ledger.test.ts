@@ -1,4 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { OrgAccess } from "@/server/authz/org-access";
@@ -170,7 +172,8 @@ describe.skipIf(!hasTestDatabase)("approved-hours ledger (real database)", () =>
       for (const who of ["owner", "coord", "assessor", "trainer"] as const) {
         const l = await ledger.getEnrollmentHourLedger(access(who), ENR.l1);
         expect(l.enrollment).toMatchObject({ id: ENR.l1, learner: { id: U.l1.id } });
-        expect(l.entries).toHaveLength(4);
+        expect(l.entries).toHaveLength(3); // approved
+        expect(l.revoked).toHaveLength(1); // revoked, separate
       }
     });
 
@@ -216,46 +219,63 @@ describe.skipIf(!hasTestDatabase)("approved-hours ledger (real database)", () =>
 
   // ------------------------------------------------------------------ contents
   describe("contents", () => {
-    it("only approved and revoked entries, in activity-date order", async () => {
+    it("approved entries and revoked approvals are SEPARATE lists, each in activity-date order", async () => {
       const l = await ledger.getEnrollmentHourLedger(access("coord"), ENR.l1);
-      expect(l.entries.map((e) => e.id)).toEqual([E.early, E.revoked, E.mid, E.late]);
+      expect(l.entries.map((e) => e.id)).toEqual([E.early, E.mid, E.late]);
+      expect(l.revoked.map((e) => e.id)).toEqual([E.revoked]);
       expect(l.entries.map((e) => e.activityDate)).toEqual(
         [...l.entries.map((e) => e.activityDate)].sort(),
       );
       for (const label of ["pending", "rejected", "withdrawn"]) {
-        expect(l.entries.some((e) => e.id === E[label])).toBe(false);
+        expect([...l.entries, ...l.revoked].some((e) => e.id === E[label])).toBe(false);
       }
     });
 
-    it("category, reviewer and review date on every entry", async () => {
+    it("category, reviewer and review date on every approved entry", async () => {
       const l = await ledger.getEnrollmentHourLedger(access("coord"), ENR.l1);
-      expect(l.entries.map((e) => e.category)).toEqual([
-        "classroom",
-        "classroom",
-        "practical",
-        "online",
-      ]);
+      expect(l.entries.map((e) => e.category)).toEqual(["classroom", "practical", "online"]);
       for (const e of l.entries) {
         expect(e.reviewer).toEqual({ id: U.trainer.id, name: U.trainer.name });
         expect(e.reviewedAt).toBeInstanceOf(Date);
       }
     });
 
-    it("running total counts approved entries only; revoked ones are marked and skipped", async () => {
+    it("running total counts approved entries only; the revoked one is listed separately", async () => {
       const l = await ledger.getEnrollmentHourLedger(access("coord"), ENR.l1);
-      expect(l.entries.map((e) => [e.status, e.counted, e.runningApprovedMinutes])).toEqual([
-        ["approved", true, 120],
-        ["revoked", false, 120],
-        ["approved", true, 180],
-        ["approved", true, 270],
-      ]);
-      expect(l.entries[1]).toMatchObject({
+      expect(l.entries.map((e) => e.runningApprovedMinutes)).toEqual([120, 180, 270]);
+      expect(l.revoked[0]).toMatchObject({
         minutes: 240,
+        category: "classroom",
+        description: "Ledger revoked",
         revocationReason: "Logged twice",
         reviewer: { id: U.trainer.id }, // the approval stays as history
       });
-      expect(l.entries[1].revokedAt).toBeInstanceOf(Date);
+      expect(l.revoked[0].revokedAt).toBeInstanceOf(Date);
       expect(l.totals).toMatchObject({ approvedMinutes: 270, revokedMinutes: 240 });
+    });
+
+    it("staff see WHO revoked (name and id from the users table, members only)", async () => {
+      for (const who of ["owner", "coord", "assessor"] as const) {
+        const l = await ledger.getEnrollmentHourLedger(access(who), ENR.l1);
+        expect(l.revoked[0].revoker).toEqual({ id: U.coord.id, name: U.coord.name });
+      }
+      // The revoker is only shown while still a member (same rule as the approver).
+      await q("BEGIN");
+      try {
+        await q("DELETE FROM memberships WHERE organization_id = $1 AND user_id = $2", [
+          A.id,
+          U.coord.id,
+        ]);
+        await q("SET LOCAL ROLE credentialtrack_app");
+        await q("SELECT set_config('app.user_id', $1, true), set_config('app.org_id', $2, true)", [
+          U.owner.id,
+          A.id,
+        ]);
+        const { rows } = await q("SELECT id, name FROM users WHERE id = $1", [U.coord.id]);
+        expect(rows).toEqual([]); // so the ledger shows "(former member)"
+      } finally {
+        await q("ROLLBACK");
+      }
     });
 
     it("category totals: approved only (the revoked classroom entry does not count)", async () => {
@@ -269,19 +289,25 @@ describe.skipIf(!hasTestDatabase)("approved-hours ledger (real database)", () =>
       ]);
     });
 
-    it("the learner sees the same ledger (revoked entry and reason included) - reviewer NAME only", async () => {
+    it("the learner sees the same ledger - approver and revoker NAMES only (no ids, no emails)", async () => {
       const staff = await ledger.getEnrollmentHourLedger(access("coord"), ENR.l1);
       const [mine] = await ledger.getMyHourLedgers(access("l1"));
       expect(mine.entries).toEqual(
         staff.entries.map((e) => ({ ...e, reviewer: { id: null, name: U.trainer.name } })),
       );
+      expect(mine.revoked).toEqual(
+        staff.revoked.map((e) => ({
+          ...e,
+          reviewer: { id: null, name: U.trainer.name },
+          revoker: { id: null, name: U.coord.name },
+        })),
+      );
       expect(mine.totals).toEqual(staff.totals);
-      expect(mine.entries[1]).toMatchObject({
-        status: "revoked",
-        counted: false,
-        revocationReason: "Logged twice",
-        reviewer: { id: null, name: U.trainer.name },
-      });
+      const json = JSON.stringify(mine);
+      for (const u of [U.trainer, U.coord]) {
+        expect(json).not.toContain(u.id);
+        expect(json).not.toContain(u.email);
+      }
     });
 
     it("staff ledger unchanged: reviewer id and name from the users table", async () => {
@@ -330,13 +356,19 @@ describe.skipIf(!hasTestDatabase)("approved-hours ledger (real database)", () =>
     }
     const ledgerIds = () => [E.early, E.revoked, E.mid, E.late];
 
-    it("the learner gets the reviewer name for their own approved and revoked entries only", async () => {
+    it("the learner gets approver and revoker names for their own approved and revoked entries only", async () => {
       const rows = await names("l1", A.id, allIds());
       expect(rows.map((r) => r.entry_id).sort()).toEqual([...ledgerIds()].sort());
-      for (const r of rows)
-        expect(r).toEqual({ entry_id: r.entry_id, reviewer_name: U.trainer.name });
-      // Only two columns: no user id, no email.
-      expect(Object.keys(rows[0]).sort()).toEqual(["entry_id", "reviewer_name"]);
+      for (const r of rows) {
+        expect(r).toEqual({
+          entry_id: r.entry_id,
+          reviewer_name: U.trainer.name,
+          // 0025: who revoked - only on the revoked entry.
+          revoker_name: r.entry_id === E.revoked ? U.coord.name : null,
+        });
+      }
+      // Only three columns: no user ids, no emails.
+      expect(Object.keys(rows[0]).sort()).toEqual(["entry_id", "reviewer_name", "revoker_name"]);
     });
 
     it("submitted, rejected and withdrawn entries give nothing (the rejected one has a reviewer)", async () => {
@@ -367,25 +399,54 @@ describe.skipIf(!hasTestDatabase)("approved-hours ledger (real database)", () =>
       expect(await names(null, A.id, allIds())).toEqual([]);
     });
 
-    it("nothing once the reviewer has left the organization, or the learner may no longer see the hours", async () => {
-      expect(
-        await namesAfter(
+    it("each name only while that person is a member; nothing once the learner may no longer see the hours", async () => {
+      const leave = (userId: string) =>
+        namesAfter(
           "DELETE FROM memberships WHERE organization_id = $1 AND user_id = $2",
-          [A.id, U.trainer.id],
+          [A.id, userId],
           "l1",
           ledgerIds(),
-        ),
-      ).toEqual([]);
-      expect(
-        await namesAfter(
-          "DELETE FROM memberships WHERE organization_id = $1 AND user_id = $2",
-          [A.id, U.l1.id],
-          "l1",
-          ledgerIds(),
-        ),
-      ).toEqual([]);
+        );
+      // The approver left: only the revoked entry still has a visible name (its revoker).
+      expect(await leave(U.trainer.id)).toEqual([
+        { entry_id: E.revoked, reviewer_name: null, revoker_name: U.coord.name },
+      ]);
+      // The revoker left: the revoked entry keeps its approver's name, no revoker name.
+      const withoutRevoker = await leave(U.coord.id);
+      expect(withoutRevoker.find((r) => r.entry_id === E.revoked)).toEqual({
+        entry_id: E.revoked,
+        reviewer_name: U.trainer.name,
+        revoker_name: null,
+      });
+      // The learner's own membership ended: nothing at all.
+      expect(await leave(U.l1.id)).toEqual([]);
       // Rolled back: still there.
       expect(await names("l1", A.id, ledgerIds())).toHaveLength(4);
+    });
+
+    it("another learner gets no revoker information, even naming the revoked entry directly", async () => {
+      expect(await names("l2", A.id, [E.revoked])).toEqual([]);
+      expect(await names("ownerB", B.id, [E.revoked])).toEqual([]);
+    });
+
+    it("migration 0023 is unchanged; 0025 replaced the same function (one version, three columns)", async () => {
+      const file = readFileSync(
+        path.join(process.cwd(), "drizzle", "0023_hour_reviewer_names.sql"),
+      );
+      expect(createHash("sha256").update(file).digest("hex")).toBe(
+        "d7b6f00307ba2e200b87081b2a89f51823872cdcba1e92ffec98f3ec922a8a95",
+      );
+      const { rows } = await q(
+        `SELECT pg_get_function_result(p.oid) AS result, pg_get_function_identity_arguments(p.oid) AS args
+           FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'app' AND p.proname = 'my_hour_reviewer_names'`,
+      );
+      expect(rows).toEqual([
+        {
+          args: "p_org_id uuid, p_entry_ids uuid[]",
+          result: "TABLE(entry_id uuid, reviewer_name text, revoker_name text)",
+        },
+      ]);
     });
 
     it("no reviewer details through other queries: the learner still cannot read the reviewer's user row", async () => {
@@ -426,6 +487,64 @@ describe.skipIf(!hasTestDatabase)("approved-hours ledger (real database)", () =>
         app_exec: true,
       });
       expect(rows[0].acl).not.toMatch(/(^|[{,])=X/);
+    });
+  });
+
+  // -------------------------------------------------- the exact example (60 / 30 / 45)
+  describe("exact example: 60 classroom + 30 online approved, 45 practical revoked", () => {
+    it("staff and learner ledgers, category totals, running total and progress agree", async () => {
+      const ids: Record<string, string> = {};
+      for (const [label, days, minutes, category] of [
+        ["classroom", 12, 60, "classroom"],
+        ["practical", 11, 45, "practical"],
+        ["online", 10, 30, "online"],
+      ] as const) {
+        ids[label] = (
+          await svc.logHours(actor("l2"), ENR.l2, {
+            activityDate: daysAgo(days),
+            minutes,
+            description: `Example ${label}`,
+            category,
+          })
+        ).id;
+        await svc.reviewHours(actor("trainer"), ids[label], "approved", null);
+      }
+      await svc.revokeApproval(actor("coord"), ids.practical, "Not part of the program");
+
+      const staff = await ledger.getEnrollmentHourLedger(access("coord"), ENR.l2);
+      const [mine] = await ledger.getMyHourLedgers(access("l2"));
+      for (const l of [staff, mine]) {
+        expect(l.totals.approvedMinutes).toBe(90);
+        expect(l.totals.byCategory).toEqual([
+          { category: "classroom", approvedMinutes: 60 },
+          { category: "practical", approvedMinutes: 0 },
+          { category: "online", approvedMinutes: 30 },
+          { category: "supervised_placement", approvedMinutes: 0 },
+          { category: "other", approvedMinutes: 0 },
+        ]);
+        // Revoked section: the 45 practical minutes, on their own.
+        expect(l.revoked.map((e) => [e.id, e.minutes, e.category])).toEqual([
+          [ids.practical, 45, "practical"],
+        ]);
+        expect(l.totals.revokedMinutes).toBe(45);
+        // The running total never includes the revoked 45.
+        expect(l.entries.map((e) => [e.id, e.runningApprovedMinutes])).toEqual([
+          [ids.classroom, 60],
+          [ids.online, 90],
+        ]);
+      }
+      expect(mine.revoked[0]).toMatchObject({
+        revocationReason: "Not part of the program",
+        reviewer: { id: null, name: U.trainer.name },
+        revoker: { id: null, name: U.coord.name },
+      });
+      // Progress counts the same 90 minutes.
+      const p = await progress.getEnrollmentProgress(access("coord"), ENR.l2);
+      expect(p.enrollment.hours.approvedMinutes).toBe(90);
+      const my = (await progress.getMyProgress(access("l2"))).enrollments.find(
+        (e) => e.enrollmentId === ENR.l2,
+      )!;
+      expect(my.hours.approvedMinutes).toBe(90);
     });
   });
 
@@ -473,18 +592,17 @@ describe.skipIf(!hasTestDatabase)("approved-hours ledger (real database)", () =>
       expect(after1.l.totals.approvedMinutes).toBe(300);
       expect(after1.l.entries.find((e) => e.id === E.pending)).toMatchObject({
         category: "other",
-        counted: true,
+        runningApprovedMinutes: 210,
       });
       await svc.revokeApproval(actor("owner"), E.late, "Wrong date");
       const after2 = await check();
       expect(after2.l.totals.approvedMinutes).toBe(210);
       expect(after2.l.totals.revokedMinutes).toBe(330);
-      expect(after2.l.entries.at(-1)).toMatchObject({
-        id: E.late,
-        status: "revoked",
-        counted: false,
-        runningApprovedMinutes: 210,
-      });
+      // The newly revoked entry moved to the revoked list; the running total ends at 210.
+      expect(after2.l.entries.some((e) => e.id === E.late)).toBe(false);
+      expect(after2.l.revoked.map((e) => e.id)).toEqual([E.revoked, E.late]);
+      expect(after2.l.revoked[1].revoker).toEqual({ id: U.owner.id, name: U.owner.name });
+      expect(after2.l.entries.at(-1)).toMatchObject({ id: E.pending, runningApprovedMinutes: 210 });
     });
   });
 });

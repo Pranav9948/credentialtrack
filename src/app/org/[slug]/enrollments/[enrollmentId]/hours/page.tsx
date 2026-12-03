@@ -4,7 +4,7 @@ import { OrgNav } from "@/components/org-nav";
 import { requireOrgPermission } from "@/server/authz/org-access";
 import { getEnrollmentHourLedger } from "@/server/training/ledger";
 import { TRAINING_PAGE_PERMISSIONS } from "@/server/training/ui-permissions";
-import { LedgerTable, LedgerTotalsSummary } from "../../../_training/ledger-ui";
+import { LedgerTable, LedgerTotalsSummary, RevokedTable } from "../../../_training/ledger-ui";
 import { Badge, Section, orNotFound } from "../../../_training/ui";
 
 export const metadata = { title: "Approved hours ledger" };
@@ -64,8 +64,13 @@ async function HoursLedger({
         <LedgerTotalsSummary totals={l.totals} />
       </Section>
 
-      <Section title="Ledger">
+      <Section title="Approved hours">
         <LedgerTable entries={l.entries} historyHref={(id) => `/org/${s}/hours/${id}/history`} />
+      </Section>
+
+      {/* Stage 10.6: revoked approvals, separate and never counted. */}
+      <Section title="Revoked approvals">
+        <RevokedTable entries={l.revoked} historyHref={(id) => `/org/${s}/hours/${id}/history`} />
       </Section>
     </div>
   );

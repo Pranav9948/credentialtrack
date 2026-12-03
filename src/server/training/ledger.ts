@@ -37,26 +37,40 @@ type LedgerStatus = (typeof LEDGER_STATUSES)[number];
 
 type Tx = Parameters<Parameters<typeof withDbContext>[1]>[0];
 
+/**
+ * A person shown on the ledger. null when the name is not visible (no longer a member). On the
+ * learner ledger only the name is given (id null) - from app.my_hour_reviewer_names (0023/0025).
+ */
+export type LedgerPerson = { id: string | null; name: string } | null;
+
+/** An APPROVED entry: counted, with the running total. */
 export interface LedgerEntry {
   id: string;
   activityDate: string;
   minutes: number;
   category: HourCategory;
   description: string;
-  status: LedgerStatus;
-  /** true only for approved entries: revoked ones are shown but never counted. */
-  counted: boolean;
-  /** When the entry was approved (kept on revoked entries as history). */
+  /** When it was approved, and by whom. */
   reviewedAt: Date | null;
-  /**
-   * Who approved it. null when that person is no longer a member (name not visible). On the
-   * learner ledger only the name is given (id null) - from app.my_hour_reviewer_names (0023).
-   */
-  reviewer: { id: string | null; name: string } | null;
+  reviewer: LedgerPerson;
+  /** Approved minutes up to and including this entry. */
+  runningApprovedMinutes: number;
+}
+
+/** A REVOKED approval (Stage 10.5): shown separately, never counted. */
+export interface RevokedLedgerEntry {
+  id: string;
+  activityDate: string;
+  minutes: number;
+  category: HourCategory;
+  description: string;
+  /** The original approval, kept as history. */
+  reviewedAt: Date | null;
+  reviewer: LedgerPerson;
   revokedAt: Date | null;
   revocationReason: string | null;
-  /** Approved minutes up to and including this entry (unchanged by revoked entries). */
-  runningApprovedMinutes: number;
+  /** Who revoked it. */
+  revoker: LedgerPerson;
 }
 
 export interface LedgerTotals {
@@ -64,12 +78,15 @@ export interface LedgerTotals {
   approvedMinutes: number;
   /** Display only: minutes taken back (never counted). */
   revokedMinutes: number;
-  /** Approved minutes per category, every category in display order (0 when none). */
+  /** Approved minutes per category: always all five, in display order (0 when none). */
   byCategory: { category: HourCategory; approvedMinutes: number }[];
 }
 
 export interface HourLedger {
+  /** Approved entries only, in ledger order, each with the running approved total. */
   entries: LedgerEntry[];
+  /** Revoked approvals, in the same order - separate, never counted. */
+  revoked: RevokedLedgerEntry[];
   totals: LedgerTotals;
 }
 
@@ -85,13 +102,18 @@ export interface LedgerRow {
   reviewerName: string | null;
   revokedAt: Date | null;
   revocationReason: string | null;
+  revokerId: string | null;
+  revokerName: string | null;
 }
 
 const time = (d: Date | null) => d?.getTime() ?? 0;
+const person = (id: string | null, name: string | null): LedgerPerson =>
+  name !== null ? { id, name } : null;
 
 /**
  * Pure: order (activity date, then approval time, then id - stable), running total and category
- * totals. Only approved entries count. Exported for unit tests.
+ * totals, in integer minutes. Only APPROVED entries count; revoked ones go to their own list.
+ * One calculation for the staff and the learner ledger. Exported for unit tests.
  */
 export function buildLedger(rows: readonly LedgerRow[]): HourLedger {
   const sorted = [...rows].sort(
@@ -102,35 +124,39 @@ export function buildLedger(rows: readonly LedgerRow[]): HourLedger {
   );
   const byCategory = new Map<HourCategory, number>(HOUR_CATEGORIES.map((c) => [c, 0]));
   let running = 0;
-  let revoked = 0;
-  const entries = sorted.map((r): LedgerEntry => {
-    const counted = r.status === "approved";
-    if (counted) {
-      running += r.minutes;
-      byCategory.set(r.category, (byCategory.get(r.category) ?? 0) + r.minutes);
-    } else {
-      revoked += r.minutes;
-    }
-    return {
+  let revokedMinutes = 0;
+  const entries: LedgerEntry[] = [];
+  const revoked: RevokedLedgerEntry[] = [];
+  for (const r of sorted) {
+    const base = {
       id: r.id,
       activityDate: r.activityDate,
       minutes: r.minutes,
       category: r.category,
       description: r.description,
-      status: r.status,
-      counted,
       reviewedAt: r.reviewedAt,
-      reviewer: r.reviewerName !== null ? { id: r.reviewerId, name: r.reviewerName } : null,
-      revokedAt: r.revokedAt,
-      revocationReason: r.revocationReason,
-      runningApprovedMinutes: running,
+      reviewer: person(r.reviewerId, r.reviewerName),
     };
-  });
+    if (r.status === "approved") {
+      running += r.minutes;
+      byCategory.set(r.category, (byCategory.get(r.category) ?? 0) + r.minutes);
+      entries.push({ ...base, runningApprovedMinutes: running });
+    } else {
+      revokedMinutes += r.minutes;
+      revoked.push({
+        ...base,
+        revokedAt: r.revokedAt,
+        revocationReason: r.revocationReason,
+        revoker: person(r.revokerId, r.revokerName),
+      });
+    }
+  }
   return {
     entries,
+    revoked,
     totals: {
       approvedMinutes: running,
-      revokedMinutes: revoked,
+      revokedMinutes,
       byCategory: HOUR_CATEGORIES.map((category) => ({
         category,
         approvedMinutes: byCategory.get(category) ?? 0,
@@ -140,11 +166,13 @@ export function buildLedger(rows: readonly LedgerRow[]): HourLedger {
 }
 
 const reviewerUser = alias(users, "ledger_reviewer");
+const revokerUser = alias(users, "ledger_revoker");
 
 /**
  * Approved and revoked entries of the given enrollments. With learnerUserId: only that
- * learner's entries, and reviewer NAMES only through app.my_hour_reviewer_names (0023) -
- * learners may not read other members (users RLS: app.shares_current_org is staff only).
+ * learner's entries, and approver / revoker NAMES only through app.my_hour_reviewer_names
+ * (0023, extended in 0025) - learners may not read other members (users RLS:
+ * app.shares_current_org is staff only).
  */
 async function loadLedgerRows(
   tx: Tx,
@@ -169,9 +197,13 @@ async function loadLedgerRows(
       reviewerName: reviewerUser.name,
       revokedAt: hourEntries.revokedAt,
       revocationReason: hourEntries.revocationReason,
+      // Who revoked it - same rule as the approver (staff, members only; learners: below).
+      revokerId: revokerUser.id,
+      revokerName: revokerUser.name,
     })
     .from(hourEntries)
     .leftJoin(reviewerUser, eq(reviewerUser.id, hourEntries.reviewedByUserId))
+    .leftJoin(revokerUser, eq(revokerUser.id, hourEntries.revokedByUserId))
     .where(
       and(
         eq(hourEntries.organizationId, actor.org.id),
@@ -182,23 +214,33 @@ async function loadLedgerRows(
     )
     .orderBy(asc(hourEntries.activityDate), asc(hourEntries.reviewedAt), asc(hourEntries.id));
   for (const { enrollmentId, status, ...r } of rows) {
-    const reviewer = learnerUserId ? { reviewerId: null, reviewerName: null } : {};
-    byEnrollment.get(enrollmentId)?.push({ ...r, ...reviewer, status: status as LedgerStatus });
+    // Learners: never ids, and names only from the trusted function below.
+    const people = learnerUserId
+      ? { reviewerId: null, reviewerName: null, revokerId: null, revokerName: null }
+      : {};
+    byEnrollment.get(enrollmentId)?.push({ ...r, ...people, status: status as LedgerStatus });
   }
   if (learnerUserId) {
     const own = [...byEnrollment.values()].flat();
     if (own.length > 0) {
       // The database decides: only the caller's own visible ledger entries, names only.
-      const names = await tx.execute<{ entry_id: string; reviewer_name: string }>(
-        sql`SELECT entry_id, reviewer_name FROM app.my_hour_reviewer_names(
+      const names = await tx.execute<{
+        entry_id: string;
+        reviewer_name: string | null;
+        revoker_name: string | null;
+      }>(
+        sql`SELECT entry_id, reviewer_name, revoker_name FROM app.my_hour_reviewer_names(
               ${actor.org.id}::uuid,
               ARRAY[${sql.join(
                 own.map((r) => sql`${r.id}`),
                 sql`, `,
               )}]::uuid[])`,
       );
-      const byEntry = new Map(names.rows.map((n) => [n.entry_id, n.reviewer_name]));
-      for (const r of own) r.reviewerName = byEntry.get(r.id) ?? null;
+      const byEntry = new Map(names.rows.map((n) => [n.entry_id, n]));
+      for (const r of own) {
+        r.reviewerName = byEntry.get(r.id)?.reviewer_name ?? null;
+        r.revokerName = byEntry.get(r.id)?.revoker_name ?? null;
+      }
     }
   }
   return byEnrollment;

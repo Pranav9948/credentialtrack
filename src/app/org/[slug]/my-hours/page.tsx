@@ -4,7 +4,7 @@ import { OrgNav } from "@/components/org-nav";
 import { requireOrgPermission } from "@/server/authz/org-access";
 import { getMyHourLedgers } from "@/server/training/ledger";
 import { TRAINING_PAGE_PERMISSIONS } from "@/server/training/ui-permissions";
-import { LedgerTable, LedgerTotalsSummary } from "../_training/ledger-ui";
+import { LedgerTable, LedgerTotalsSummary, RevokedTable } from "../_training/ledger-ui";
 import { Badge, Section } from "../_training/ui";
 
 export const metadata = { title: "My approved hours" };
@@ -63,6 +63,13 @@ async function MyApprovedHours({ params }: { params: Promise<{ slug: string }> }
               <LedgerTable
                 entries={l.entries}
                 noReviewerLabel="(former staff member)"
+                historyHref={(id) => `/org/${s}/my-hours/${id}`}
+              />
+              {/* Stage 10.6: revoked approvals, separate and never counted. */}
+              <h3 className="mt-2 text-sm font-semibold">Revoked approvals</h3>
+              <RevokedTable
+                entries={l.revoked}
+                noPersonLabel="(former staff member)"
                 historyHref={(id) => `/org/${s}/my-hours/${id}`}
               />
             </>

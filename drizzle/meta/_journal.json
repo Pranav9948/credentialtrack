@@ -176,6 +176,13 @@
       "when": 1796199941400,
       "tag": "0024_hours_audit_history",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796290346962,
+      "tag": "0025_learner_hour_revoker_names",
+      "breakpoints": true
     }
   ]
 }
