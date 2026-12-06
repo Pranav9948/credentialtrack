@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { TEST_DB, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireExpiryJobLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 11.8: certificate expiry tracking (drizzle/0032_certificate_expiry.sql,
@@ -187,7 +187,12 @@ describe.skipIf(!hasTestDatabase)("certificate expiry tracking (real database)",
   const runJob = (options: Parameters<typeof job.runExpiryFlagging>[2] = {}) =>
     job.runExpiryFlagging(job.createPgExpiryStore(appPool), captureLog().log, options);
 
+  // The expiry job is global: never run it at the same time as another test file that does
+  // (see acquireExpiryJobLock). Held for the whole file.
+  let releaseExpiryJobLock: (() => Promise<void>) | undefined;
+
   beforeAll(async () => {
+    releaseExpiryJobLock = await acquireExpiryJobLock();
     process.env.DATABASE_URL = TEST_DB.app;
     expiry = await import("@/server/training/certificate-expiry");
     cert = await import("@/server/training/certificates");
@@ -231,7 +236,7 @@ describe.skipIf(!hasTestDatabase)("certificate expiry tracking (real database)",
     await addPerson("learner", "learner", A);
     // Process everything already in the test database first, so counts below are ours.
     await runJob();
-  });
+  }, 120_000); // may wait for the other expiry-job test file (acquireExpiryJobLock)
 
   afterAll(async () => {
     await q("DELETE FROM organizations WHERE id = ANY($1)", [[A.id, B.id, listsOrg.id]]);
@@ -239,6 +244,7 @@ describe.skipIf(!hasTestDatabase)("certificate expiry tracking (real database)",
     await appPool.end();
     await admin.end();
     await client.closeDb();
+    await releaseExpiryJobLock?.();
   });
 
   // ---------------------------------------------------------------- structure and security
@@ -591,7 +597,20 @@ describe.skipIf(!hasTestDatabase)("certificate expiry tracking (real database)",
 
   // ---------------------------------------------------------------- flagging and the job
   describe("expiry flagging and the scheduled job", () => {
-    // Process everything pending from earlier groups, so each test counts only its own rows.
+    // Process everything pending from earlier groups. The job is GLOBAL (every organization) and
+    // other test files may create or flag certificates at the same moment when files run in
+    // parallel, so exact checks are made on this file's own certificates and organizations; the
+    // job's run totals are only checked as "at least" (exact counting: tests/lambda, fake store).
+    const orgExpiryCounts = async (orgId: string) =>
+      (
+        await q(
+          `SELECT (SELECT count(*)::int FROM certificate_expiry_flags WHERE organization_id = $1) AS flags,
+                  (SELECT count(*)::int FROM audit_events WHERE organization_id = $1
+                      AND action IN ('certificate.expiring_soon','certificate.expired')) AS audits`,
+          [orgId],
+        )
+      ).rows[0] as { flags: number; audits: number };
+
     beforeEach(async () => {
       await runJob();
     });
@@ -608,7 +627,8 @@ describe.skipIf(!hasTestDatabase)("certificate expiry tracking (real database)",
 
       const first = await runJob();
       expect(first).toMatchObject({ status: "complete", stoppedBecause: "done" });
-      expect(first.totals).toMatchObject({ flagged: 4 });
+      // At least our 4 (another file's certificates may be flagged in the same run).
+      expect(first.totals.flagged).toBeGreaterThanOrEqual(4);
       expect(await flagsOf(c90.id)).toEqual([{ flag: "expiring_90", days_remaining: 80 }]);
       expect(await flagsOf(c60.id)).toEqual([{ flag: "expiring_60", days_remaining: 50 }]);
       expect(await flagsOf(c30.id)).toEqual([{ flag: "expiring_30", days_remaining: 20 }]);
@@ -633,9 +653,11 @@ describe.skipIf(!hasTestDatabase)("certificate expiry tracking (real database)",
         .rows[0].verification_code;
       expect(JSON.stringify(audit)).not.toContain(code);
 
-      // Repeated invocations: nothing new, no duplicate flags or audit events.
+      // Repeated invocations: nothing new in this organization, no duplicate flags or audit events.
+      const settled = await orgExpiryCounts(B.id);
       for (let i = 0; i < 3; i++) {
-        expect((await runJob()).totals.flagged).toBe(0);
+        expect((await runJob()).status).toBe("complete");
+        expect(await orgExpiryCounts(B.id)).toEqual(settled);
       }
       expect(await flagsOf(c30.id)).toHaveLength(1);
       expect(await expiryAuditOf(c30.id)).toHaveLength(1);
@@ -785,10 +807,13 @@ describe.skipIf(!hasTestDatabase)("certificate expiry tracking (real database)",
         stoppedBecause: "max-batches",
         batches: 2,
       });
+      // Two full batches of 50: more than 150 are pending, so both batches are full.
       expect(partial.totals.flagged).toBe(100);
       const rest = await runJob({ batchSize: 50 });
       expect(rest.status).toBe("complete");
-      expect(rest.totals.flagged).toBe(expected - 100);
+      // The run total may include other files' certificates, or miss some of ours that another
+      // file's run flagged first; the exact checks are the per-organization counts below.
+      expect(rest.totals.flagged).toBeGreaterThan(0);
       const flagged = (
         await q(
           "SELECT count(*)::int AS n FROM certificate_expiry_flags WHERE organization_id = $1",
@@ -815,10 +840,12 @@ describe.skipIf(!hasTestDatabase)("certificate expiry tracking (real database)",
         runJob({ batchSize: 7 }),
         runJob({ batchSize: 7 }),
       ]);
-      const total = results.reduce((s, r) => s + r.totals.flagged, 0);
+      for (const r of results) expect(r.status).toBe("complete");
       // Another run picks up anything skipped while locked.
-      const after = await runJob();
-      expect(total + after.totals.flagged).toBe(30);
+      expect((await runJob()).status).toBe("complete");
+      // Exactly one flag and one audit event per certificate, whichever run flagged it. (The
+      // runs' totals are not compared with 30: the job is global, and other test files running
+      // in parallel can add certificates to - or flag ours in - the same window.)
       for (const c of made) {
         expect(await flagsOf(c.id)).toHaveLength(1);
         expect(await expiryAuditOf(c.id)).toHaveLength(1);
@@ -885,7 +912,10 @@ describe.skipIf(!hasTestDatabase)("certificate expiry tracking (real database)",
 
     it("empty run: nothing to flag -> complete, zero counts, one batch", async () => {
       await runJob();
-      const s = await runJob();
+      // Another test file may create a certificate between two runs (parallel files share the
+      // database); retry a few times until a run finds nothing, then check its exact shape.
+      let s = await runJob();
+      for (let i = 0; i < 5 && s.totals.flagged > 0; i++) s = await runJob();
       expect(s).toEqual({
         status: "complete",
         stoppedBecause: "done",

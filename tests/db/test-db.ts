@@ -25,6 +25,20 @@ export const TEST_DB = {
 
 export const hasTestDatabase = Boolean(TEST_DB.app && TEST_DB.admin && TEST_DB.migration);
 
+/**
+ * The certificate expiry job (app.flag_certificate_expiry) works across EVERY organization.
+ * Test files that run it - or that need it to flag, or not flag, a particular certificate - hold
+ * this lock for the whole file (beforeAll -> afterAll), so they never overlap when Vitest runs
+ * files in parallel (as CI does). A session-level advisory lock on its own connection; the
+ * returned function releases it by closing that connection. Do not take it twice in one file.
+ */
+export async function acquireExpiryJobLock(): Promise<() => Promise<void>> {
+  const client = new pg.Client({ connectionString: TEST_DB.admin });
+  await client.connect();
+  await client.query("SELECT pg_advisory_lock(hashtext('credentialtrack-test:expiry-job'))");
+  return () => client.end();
+}
+
 // ---------------------------------------------------------------------- fixtures
 
 const id = (suffix: string) => `00000000-0000-4000-8000-${suffix.padStart(12, "0")}`;

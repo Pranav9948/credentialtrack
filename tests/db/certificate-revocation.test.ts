@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { TEST_DB, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireExpiryJobLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 11.9: certificate revocation (drizzle/0033_certificate_revocation.sql and
@@ -224,7 +224,12 @@ describe.skipIf(!hasTestDatabase)("certificate revocation (real database)", () =
       [id],
     ).then((r) => r.rows.map((x) => x.flag));
 
+  // The expiry job is global: never run it at the same time as another test file that does
+  // (see acquireExpiryJobLock). Held for the whole file.
+  let releaseExpiryJobLock: (() => Promise<void>) | undefined;
+
   beforeAll(async () => {
+    releaseExpiryJobLock = await acquireExpiryJobLock();
     process.env.DATABASE_URL = TEST_DB.app;
     cert = await import("@/server/training/certificates");
     verification = await import("@/server/training/certificate-verification");
@@ -269,7 +274,7 @@ describe.skipIf(!hasTestDatabase)("certificate revocation (real database)", () =
     await addPerson("coordB", "coordinator", B);
     // Process everything already pending, so job runs below only see our certificates.
     await runJob();
-  });
+  }, 120_000); // may wait for the other expiry-job test file (acquireExpiryJobLock)
 
   afterAll(async () => {
     await q("DELETE FROM organizations WHERE id = ANY($1)", [[A.id, B.id]]);
@@ -277,6 +282,7 @@ describe.skipIf(!hasTestDatabase)("certificate revocation (real database)", () =
     await appPool.end();
     await admin.end();
     await client.closeDb();
+    await releaseExpiryJobLock?.();
   });
 
   // ---------------------------------------------------------------- structure and security
