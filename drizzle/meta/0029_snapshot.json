@@ -1,0 +1,4134 @@
+{
+  "id": "fee2cbc5-8fbe-4f3a-a124-99a30762d1ad",
+  "prevId": "3d2a2243-5431-4469-9859-6e82a7dd00c0",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.assessment_attempt_scores": {
+      "name": "assessment_attempt_scores",
+      "schema": "",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "assessment_id": {
+          "name": "assessment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attempt_id": {
+          "name": "attempt_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "criterion_id": {
+          "name": "criterion_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "points": {
+          "name": "points",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "max_points": {
+          "name": "max_points",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "assessment_attempt_scores_criterion_idx": {
+          "name": "assessment_attempt_scores_criterion_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "assessment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "criterion_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "assessment_attempt_scores_attempt_fk": {
+          "name": "assessment_attempt_scores_attempt_fk",
+          "tableFrom": "assessment_attempt_scores",
+          "columnsFrom": [
+            "organization_id",
+            "assessment_id",
+            "attempt_id"
+          ],
+          "tableTo": "assessment_attempts",
+          "columnsTo": [
+            "organization_id",
+            "assessment_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "assessment_attempt_scores_criterion_fk": {
+          "name": "assessment_attempt_scores_criterion_fk",
+          "tableFrom": "assessment_attempt_scores",
+          "columnsFrom": [
+            "organization_id",
+            "assessment_id",
+            "criterion_id"
+          ],
+          "tableTo": "assessment_criteria",
+          "columnsTo": [
+            "organization_id",
+            "assessment_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {
+        "assessment_attempt_scores_pkey": {
+          "name": "assessment_attempt_scores_pkey",
+          "columns": [
+            "organization_id",
+            "assessment_id",
+            "attempt_id",
+            "criterion_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "assessment_attempt_scores_max_valid": {
+          "name": "assessment_attempt_scores_max_valid",
+          "value": "\"assessment_attempt_scores\".\"max_points\" BETWEEN 1 AND 1000"
+        },
+        "assessment_attempt_scores_points_valid": {
+          "name": "assessment_attempt_scores_points_valid",
+          "value": "\"assessment_attempt_scores\".\"points\" BETWEEN 0 AND \"assessment_attempt_scores\".\"max_points\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.assessment_attempts": {
+      "name": "assessment_attempts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "assessment_id": {
+          "name": "assessment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "enrollment_id": {
+          "name": "enrollment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "learner_user_id": {
+          "name": "learner_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attempt_number": {
+          "name": "attempt_number",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "total_points": {
+          "name": "total_points",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "possible_points": {
+          "name": "possible_points",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pass_mark": {
+          "name": "pass_mark",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "score_percent": {
+          "name": "score_percent",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false,
+          "generated": {
+            "type": "stored",
+            "as": "((total_points * 100) / possible_points)::smallint"
+          }
+        },
+        "passed": {
+          "name": "passed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false,
+          "generated": {
+            "type": "stored",
+            "as": "(total_points * 100 >= pass_mark * possible_points)"
+          }
+        },
+        "note": {
+          "name": "note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "assessment_attempt_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'recorded'"
+        },
+        "recorded_by_user_id": {
+          "name": "recorded_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "voided_by_user_id": {
+          "name": "voided_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "voided_at": {
+          "name": "voided_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "void_reason": {
+          "name": "void_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "assessment_attempts_enrollment_idx": {
+          "name": "assessment_attempts_enrollment_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "enrollment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "learner_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "assessment_attempts_recorded_by_user_id_users_id_fk": {
+          "name": "assessment_attempts_recorded_by_user_id_users_id_fk",
+          "tableFrom": "assessment_attempts",
+          "columnsFrom": [
+            "recorded_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "assessment_attempts_voided_by_user_id_users_id_fk": {
+          "name": "assessment_attempts_voided_by_user_id_users_id_fk",
+          "tableFrom": "assessment_attempts",
+          "columnsFrom": [
+            "voided_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "assessment_attempts_enrollment_fk": {
+          "name": "assessment_attempts_enrollment_fk",
+          "tableFrom": "assessment_attempts",
+          "columnsFrom": [
+            "organization_id",
+            "enrollment_id",
+            "learner_user_id"
+          ],
+          "tableTo": "enrollments",
+          "columnsTo": [
+            "organization_id",
+            "id",
+            "user_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "assessment_attempts_assessment_fk": {
+          "name": "assessment_attempts_assessment_fk",
+          "tableFrom": "assessment_attempts",
+          "columnsFrom": [
+            "organization_id",
+            "assessment_id"
+          ],
+          "tableTo": "assessments",
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "assessment_attempts_assessment_id_key": {
+          "name": "assessment_attempts_assessment_id_key",
+          "columns": [
+            "organization_id",
+            "assessment_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "assessment_attempts_number_key": {
+          "name": "assessment_attempts_number_key",
+          "columns": [
+            "organization_id",
+            "enrollment_id",
+            "assessment_id",
+            "attempt_number"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "assessment_attempts_number_valid": {
+          "name": "assessment_attempts_number_valid",
+          "value": "\"assessment_attempts\".\"attempt_number\" >= 1"
+        },
+        "assessment_attempts_points_valid": {
+          "name": "assessment_attempts_points_valid",
+          "value": "\"assessment_attempts\".\"possible_points\" BETWEEN 1 AND 50000 AND \"assessment_attempts\".\"total_points\" BETWEEN 0 AND \"assessment_attempts\".\"possible_points\""
+        },
+        "assessment_attempts_pass_mark_range": {
+          "name": "assessment_attempts_pass_mark_range",
+          "value": "\"assessment_attempts\".\"pass_mark\" BETWEEN 1 AND 100"
+        },
+        "assessment_attempts_note_length": {
+          "name": "assessment_attempts_note_length",
+          "value": "\"assessment_attempts\".\"note\" IS NULL OR char_length(\"assessment_attempts\".\"note\") BETWEEN 1 AND 1000"
+        },
+        "assessment_attempts_no_self": {
+          "name": "assessment_attempts_no_self",
+          "value": "\"assessment_attempts\".\"recorded_by_user_id\" IS DISTINCT FROM \"assessment_attempts\".\"learner_user_id\""
+        },
+        "assessment_attempts_void": {
+          "name": "assessment_attempts_void",
+          "value": "(\"assessment_attempts\".\"status\" = 'recorded' AND \"assessment_attempts\".\"voided_at\" IS NULL AND \"assessment_attempts\".\"voided_by_user_id\" IS NULL\n            AND \"assessment_attempts\".\"void_reason\" IS NULL)\n       OR (\"assessment_attempts\".\"status\" = 'voided' AND \"assessment_attempts\".\"voided_at\" IS NOT NULL\n            AND \"assessment_attempts\".\"void_reason\" ~ '[^[:space:]]' AND char_length(\"assessment_attempts\".\"void_reason\") <= 1000)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.assessment_criteria": {
+      "name": "assessment_criteria",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "assessment_id": {
+          "name": "assessment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "position": {
+          "name": "position",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "max_points": {
+          "name": "max_points",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "assessment_criteria_position_key": {
+          "name": "assessment_criteria_position_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "assessment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "position",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "assessment_criteria_name_key": {
+          "name": "assessment_criteria_name_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "assessment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "assessment_criteria_assessment_fk": {
+          "name": "assessment_criteria_assessment_fk",
+          "tableFrom": "assessment_criteria",
+          "columnsFrom": [
+            "organization_id",
+            "assessment_id"
+          ],
+          "tableTo": "assessments",
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "assessment_criteria_organization_id_id_key": {
+          "name": "assessment_criteria_organization_id_id_key",
+          "columns": [
+            "organization_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "assessment_criteria_assessment_id_key": {
+          "name": "assessment_criteria_assessment_id_key",
+          "columns": [
+            "organization_id",
+            "assessment_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "assessment_criteria_name_valid": {
+          "name": "assessment_criteria_name_valid",
+          "value": "char_length(btrim(\"assessment_criteria\".\"name\"::text)) BETWEEN 1 AND 200 AND \"assessment_criteria\".\"name\"::text !~ '[[:cntrl:]]'"
+        },
+        "assessment_criteria_position_range": {
+          "name": "assessment_criteria_position_range",
+          "value": "\"assessment_criteria\".\"position\" BETWEEN 1 AND 50"
+        },
+        "assessment_criteria_max_points_range": {
+          "name": "assessment_criteria_max_points_range",
+          "value": "\"assessment_criteria\".\"max_points\" BETWEEN 1 AND 1000"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.assessments": {
+      "name": "assessments",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "course_id": {
+          "name": "course_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "title": {
+          "name": "title",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pass_mark": {
+          "name": "pass_mark",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "max_attempts": {
+          "name": "max_attempts",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "program_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "assessments_program_course_idx": {
+          "name": "assessments_program_course_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "course_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "assessments_program_title_key": {
+          "name": "assessments_program_title_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "title",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"assessments\".\"status\" = 'active'",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "assessments_created_by_user_id_users_id_fk": {
+          "name": "assessments_created_by_user_id_users_id_fk",
+          "tableFrom": "assessments",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "assessments_program_fk": {
+          "name": "assessments_program_fk",
+          "tableFrom": "assessments",
+          "columnsFrom": [
+            "organization_id",
+            "program_id"
+          ],
+          "tableTo": "programs",
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "assessments_course_fk": {
+          "name": "assessments_course_fk",
+          "tableFrom": "assessments",
+          "columnsFrom": [
+            "organization_id",
+            "program_id",
+            "course_id"
+          ],
+          "tableTo": "courses",
+          "columnsTo": [
+            "organization_id",
+            "program_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "assessments_organization_id_id_key": {
+          "name": "assessments_organization_id_id_key",
+          "columns": [
+            "organization_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "assessments_program_id_key": {
+          "name": "assessments_program_id_key",
+          "columns": [
+            "organization_id",
+            "program_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "assessments_title_valid": {
+          "name": "assessments_title_valid",
+          "value": "char_length(btrim(\"assessments\".\"title\"::text)) BETWEEN 1 AND 200 AND \"assessments\".\"title\"::text !~ '[[:cntrl:]]'"
+        },
+        "assessments_description_length": {
+          "name": "assessments_description_length",
+          "value": "\"assessments\".\"description\" IS NULL OR char_length(\"assessments\".\"description\") <= 2000"
+        },
+        "assessments_pass_mark_range": {
+          "name": "assessments_pass_mark_range",
+          "value": "\"assessments\".\"pass_mark\" BETWEEN 1 AND 100"
+        },
+        "assessments_max_attempts_range": {
+          "name": "assessments_max_attempts_range",
+          "value": "\"assessments\".\"max_attempts\" BETWEEN 1 AND 10"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.audit_events": {
+      "name": "audit_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_user_id": {
+          "name": "actor_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "action": {
+          "name": "action",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "target_type": {
+          "name": "target_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "target_id": {
+          "name": "target_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "details": {
+          "name": "details",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "audit_events_organization_created_idx": {
+          "name": "audit_events_organization_created_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "audit_events_target_idx": {
+          "name": "audit_events_target_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "target_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "target_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "audit_events_organization_id_organizations_id_fk": {
+          "name": "audit_events_organization_id_organizations_id_fk",
+          "tableFrom": "audit_events",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "tableTo": "organizations",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "audit_events_actor_user_id_users_id_fk": {
+          "name": "audit_events_actor_user_id_users_id_fk",
+          "tableFrom": "audit_events",
+          "columnsFrom": [
+            "actor_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "audit_events_action_format": {
+          "name": "audit_events_action_format",
+          "value": "char_length(\"audit_events\".\"action\") <= 100 AND \"audit_events\".\"action\" ~ '^[a-z]+(\\.[a-z_]+)+$'"
+        },
+        "audit_events_details_object": {
+          "name": "audit_events_details_object",
+          "value": "jsonb_typeof(\"audit_events\".\"details\") = 'object'"
+        },
+        "audit_events_details_size": {
+          "name": "audit_events_details_size",
+          "value": "pg_column_size(\"audit_events\".\"details\") <= 8192"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.cohort_progress_revisions": {
+      "name": "cohort_progress_revisions",
+      "schema": "",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "cohort_id": {
+          "name": "cohort_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revision": {
+          "name": "revision",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "published_revision": {
+          "name": "published_revision",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "cohort_progress_revisions_cohort_fk": {
+          "name": "cohort_progress_revisions_cohort_fk",
+          "tableFrom": "cohort_progress_revisions",
+          "columnsFrom": [
+            "organization_id",
+            "cohort_id"
+          ],
+          "tableTo": "cohorts",
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {
+        "cohort_progress_revisions_pkey": {
+          "name": "cohort_progress_revisions_pkey",
+          "columns": [
+            "organization_id",
+            "cohort_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "cohort_progress_revisions_order": {
+          "name": "cohort_progress_revisions_order",
+          "value": "\"cohort_progress_revisions\".\"revision\" >= 0 AND \"cohort_progress_revisions\".\"published_revision\" BETWEEN 0 AND \"cohort_progress_revisions\".\"revision\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.cohort_trainers": {
+      "name": "cohort_trainers",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "cohort_id": {
+          "name": "cohort_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "program_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "assigned_by_user_id": {
+          "name": "assigned_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "cohort_trainers_cohort_idx": {
+          "name": "cohort_trainers_cohort_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "cohort_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "cohort_trainers_member_idx": {
+          "name": "cohort_trainers_member_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "cohort_trainers_active_key": {
+          "name": "cohort_trainers_active_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "cohort_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"cohort_trainers\".\"status\" = 'active'",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "cohort_trainers_assigned_by_user_id_users_id_fk": {
+          "name": "cohort_trainers_assigned_by_user_id_users_id_fk",
+          "tableFrom": "cohort_trainers",
+          "columnsFrom": [
+            "assigned_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "cohort_trainers_cohort_fk": {
+          "name": "cohort_trainers_cohort_fk",
+          "tableFrom": "cohort_trainers",
+          "columnsFrom": [
+            "organization_id",
+            "cohort_id"
+          ],
+          "tableTo": "cohorts",
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "cohort_trainers_member_fk": {
+          "name": "cohort_trainers_member_fk",
+          "tableFrom": "cohort_trainers",
+          "columnsFrom": [
+            "organization_id",
+            "user_id"
+          ],
+          "tableTo": "memberships",
+          "columnsTo": [
+            "organization_id",
+            "user_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.cohorts": {
+      "name": "cohorts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "end_date": {
+          "name": "end_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "cohort_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'planned'"
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "cohorts_program_name_key": {
+          "name": "cohorts_program_name_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "cohorts_created_by_user_id_users_id_fk": {
+          "name": "cohorts_created_by_user_id_users_id_fk",
+          "tableFrom": "cohorts",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "cohorts_program_fk": {
+          "name": "cohorts_program_fk",
+          "tableFrom": "cohorts",
+          "columnsFrom": [
+            "organization_id",
+            "program_id"
+          ],
+          "tableTo": "programs",
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "cohorts_organization_id_id_key": {
+          "name": "cohorts_organization_id_id_key",
+          "columns": [
+            "organization_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "cohorts_name_valid": {
+          "name": "cohorts_name_valid",
+          "value": "char_length(btrim(\"cohorts\".\"name\"::text)) BETWEEN 1 AND 200 AND \"cohorts\".\"name\"::text !~ '[[:cntrl:]]'"
+        },
+        "cohorts_dates_ordered": {
+          "name": "cohorts_dates_ordered",
+          "value": "\"cohorts\".\"end_date\" >= \"cohorts\".\"start_date\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.completions": {
+      "name": "completions",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "enrollment_id": {
+          "name": "enrollment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "learner_user_id": {
+          "name": "learner_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "requirement_kind",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "course_id": {
+          "name": "course_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "module_id": {
+          "name": "module_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "completion_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "note": {
+          "name": "note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "recorded_by_user_id": {
+          "name": "recorded_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "revoked_by_user_id": {
+          "name": "revoked_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "completions_enrollment_idx": {
+          "name": "completions_enrollment_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "enrollment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "learner_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "completions_course_module_idx": {
+          "name": "completions_course_module_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "course_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "module_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "completions_active_course_key": {
+          "name": "completions_active_course_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "enrollment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "course_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"completions\".\"kind\" = 'course' AND \"completions\".\"status\" = 'active'",
+          "concurrently": false
+        },
+        "completions_active_module_key": {
+          "name": "completions_active_module_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "enrollment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "module_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"completions\".\"kind\" = 'module' AND \"completions\".\"status\" = 'active'",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "completions_recorded_by_user_id_users_id_fk": {
+          "name": "completions_recorded_by_user_id_users_id_fk",
+          "tableFrom": "completions",
+          "columnsFrom": [
+            "recorded_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "completions_revoked_by_user_id_users_id_fk": {
+          "name": "completions_revoked_by_user_id_users_id_fk",
+          "tableFrom": "completions",
+          "columnsFrom": [
+            "revoked_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "completions_enrollment_fk": {
+          "name": "completions_enrollment_fk",
+          "tableFrom": "completions",
+          "columnsFrom": [
+            "organization_id",
+            "enrollment_id",
+            "learner_user_id"
+          ],
+          "tableTo": "enrollments",
+          "columnsTo": [
+            "organization_id",
+            "id",
+            "user_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "completions_course_fk": {
+          "name": "completions_course_fk",
+          "tableFrom": "completions",
+          "columnsFrom": [
+            "organization_id",
+            "course_id"
+          ],
+          "tableTo": "courses",
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "completions_module_fk": {
+          "name": "completions_module_fk",
+          "tableFrom": "completions",
+          "columnsFrom": [
+            "organization_id",
+            "course_id",
+            "module_id"
+          ],
+          "tableTo": "modules",
+          "columnsTo": [
+            "organization_id",
+            "course_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "completions_shape": {
+          "name": "completions_shape",
+          "value": "(\"completions\".\"kind\" = 'course' AND \"completions\".\"module_id\" IS NULL)\n        OR (\"completions\".\"kind\" = 'module' AND \"completions\".\"module_id\" IS NOT NULL)"
+        },
+        "completions_revocation": {
+          "name": "completions_revocation",
+          "value": "(\"completions\".\"status\" = 'active' AND \"completions\".\"revoked_at\" IS NULL AND \"completions\".\"revoked_by_user_id\" IS NULL)\n        OR (\"completions\".\"status\" = 'revoked' AND \"completions\".\"revoked_at\" IS NOT NULL)"
+        },
+        "completions_note_length": {
+          "name": "completions_note_length",
+          "value": "\"completions\".\"note\" IS NULL OR char_length(\"completions\".\"note\") BETWEEN 1 AND 1000"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.courses": {
+      "name": "courses",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code": {
+          "name": "code",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "position": {
+          "name": "position",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "program_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "courses_program_name_key": {
+          "name": "courses_program_name_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "courses_program_code_key": {
+          "name": "courses_program_code_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "code",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"courses\".\"code\" IS NOT NULL",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "courses_created_by_user_id_users_id_fk": {
+          "name": "courses_created_by_user_id_users_id_fk",
+          "tableFrom": "courses",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "courses_program_fk": {
+          "name": "courses_program_fk",
+          "tableFrom": "courses",
+          "columnsFrom": [
+            "organization_id",
+            "program_id"
+          ],
+          "tableTo": "programs",
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "courses_organization_id_id_key": {
+          "name": "courses_organization_id_id_key",
+          "columns": [
+            "organization_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "courses_organization_program_id_key": {
+          "name": "courses_organization_program_id_key",
+          "columns": [
+            "organization_id",
+            "program_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "courses_name_valid": {
+          "name": "courses_name_valid",
+          "value": "char_length(btrim(\"courses\".\"name\"::text)) BETWEEN 1 AND 200 AND \"courses\".\"name\"::text !~ '[[:cntrl:]]'"
+        },
+        "courses_code_valid": {
+          "name": "courses_code_valid",
+          "value": "\"courses\".\"code\" IS NULL OR (char_length(btrim(\"courses\".\"code\"::text)) BETWEEN 1 AND 50 AND \"courses\".\"code\"::text !~ '[[:cntrl:]]')"
+        },
+        "courses_description_length": {
+          "name": "courses_description_length",
+          "value": "\"courses\".\"description\" IS NULL OR char_length(\"courses\".\"description\") <= 2000"
+        },
+        "courses_position_valid": {
+          "name": "courses_position_valid",
+          "value": "\"courses\".\"position\" BETWEEN 0 AND 9999"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.credential_requirements": {
+      "name": "credential_requirements",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "requirement_kind",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "min_minutes": {
+          "name": "min_minutes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "hour_category": {
+          "name": "hour_category",
+          "type": "hour_category",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "course_id": {
+          "name": "course_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "module_id": {
+          "name": "module_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "assessment_id": {
+          "name": "assessment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "min_days": {
+          "name": "min_days",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "program_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "credential_requirements_assessment_idx": {
+          "name": "credential_requirements_assessment_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "assessment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "credential_requirements_assessment_key": {
+          "name": "credential_requirements_assessment_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "assessment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"credential_requirements\".\"assessment_id\" IS NOT NULL AND \"credential_requirements\".\"status\" = 'active'",
+          "concurrently": false
+        },
+        "credential_requirements_min_days_key": {
+          "name": "credential_requirements_min_days_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"credential_requirements\".\"min_days\" IS NOT NULL AND \"credential_requirements\".\"status\" = 'active'",
+          "concurrently": false
+        },
+        "credential_requirements_category_key": {
+          "name": "credential_requirements_category_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "hour_category",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"credential_requirements\".\"hour_category\" IS NOT NULL AND \"credential_requirements\".\"status\" = 'active'",
+          "concurrently": false
+        },
+        "credential_requirements_program_idx": {
+          "name": "credential_requirements_program_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "course_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "credential_requirements_module_idx": {
+          "name": "credential_requirements_module_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "course_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "module_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "credential_requirements_min_hours_key": {
+          "name": "credential_requirements_min_hours_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"credential_requirements\".\"kind\" = 'min_hours' AND \"credential_requirements\".\"status\" = 'active'",
+          "concurrently": false
+        },
+        "credential_requirements_course_key": {
+          "name": "credential_requirements_course_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "course_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"credential_requirements\".\"kind\" = 'course' AND \"credential_requirements\".\"status\" = 'active'",
+          "concurrently": false
+        },
+        "credential_requirements_module_key": {
+          "name": "credential_requirements_module_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "module_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"credential_requirements\".\"kind\" = 'module' AND \"credential_requirements\".\"status\" = 'active'",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "credential_requirements_created_by_user_id_users_id_fk": {
+          "name": "credential_requirements_created_by_user_id_users_id_fk",
+          "tableFrom": "credential_requirements",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "credential_requirements_assessment_fk": {
+          "name": "credential_requirements_assessment_fk",
+          "tableFrom": "credential_requirements",
+          "columnsFrom": [
+            "organization_id",
+            "program_id",
+            "assessment_id"
+          ],
+          "tableTo": "assessments",
+          "columnsTo": [
+            "organization_id",
+            "program_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "credential_requirements_program_fk": {
+          "name": "credential_requirements_program_fk",
+          "tableFrom": "credential_requirements",
+          "columnsFrom": [
+            "organization_id",
+            "program_id"
+          ],
+          "tableTo": "programs",
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "credential_requirements_course_fk": {
+          "name": "credential_requirements_course_fk",
+          "tableFrom": "credential_requirements",
+          "columnsFrom": [
+            "organization_id",
+            "program_id",
+            "course_id"
+          ],
+          "tableTo": "courses",
+          "columnsTo": [
+            "organization_id",
+            "program_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "credential_requirements_module_fk": {
+          "name": "credential_requirements_module_fk",
+          "tableFrom": "credential_requirements",
+          "columnsFrom": [
+            "organization_id",
+            "course_id",
+            "module_id"
+          ],
+          "tableTo": "modules",
+          "columnsTo": [
+            "organization_id",
+            "course_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "credential_requirements_shape": {
+          "name": "credential_requirements_shape",
+          "value": "(\"credential_requirements\".\"kind\"::text = 'min_hours' AND \"credential_requirements\".\"min_minutes\" BETWEEN 1 AND 600000 AND \"credential_requirements\".\"course_id\" IS NULL AND \"credential_requirements\".\"module_id\" IS NULL AND \"credential_requirements\".\"assessment_id\" IS NULL AND \"credential_requirements\".\"min_days\" IS NULL AND \"credential_requirements\".\"hour_category\" IS NULL)\n        OR (\"credential_requirements\".\"kind\"::text = 'course' AND \"credential_requirements\".\"course_id\" IS NOT NULL AND \"credential_requirements\".\"module_id\" IS NULL AND \"credential_requirements\".\"min_minutes\" IS NULL AND \"credential_requirements\".\"assessment_id\" IS NULL AND \"credential_requirements\".\"min_days\" IS NULL AND \"credential_requirements\".\"hour_category\" IS NULL)\n        OR (\"credential_requirements\".\"kind\"::text = 'module' AND \"credential_requirements\".\"course_id\" IS NOT NULL AND \"credential_requirements\".\"module_id\" IS NOT NULL AND \"credential_requirements\".\"min_minutes\" IS NULL AND \"credential_requirements\".\"assessment_id\" IS NULL AND \"credential_requirements\".\"min_days\" IS NULL AND \"credential_requirements\".\"hour_category\" IS NULL)\n        OR (\"credential_requirements\".\"kind\"::text = 'pass_assessment' AND \"credential_requirements\".\"assessment_id\" IS NOT NULL AND \"credential_requirements\".\"course_id\" IS NULL AND \"credential_requirements\".\"module_id\" IS NULL AND \"credential_requirements\".\"min_minutes\" IS NULL AND \"credential_requirements\".\"min_days\" IS NULL AND \"credential_requirements\".\"hour_category\" IS NULL)\n        OR (\"credential_requirements\".\"kind\"::text = 'minimum_programme_duration' AND \"credential_requirements\".\"min_days\" IS NOT NULL AND \"credential_requirements\".\"min_days\" BETWEEN 1 AND 3650 AND \"credential_requirements\".\"course_id\" IS NULL AND \"credential_requirements\".\"module_id\" IS NULL AND \"credential_requirements\".\"min_minutes\" IS NULL AND \"credential_requirements\".\"assessment_id\" IS NULL AND \"credential_requirements\".\"hour_category\" IS NULL)\n        OR (\"credential_requirements\".\"kind\"::text = 'category_hours' AND \"credential_requirements\".\"hour_category\" IS NOT NULL AND \"credential_requirements\".\"min_minutes\" IS NOT NULL AND \"credential_requirements\".\"min_minutes\" BETWEEN 1 AND 600000 AND \"credential_requirements\".\"course_id\" IS NULL AND \"credential_requirements\".\"module_id\" IS NULL AND \"credential_requirements\".\"assessment_id\" IS NULL AND \"credential_requirements\".\"min_days\" IS NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.enrollments": {
+      "name": "enrollments",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "cohort_id": {
+          "name": "cohort_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "enrollment_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "enrolled_by_user_id": {
+          "name": "enrolled_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "completed_by_user_id": {
+          "name": "completed_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "withdrawn_at": {
+          "name": "withdrawn_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "withdrawn_by_user_id": {
+          "name": "withdrawn_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "withdrawal_reason": {
+          "name": "withdrawal_reason",
+          "type": "enrollment_withdrawal_reason",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "withdrawal_note": {
+          "name": "withdrawal_note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "enrollments_cohort_idx": {
+          "name": "enrollments_cohort_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "cohort_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "enrollments_open_learner_key": {
+          "name": "enrollments_open_learner_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "cohort_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"enrollments\".\"status\" IN ('active', 'completed')",
+          "concurrently": false
+        },
+        "enrollments_user_org_idx": {
+          "name": "enrollments_user_org_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "enrollments_user_id_users_id_fk": {
+          "name": "enrollments_user_id_users_id_fk",
+          "tableFrom": "enrollments",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        },
+        "enrollments_enrolled_by_user_id_users_id_fk": {
+          "name": "enrollments_enrolled_by_user_id_users_id_fk",
+          "tableFrom": "enrollments",
+          "columnsFrom": [
+            "enrolled_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "enrollments_completed_by_user_id_users_id_fk": {
+          "name": "enrollments_completed_by_user_id_users_id_fk",
+          "tableFrom": "enrollments",
+          "columnsFrom": [
+            "completed_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "enrollments_withdrawn_by_user_id_users_id_fk": {
+          "name": "enrollments_withdrawn_by_user_id_users_id_fk",
+          "tableFrom": "enrollments",
+          "columnsFrom": [
+            "withdrawn_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "enrollments_cohort_fk": {
+          "name": "enrollments_cohort_fk",
+          "tableFrom": "enrollments",
+          "columnsFrom": [
+            "organization_id",
+            "cohort_id"
+          ],
+          "tableTo": "cohorts",
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "enrollments_org_id_user_key": {
+          "name": "enrollments_org_id_user_key",
+          "columns": [
+            "organization_id",
+            "id",
+            "user_id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "enrollments_lifecycle": {
+          "name": "enrollments_lifecycle",
+          "value": "(\"enrollments\".\"status\" = 'active'\n            AND \"enrollments\".\"completed_at\" IS NULL AND \"enrollments\".\"completed_by_user_id\" IS NULL\n            AND \"enrollments\".\"withdrawn_at\" IS NULL AND \"enrollments\".\"withdrawn_by_user_id\" IS NULL\n            AND \"enrollments\".\"withdrawal_reason\" IS NULL AND \"enrollments\".\"withdrawal_note\" IS NULL)\n       OR (\"enrollments\".\"status\" = 'completed' AND \"enrollments\".\"completed_at\" IS NOT NULL\n            AND \"enrollments\".\"withdrawn_at\" IS NULL AND \"enrollments\".\"withdrawn_by_user_id\" IS NULL\n            AND \"enrollments\".\"withdrawal_reason\" IS NULL AND \"enrollments\".\"withdrawal_note\" IS NULL)\n       OR (\"enrollments\".\"status\" = 'withdrawn' AND \"enrollments\".\"withdrawn_at\" IS NOT NULL\n            AND \"enrollments\".\"withdrawal_reason\" IS NOT NULL\n            AND \"enrollments\".\"completed_at\" IS NULL AND \"enrollments\".\"completed_by_user_id\" IS NULL)"
+        },
+        "enrollments_note_length": {
+          "name": "enrollments_note_length",
+          "value": "\"enrollments\".\"withdrawal_note\" IS NULL OR char_length(\"enrollments\".\"withdrawal_note\") <= 500"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.hour_entries": {
+      "name": "hour_entries",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "enrollment_id": {
+          "name": "enrollment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "learner_user_id": {
+          "name": "learner_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "activity_date": {
+          "name": "activity_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "minutes": {
+          "name": "minutes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "hour_entry_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'submitted'"
+        },
+        "category": {
+          "name": "category",
+          "type": "hour_category",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'other'"
+        },
+        "assigned_reviewer_user_id": {
+          "name": "assigned_reviewer_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reviewed_at": {
+          "name": "reviewed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reviewed_by_user_id": {
+          "name": "reviewed_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "review_note": {
+          "name": "review_note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "withdrawn_at": {
+          "name": "withdrawn_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_by_user_id": {
+          "name": "revoked_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revocation_reason": {
+          "name": "revocation_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "hour_entries_enrollment_idx": {
+          "name": "hour_entries_enrollment_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "enrollment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "learner_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "hour_entries_assigned_reviewer_user_id_users_id_fk": {
+          "name": "hour_entries_assigned_reviewer_user_id_users_id_fk",
+          "tableFrom": "hour_entries",
+          "columnsFrom": [
+            "assigned_reviewer_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "hour_entries_reviewed_by_user_id_users_id_fk": {
+          "name": "hour_entries_reviewed_by_user_id_users_id_fk",
+          "tableFrom": "hour_entries",
+          "columnsFrom": [
+            "reviewed_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "hour_entries_revoked_by_user_id_users_id_fk": {
+          "name": "hour_entries_revoked_by_user_id_users_id_fk",
+          "tableFrom": "hour_entries",
+          "columnsFrom": [
+            "revoked_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "hour_entries_enrollment_fk": {
+          "name": "hour_entries_enrollment_fk",
+          "tableFrom": "hour_entries",
+          "columnsFrom": [
+            "organization_id",
+            "enrollment_id",
+            "learner_user_id"
+          ],
+          "tableTo": "enrollments",
+          "columnsTo": [
+            "organization_id",
+            "id",
+            "user_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "hour_entries_minutes_range": {
+          "name": "hour_entries_minutes_range",
+          "value": "\"hour_entries\".\"minutes\" BETWEEN 1 AND 720"
+        },
+        "hour_entries_description_length": {
+          "name": "hour_entries_description_length",
+          "value": "char_length(btrim(\"hour_entries\".\"description\")) BETWEEN 1 AND 1000"
+        },
+        "hour_entries_review_note_length": {
+          "name": "hour_entries_review_note_length",
+          "value": "\"hour_entries\".\"review_note\" IS NULL OR char_length(\"hour_entries\".\"review_note\") <= 1000"
+        },
+        "hour_entries_lifecycle": {
+          "name": "hour_entries_lifecycle",
+          "value": "(\"hour_entries\".\"status\" = 'submitted' AND \"hour_entries\".\"reviewed_at\" IS NULL AND \"hour_entries\".\"reviewed_by_user_id\" IS NULL\n            AND \"hour_entries\".\"review_note\" IS NULL AND \"hour_entries\".\"withdrawn_at\" IS NULL)\n       OR (\"hour_entries\".\"status\" = 'approved' AND \"hour_entries\".\"reviewed_at\" IS NOT NULL AND \"hour_entries\".\"withdrawn_at\" IS NULL)\n       OR (\"hour_entries\".\"status\" = 'rejected' AND \"hour_entries\".\"reviewed_at\" IS NOT NULL AND \"hour_entries\".\"withdrawn_at\" IS NULL\n            AND \"hour_entries\".\"review_note\" IS NOT NULL AND btrim(\"hour_entries\".\"review_note\") <> '')\n       OR (\"hour_entries\".\"status\" = 'withdrawn' AND \"hour_entries\".\"withdrawn_at\" IS NOT NULL AND \"hour_entries\".\"reviewed_at\" IS NULL\n            AND \"hour_entries\".\"reviewed_by_user_id\" IS NULL AND \"hour_entries\".\"review_note\" IS NULL)\n       OR (\"hour_entries\".\"status\"::text = 'revoked' AND \"hour_entries\".\"reviewed_at\" IS NOT NULL AND \"hour_entries\".\"withdrawn_at\" IS NULL)"
+        },
+        "hour_entries_revocation": {
+          "name": "hour_entries_revocation",
+          "value": "(\"hour_entries\".\"status\"::text <> 'revoked' AND \"hour_entries\".\"revoked_at\" IS NULL AND \"hour_entries\".\"revoked_by_user_id\" IS NULL\n            AND \"hour_entries\".\"revocation_reason\" IS NULL)\n       OR (\"hour_entries\".\"status\"::text = 'revoked' AND \"hour_entries\".\"revoked_at\" IS NOT NULL\n            AND \"hour_entries\".\"revocation_reason\" IS NOT NULL AND \"hour_entries\".\"revocation_reason\" ~ '[^[:space:]]'\n            AND char_length(\"hour_entries\".\"revocation_reason\") <= 1000)"
+        },
+        "hour_entries_no_self_review": {
+          "name": "hour_entries_no_self_review",
+          "value": "\"hour_entries\".\"reviewed_by_user_id\" IS NULL OR \"hour_entries\".\"reviewed_by_user_id\" <> \"hour_entries\".\"learner_user_id\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.invitations": {
+      "name": "invitations",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "email": {
+          "name": "email",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "role": {
+          "name": "role",
+          "type": "member_role",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invited_by_user_id": {
+          "name": "invited_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "accepted_at": {
+          "name": "accepted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "accepted_by_user_id": {
+          "name": "accepted_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "invitations_open_organization_email_key": {
+          "name": "invitations_open_organization_email_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "email",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"invitations\".\"accepted_at\" IS NULL AND \"invitations\".\"revoked_at\" IS NULL",
+          "concurrently": false
+        },
+        "invitations_email_idx": {
+          "name": "invitations_email_idx",
+          "columns": [
+            {
+              "expression": "email",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "invitations_organization_id_organizations_id_fk": {
+          "name": "invitations_organization_id_organizations_id_fk",
+          "tableFrom": "invitations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "tableTo": "organizations",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "invitations_invited_by_user_id_users_id_fk": {
+          "name": "invitations_invited_by_user_id_users_id_fk",
+          "tableFrom": "invitations",
+          "columnsFrom": [
+            "invited_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "invitations_accepted_by_user_id_users_id_fk": {
+          "name": "invitations_accepted_by_user_id_users_id_fk",
+          "tableFrom": "invitations",
+          "columnsFrom": [
+            "accepted_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "invitations_email_format": {
+          "name": "invitations_email_format",
+          "value": "char_length(\"invitations\".\"email\") <= 320 AND \"invitations\".\"email\"::text ~ '^[^@\\s]+@[^@\\s]+$'"
+        },
+        "invitations_expiry_after_creation": {
+          "name": "invitations_expiry_after_creation",
+          "value": "\"invitations\".\"expires_at\" > \"invitations\".\"created_at\""
+        },
+        "invitations_not_accepted_and_revoked": {
+          "name": "invitations_not_accepted_and_revoked",
+          "value": "\"invitations\".\"accepted_at\" IS NULL OR \"invitations\".\"revoked_at\" IS NULL"
+        },
+        "invitations_accepted_consistent": {
+          "name": "invitations_accepted_consistent",
+          "value": "(\"invitations\".\"accepted_at\" IS NULL) = (\"invitations\".\"accepted_by_user_id\" IS NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.materials": {
+      "name": "materials",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "course_id": {
+          "name": "course_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "module_id": {
+          "name": "module_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "material_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending_upload'"
+        },
+        "file_name": {
+          "name": "file_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mime_type": {
+          "name": "mime_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "size_bytes": {
+          "name": "size_bytes",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sha256": {
+          "name": "sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rejection_reason": {
+          "name": "rejection_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "storage_key": {
+          "name": "storage_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "uploaded_by_user_id": {
+          "name": "uploaded_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "materials_program_course_idx": {
+          "name": "materials_program_course_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "course_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "materials_course_module_idx": {
+          "name": "materials_course_module_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "course_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "module_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "materials_storage_key_key": {
+          "name": "materials_storage_key_key",
+          "columns": [
+            {
+              "expression": "storage_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "materials_uploaded_by_user_id_users_id_fk": {
+          "name": "materials_uploaded_by_user_id_users_id_fk",
+          "tableFrom": "materials",
+          "columnsFrom": [
+            "uploaded_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "materials_course_fk": {
+          "name": "materials_course_fk",
+          "tableFrom": "materials",
+          "columnsFrom": [
+            "organization_id",
+            "program_id",
+            "course_id"
+          ],
+          "tableTo": "courses",
+          "columnsTo": [
+            "organization_id",
+            "program_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "materials_module_fk": {
+          "name": "materials_module_fk",
+          "tableFrom": "materials",
+          "columnsFrom": [
+            "organization_id",
+            "course_id",
+            "module_id"
+          ],
+          "tableTo": "modules",
+          "columnsTo": [
+            "organization_id",
+            "course_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "materials_title_length": {
+          "name": "materials_title_length",
+          "value": "char_length(btrim(\"materials\".\"title\")) BETWEEN 1 AND 200"
+        },
+        "materials_description_length": {
+          "name": "materials_description_length",
+          "value": "\"materials\".\"description\" IS NULL OR char_length(\"materials\".\"description\") BETWEEN 1 AND 2000"
+        },
+        "materials_file_name": {
+          "name": "materials_file_name",
+          "value": "char_length(\"materials\".\"file_name\") BETWEEN 1 AND 255\n        AND strpos(\"materials\".\"file_name\", '/') = 0 AND strpos(\"materials\".\"file_name\", chr(92)) = 0\n        AND \"materials\".\"file_name\" !~ '[[:cntrl:]]'"
+        },
+        "materials_mime_type": {
+          "name": "materials_mime_type",
+          "value": "\"materials\".\"mime_type\" IN ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'image/png', 'image/jpeg')"
+        },
+        "materials_size": {
+          "name": "materials_size",
+          "value": "\"materials\".\"size_bytes\" >= 1 AND \"materials\".\"size_bytes\" <= CASE WHEN \"materials\".\"mime_type\" IN ('image/png', 'image/jpeg') THEN 10485760 ELSE 26214400 END"
+        },
+        "materials_sha256": {
+          "name": "materials_sha256",
+          "value": "\"materials\".\"sha256\" IS NULL OR \"materials\".\"sha256\" ~ '^[0-9a-f]{64}$'"
+        },
+        "materials_storage_key": {
+          "name": "materials_storage_key",
+          "value": "\"materials\".\"storage_key\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'\n        AND split_part(\"materials\".\"storage_key\", '/', 1) = \"materials\".\"organization_id\"::text"
+        },
+        "materials_lifecycle": {
+          "name": "materials_lifecycle",
+          "value": "(\"materials\".\"status\" = 'rejected') = (\"materials\".\"rejection_reason\" IS NOT NULL)\n        AND (\"materials\".\"status\" NOT IN ('available', 'archived') OR \"materials\".\"sha256\" IS NOT NULL)\n        AND (\"materials\".\"status\" <> 'pending_upload' OR \"materials\".\"sha256\" IS NULL)"
+        },
+        "materials_rejection_reason": {
+          "name": "materials_rejection_reason",
+          "value": "\"materials\".\"rejection_reason\" IS NULL OR (char_length(\"materials\".\"rejection_reason\") <= 40\n        AND \"materials\".\"rejection_reason\" ~ '^[a-z]+(-[a-z]+)*$')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.memberships": {
+      "name": "memberships",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "role": {
+          "name": "role",
+          "type": "member_role",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "membership_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "memberships_organization_user_key": {
+          "name": "memberships_organization_user_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "memberships_user_idx": {
+          "name": "memberships_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "memberships_organization_role_idx": {
+          "name": "memberships_organization_role_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "role",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "memberships_organization_id_organizations_id_fk": {
+          "name": "memberships_organization_id_organizations_id_fk",
+          "tableFrom": "memberships",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "tableTo": "organizations",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "memberships_user_id_users_id_fk": {
+          "name": "memberships_user_id_users_id_fk",
+          "tableFrom": "memberships",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.modules": {
+      "name": "modules",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "course_id": {
+          "name": "course_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "position": {
+          "name": "position",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "program_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "modules_course_name_key": {
+          "name": "modules_course_name_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "course_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "modules_created_by_user_id_users_id_fk": {
+          "name": "modules_created_by_user_id_users_id_fk",
+          "tableFrom": "modules",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "modules_course_fk": {
+          "name": "modules_course_fk",
+          "tableFrom": "modules",
+          "columnsFrom": [
+            "organization_id",
+            "course_id"
+          ],
+          "tableTo": "courses",
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "modules_organization_id_id_key": {
+          "name": "modules_organization_id_id_key",
+          "columns": [
+            "organization_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "modules_organization_course_id_key": {
+          "name": "modules_organization_course_id_key",
+          "columns": [
+            "organization_id",
+            "course_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "modules_name_valid": {
+          "name": "modules_name_valid",
+          "value": "char_length(btrim(\"modules\".\"name\"::text)) BETWEEN 1 AND 200 AND \"modules\".\"name\"::text !~ '[[:cntrl:]]'"
+        },
+        "modules_description_length": {
+          "name": "modules_description_length",
+          "value": "\"modules\".\"description\" IS NULL OR char_length(\"modules\".\"description\") <= 2000"
+        },
+        "modules_position_valid": {
+          "name": "modules_position_valid",
+          "value": "\"modules\".\"position\" BETWEEN 0 AND 9999"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.organizations": {
+      "name": "organizations",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slug": {
+          "name": "slug",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "organization_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "contact_email": {
+          "name": "contact_email",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "contact_phone": {
+          "name": "contact_phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "organizations_slug_key": {
+          "name": "organizations_slug_key",
+          "columns": [
+            {
+              "expression": "slug",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "organizations_created_by_user_id_users_id_fk": {
+          "name": "organizations_created_by_user_id_users_id_fk",
+          "tableFrom": "organizations",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "organizations_contact_email_format": {
+          "name": "organizations_contact_email_format",
+          "value": "\"organizations\".\"contact_email\" IS NULL OR (char_length(\"organizations\".\"contact_email\") <= 320 AND \"organizations\".\"contact_email\"::text ~ '^[^@\\s]+@[^@\\s]+$')"
+        },
+        "organizations_contact_phone_format": {
+          "name": "organizations_contact_phone_format",
+          "value": "\"organizations\".\"contact_phone\" IS NULL OR (\"organizations\".\"contact_phone\" ~ '^\\+?[0-9 ()-]{6,30}$' AND char_length(regexp_replace(\"organizations\".\"contact_phone\", '[^0-9]', '', 'g')) >= 6)"
+        },
+        "organizations_name_length": {
+          "name": "organizations_name_length",
+          "value": "char_length(btrim(\"organizations\".\"name\")) BETWEEN 1 AND 100"
+        },
+        "organizations_slug_format": {
+          "name": "organizations_slug_format",
+          "value": "\"organizations\".\"slug\"::text ~ '^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$' AND \"organizations\".\"slug\"::text NOT LIKE '%--%'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.programs": {
+      "name": "programs",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code": {
+          "name": "code",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "program_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "certificate_title": {
+          "name": "certificate_title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'Certificate of Completion'"
+        },
+        "certificate_validity_months": {
+          "name": "certificate_validity_months",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "programs_organization_name_key": {
+          "name": "programs_organization_name_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "programs_organization_code_key": {
+          "name": "programs_organization_code_key",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "code",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"programs\".\"code\" IS NOT NULL",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "programs_organization_id_organizations_id_fk": {
+          "name": "programs_organization_id_organizations_id_fk",
+          "tableFrom": "programs",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "tableTo": "organizations",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "programs_created_by_user_id_users_id_fk": {
+          "name": "programs_created_by_user_id_users_id_fk",
+          "tableFrom": "programs",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "tableTo": "users",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "programs_organization_id_id_key": {
+          "name": "programs_organization_id_id_key",
+          "columns": [
+            "organization_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "programs_certificate_title_valid": {
+          "name": "programs_certificate_title_valid",
+          "value": "char_length(btrim(\"programs\".\"certificate_title\")) BETWEEN 1 AND 200 AND \"programs\".\"certificate_title\" = btrim(\"programs\".\"certificate_title\") AND \"programs\".\"certificate_title\"::text !~ '[[:cntrl:]]'"
+        },
+        "programs_certificate_validity_range": {
+          "name": "programs_certificate_validity_range",
+          "value": "\"programs\".\"certificate_validity_months\" IS NULL OR \"programs\".\"certificate_validity_months\" BETWEEN 1 AND 120"
+        },
+        "programs_name_valid": {
+          "name": "programs_name_valid",
+          "value": "char_length(btrim(\"programs\".\"name\"::text)) BETWEEN 1 AND 200 AND \"programs\".\"name\"::text !~ '[[:cntrl:]]'"
+        },
+        "programs_code_valid": {
+          "name": "programs_code_valid",
+          "value": "\"programs\".\"code\" IS NULL OR (char_length(btrim(\"programs\".\"code\"::text)) BETWEEN 1 AND 50 AND \"programs\".\"code\"::text !~ '[[:cntrl:]]')"
+        },
+        "programs_description_length": {
+          "name": "programs_description_length",
+          "value": "\"programs\".\"description\" IS NULL OR char_length(\"programs\".\"description\") <= 2000"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.users": {
+      "name": "users",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "cognito_sub": {
+          "name": "cognito_sub",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "email": {
+          "name": "email",
+          "type": "citext",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "is_platform_admin": {
+          "name": "is_platform_admin",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "last_sign_in_at": {
+          "name": "last_sign_in_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "users_cognito_sub_key": {
+          "name": "users_cognito_sub_key",
+          "columns": [
+            {
+              "expression": "cognito_sub",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "users_email_idx": {
+          "name": "users_email_idx",
+          "columns": [
+            {
+              "expression": "email",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "users_cognito_sub_not_blank": {
+          "name": "users_cognito_sub_not_blank",
+          "value": "char_length(\"users\".\"cognito_sub\") BETWEEN 1 AND 128"
+        },
+        "users_email_format": {
+          "name": "users_email_format",
+          "value": "char_length(\"users\".\"email\") <= 320 AND \"users\".\"email\"::text ~ '^[^@\\s]+@[^@\\s]+$'"
+        },
+        "users_name_length": {
+          "name": "users_name_length",
+          "value": "char_length(\"users\".\"name\") <= 100"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {
+    "public.assessment_attempt_status": {
+      "name": "assessment_attempt_status",
+      "schema": "public",
+      "values": [
+        "recorded",
+        "voided"
+      ]
+    },
+    "public.cohort_status": {
+      "name": "cohort_status",
+      "schema": "public",
+      "values": [
+        "planned",
+        "active",
+        "completed",
+        "cancelled"
+      ]
+    },
+    "public.completion_status": {
+      "name": "completion_status",
+      "schema": "public",
+      "values": [
+        "active",
+        "revoked"
+      ]
+    },
+    "public.enrollment_status": {
+      "name": "enrollment_status",
+      "schema": "public",
+      "values": [
+        "active",
+        "completed",
+        "withdrawn"
+      ]
+    },
+    "public.hour_category": {
+      "name": "hour_category",
+      "schema": "public",
+      "values": [
+        "classroom",
+        "practical",
+        "online",
+        "supervised_placement",
+        "other"
+      ]
+    },
+    "public.hour_entry_status": {
+      "name": "hour_entry_status",
+      "schema": "public",
+      "values": [
+        "submitted",
+        "approved",
+        "rejected",
+        "withdrawn",
+        "revoked"
+      ]
+    },
+    "public.material_status": {
+      "name": "material_status",
+      "schema": "public",
+      "values": [
+        "pending_upload",
+        "processing",
+        "available",
+        "rejected",
+        "archived"
+      ]
+    },
+    "public.member_role": {
+      "name": "member_role",
+      "schema": "public",
+      "values": [
+        "owner",
+        "admin",
+        "coordinator",
+        "assessor",
+        "learner"
+      ]
+    },
+    "public.membership_status": {
+      "name": "membership_status",
+      "schema": "public",
+      "values": [
+        "active",
+        "disabled"
+      ]
+    },
+    "public.organization_status": {
+      "name": "organization_status",
+      "schema": "public",
+      "values": [
+        "active",
+        "suspended"
+      ]
+    },
+    "public.program_status": {
+      "name": "program_status",
+      "schema": "public",
+      "values": [
+        "active",
+        "archived"
+      ]
+    },
+    "public.requirement_kind": {
+      "name": "requirement_kind",
+      "schema": "public",
+      "values": [
+        "min_hours",
+        "course",
+        "module",
+        "pass_assessment",
+        "minimum_programme_duration",
+        "category_hours"
+      ]
+    },
+    "public.enrollment_withdrawal_reason": {
+      "name": "enrollment_withdrawal_reason",
+      "schema": "public",
+      "values": [
+        "staff",
+        "membership_removed",
+        "cohort_cancelled"
+      ]
+    }
+  },
+  "schemas": {},
+  "views": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

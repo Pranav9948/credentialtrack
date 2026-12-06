@@ -2,11 +2,30 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { OrgNav } from "@/components/org-nav";
 import { requireOrgPermission } from "@/server/authz/org-access";
+import { hasPermission } from "@/server/authz/permissions";
+import { listEnrollmentAssessments } from "@/server/training/assessment-attempts";
+import {
+  listCertificateRevocations,
+  listEnrollmentCertificates,
+} from "@/server/training/certificates";
 import { getEnrollmentProgress } from "@/server/training/progress";
 import { listCohortTrainers } from "@/server/training/trainers";
 import { TRAINING_PAGE_PERMISSIONS } from "@/server/training/ui-permissions";
 import { ActionForm } from "../../../_training/action-form";
-import { recordCompletionAction, revokeCompletionAction } from "../../../_training/actions";
+import { StaffAssessments } from "../../../_training/assessment-ui";
+import {
+  issueCertificateAction,
+  revokeCertificateAction,
+  recordCompletionAction,
+  revokeCompletionAction,
+} from "../../../_training/actions";
+import { certificateDownloadHref, issueOption } from "../../../_training/certificate-format";
+import {
+  CertificateList,
+  RevocationDetails,
+  RevokeCertificateForm,
+} from "../../../_training/certificate-ui";
+import { EligibilityPanel } from "../../../_training/eligibility-ui";
 import { canRecordCompletions, requirementLabel } from "../../../_training/progress-format";
 import {
   CompletionHistory,
@@ -55,10 +74,31 @@ async function LearnerProgress({
     (await listCohortTrainers(access, p.cohort.id)).some((t) => t.userId === access.user.id);
   const canRecord =
     enrollment.status === "active" && canRecordCompletions(access.role, isAssignedTrainer);
+  // Stage 11.3: assessments use the same rule as completions (managers or ASSIGNED trainers on an
+  // active enrollment); only managers (cohorts:manage) void. The database checks both again.
+  const assessments = await listEnrollmentAssessments(access, enrollmentId);
+  const canVoid = hasPermission(access.role, "cohorts:manage");
+  // Stage 11.6: certificates. The button is shown only to staff who may issue, for a confirmed
+  // eligible enrollment without a valid certificate; app.issue_certificate decides again.
+  const certificates = await listEnrollmentCertificates(access, enrollmentId);
+  const issue = issueOption(
+    hasPermission(access.role, "certificates:issue"),
+    p.eligibility,
+    certificates,
+  );
+  // Stage 11.7: managers (owner/admin/coordinator) may download any certificate PDF; assessors
+  // none. The download route asks the database again.
+  const viewer = hasPermission(access.role, "certificates:issue") ? "manager" : "other";
+  // Stage 11.9: managers revoke (with a reason) and see who revoked, when and why; others get
+  // an empty map and no form. app.revoke_certificate decides again.
+  const canRevoke = viewer === "manager";
+  const revocations = await listCertificateRevocations(access, enrollmentId);
   // Required courses/modules not met yet: candidates for "Mark complete".
   const open = p.requirements.filter(
     (r) =>
-      r.kind !== "min_hours" &&
+      // Only courses and modules can be marked complete (hours, assessments and duration
+      // are met from their own records).
+      (r.kind === "course" || r.kind === "module") &&
       !enrollment.progress.items.find((i) => i.requirementId === r.id)?.met,
   );
 
@@ -94,8 +134,43 @@ async function LearnerProgress({
         </Link>
       </Section>
 
-      <Section title="Requirements">
-        <RequirementChecklist requirements={p.requirements} progress={enrollment.progress} />
+      {/* Stage 11.5: PostgreSQL's eligibility decision with the per-requirement checklist. */}
+      <Section title="Eligibility">
+        {p.eligibility ? (
+          <EligibilityPanel eligibility={p.eligibility} requirements={p.requirements} />
+        ) : (
+          <RequirementChecklist requirements={p.requirements} progress={enrollment.progress} />
+        )}
+      </Section>
+
+      <Section title="Certificate">
+        <CertificateList
+          certificates={certificates}
+          downloadHref={(c) => certificateDownloadHref(s, c, viewer)}
+          details={(c) => {
+            const revocation = revocations.get(c.id);
+            if (revocation) return <RevocationDetails revocation={revocation} />;
+            if (canRevoke && c.state !== "revoked") {
+              return (
+                <RevokeCertificateForm
+                  certificate={c}
+                  action={revokeCertificateAction.bind(null, s, c.id)}
+                />
+              );
+            }
+            return null;
+          }}
+        />
+        {issue.show ? (
+          <ActionForm
+            action={issueCertificateAction.bind(null, s, enrollment.enrollmentId)}
+            submitLabel="Issue certificate"
+            confirmText="Issue the certificate now? Eligibility is checked again by the database."
+            lockAfterSuccess
+          />
+        ) : (
+          issue.note && <p className="text-sm text-zinc-500">{issue.note}</p>
+        )}
       </Section>
 
       {canRecord && open.length > 0 && (
@@ -126,6 +201,16 @@ async function LearnerProgress({
           Only assigned trainers of this cohort can record or revoke completions.
         </p>
       )}
+
+      <Section title="Assessments">
+        <StaffAssessments
+          slug={s}
+          enrollmentId={enrollment.enrollmentId}
+          assessments={assessments}
+          canRecord={canRecord}
+          canVoid={canVoid}
+        />
+      </Section>
 
       <Section title="Completion history">
         <CompletionHistory

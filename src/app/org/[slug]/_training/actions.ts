@@ -13,6 +13,7 @@ import {
   updateCohort,
 } from "@/server/training/cohorts";
 import { idParam } from "@/server/training/common";
+import { HOUR_CATEGORY_LABELS } from "./hours-format";
 import {
   courseCreateSchema,
   courseUpdateSchema,
@@ -36,12 +37,18 @@ import { archiveMaterial, updateMaterial, updateMaterialSchema } from "@/server/
 import { directionSchema } from "@/server/training/ordering";
 import { assignTrainer, assignTrainerSchema, removeTrainer } from "@/server/training/trainers";
 import {
+  addAssessmentRequirement,
   addCourseRequirement,
   addModuleRequirement,
+  assessmentRequirementSchema,
+  categoryHoursSchema,
   courseRequirementSchema,
+  minDurationSchema,
+  setMinimumDuration,
   minHoursSchema,
   moduleRequirementSchema,
   removeRequirement,
+  setCategoryHours,
   setMinimumHours,
 } from "@/server/training/requirements";
 import {
@@ -66,6 +73,27 @@ import {
   withdrawMyHours,
 } from "@/server/training/hours";
 import {
+  assessmentCreateSchema,
+  assessmentCriteriaSchema,
+  assessmentStatusSchema,
+  assessmentUpdateSchema,
+  createAssessment,
+  replaceAssessmentCriteria,
+  setAssessmentStatus,
+  updateAssessment,
+} from "@/server/training/assessments";
+import {
+  recordAttempt,
+  recordAttemptSchema,
+  voidAttempt,
+  voidAttemptSchema,
+} from "@/server/training/assessment-attempts";
+import {
+  issueCertificate,
+  revocationReasonSchema,
+  revokeCertificate,
+} from "@/server/training/certificates";
+import {
   createProgram,
   programCreateSchema,
   programUpdateSchema,
@@ -88,6 +116,9 @@ const PROGRESS_ACTIONS: ReadonlySet<TrainingAction> = new Set<TrainingAction>([
   "addCourseRequirement",
   "addModuleRequirement",
   "removeRequirement",
+  "setMinimumDuration",
+  "addAssessmentRequirement",
+  "setCategoryHours",
   "recordCompletion",
   "revokeCompletion",
   "createCohort",
@@ -133,6 +164,12 @@ const FORBIDDEN: Record<TrainingAction, string> = {
   addCourseRequirement: "You do not have permission to manage credential requirements.",
   addModuleRequirement: "You do not have permission to manage credential requirements.",
   removeRequirement: "You do not have permission to manage credential requirements.",
+  setMinimumDuration: "You do not have permission to manage credential requirements.",
+  setCategoryHours: "You do not have permission to manage credential requirements.",
+  addAssessmentRequirement: "You do not have permission to manage credential requirements.",
+  updateCertificateSettings: "You do not have permission to change certificate settings.",
+  issueCertificate: "Only coordinators, admins and owners can issue certificates.",
+  revokeCertificate: "Only coordinators, admins and owners can revoke certificates.",
   assignTrainer: "You do not have permission to manage cohort trainers.",
   removeTrainer: "You do not have permission to manage cohort trainers.",
   recordCompletion: "You do not have permission to record completions.",
@@ -150,6 +187,12 @@ const FORBIDDEN: Record<TrainingAction, string> = {
   withdrawHours: "Only learners can withdraw their own hours.",
   assignReviewer: "Only coordinators, admins and owners can assign reviewers.",
   revokeApproval: "Only coordinators, admins and owners can revoke approvals.",
+  createAssessment: "Only coordinators, admins and owners can manage assessments.",
+  updateAssessment: "Only coordinators, admins and owners can manage assessments.",
+  replaceAssessmentCriteria: "Only coordinators, admins and owners can manage assessments.",
+  setAssessmentStatus: "Only coordinators, admins and owners can manage assessments.",
+  recordAssessmentAttempt: "You do not have permission to record assessment attempts.",
+  voidAssessmentAttempt: "Only coordinators, admins and owners can void attempts.",
   updateMaterial: "You do not have permission to manage materials.",
   archiveMaterial: "You do not have permission to manage materials.",
 };
@@ -270,6 +313,35 @@ export async function updateProgramAction(
     async (actor, input) => {
       await updateProgram(actor, programId, input);
       return "Program saved.";
+    },
+  );
+}
+
+/**
+ * Stage 11.4: certificate title and validity. An empty validity box means "never expires".
+ */
+export async function updateCertificateSettingsAction(
+  slug: string,
+  programId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "updateCertificateSettings",
+    [programId],
+    () =>
+      programUpdateSchema.safeParse({
+        certificateTitle: text(fd, "certificateTitle") ?? "",
+        certificateValidityMonths: num(fd, "certificateValidityMonths") ?? null,
+      }),
+    async (actor, input) => {
+      const p = await updateProgram(actor, programId, input);
+      return `Certificate settings saved: "${p.certificateTitle}", ${
+        p.certificateValidityMonths === null
+          ? "never expires"
+          : `valid for ${p.certificateValidityMonths} month${p.certificateValidityMonths === 1 ? "" : "s"}`
+      }.`;
     },
   );
 }
@@ -467,6 +539,64 @@ export async function setMinimumHoursAction(
     async (actor, input) => {
       await setMinimumHours(actor, programId, input.hours);
       return `Minimum set to ${input.hours} approved hours.`;
+    },
+  );
+}
+
+/** Stage 11.4: approved hours required in one hour category (set or change). */
+export async function setCategoryHoursAction(
+  slug: string,
+  programId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "setCategoryHours",
+    [programId],
+    () =>
+      categoryHoursSchema.safeParse({ category: text(fd, "category"), hours: num(fd, "hours") }),
+    async (actor, input) => {
+      await setCategoryHours(actor, programId, input.category, input.hours);
+      return `Minimum set to ${input.hours} approved ${HOUR_CATEGORY_LABELS[input.category]} hours.`;
+    },
+  );
+}
+
+/** Stage 11.4: minimum programme duration in whole days (from each enrollment date). */
+export async function setMinimumDurationAction(
+  slug: string,
+  programId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "setMinimumDuration",
+    [programId],
+    () => minDurationSchema.safeParse({ days: num(fd, "days") }),
+    async (actor, input) => {
+      await setMinimumDuration(actor, programId, input.days);
+      return `Minimum duration set to ${input.days} day${input.days === 1 ? "" : "s"}.`;
+    },
+  );
+}
+
+/** Stage 11.4: require passing an assessment of this program. */
+export async function addAssessmentRequirementAction(
+  slug: string,
+  programId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "addAssessmentRequirement",
+    [programId],
+    () => assessmentRequirementSchema.safeParse({ assessmentId: text(fd, "assessmentId") }),
+    async (actor, input) => {
+      await addAssessmentRequirement(actor, programId, input.assessmentId);
+      return "Assessment requirement added.";
     },
   );
 }
@@ -724,6 +854,51 @@ export async function completeEnrollmentAction(
   );
 }
 
+// -------------------------------------------------------------------------- certificates
+
+/**
+ * Stage 11.6: issue the certificate of one enrollment. Nothing is sent but the bound id: the
+ * database re-checks the permission, re-evaluates eligibility and refuses duplicates.
+ */
+export async function issueCertificateAction(
+  slug: string,
+  enrollmentId: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "issueCertificate",
+    [enrollmentId],
+    () => z.object({}).safeParse({}),
+    async (actor) => {
+      const c = await issueCertificate(actor, enrollmentId);
+      return `Certificate ${c.number} issued.`;
+    },
+  );
+}
+
+/**
+ * Stage 11.9: revoke a certificate - permanently, with a reason. The database re-checks the
+ * permission and the reason, refuses a second revocation and writes the audit event.
+ */
+export async function revokeCertificateAction(
+  slug: string,
+  certificateId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "revokeCertificate",
+    [certificateId],
+    () =>
+      z.object({ reason: revocationReasonSchema }).safeParse({ reason: text(fd, "reason") ?? "" }),
+    async (actor, input) => {
+      const c = await revokeCertificate(actor, certificateId, input.reason);
+      return `Certificate ${c.number} revoked. It now shows as revoked everywhere, including public verification.`;
+    },
+  );
+}
+
 // ---------------------------------------------------------------------------- hours: staff
 
 export async function approveHoursAction(
@@ -911,6 +1086,157 @@ export async function revokeApprovalAction(
     async (actor, input) => {
       const e = await revokeApproval(actor, entryId, input.reason);
       return `Approval revoked for ${learnerName(e)} (${formatMinutes(e.minutes)}). These hours no longer count; the entry stays in the history.`;
+    },
+  );
+}
+
+// ------------------------------------------------------------- assessments (Stage 11.2)
+// The database decides (trusted functions, owner/admin/coordinator only); these only parse the
+// form. Criteria come as repeated fields; completely blank rows are ignored.
+
+const criteriaFrom = (fd: FormData) => {
+  const names = fd.getAll("criterionName").map((v) => (typeof v === "string" ? v : ""));
+  const points = fd.getAll("criterionPoints").map((v) => (typeof v === "string" ? v.trim() : ""));
+  return names
+    .map((name, i) => ({ name, points: points[i] ?? "" }))
+    .filter((c) => c.name.trim() !== "" || c.points !== "")
+    .map((c) => ({ name: c.name, maxPoints: c.points === "" ? Number.NaN : Number(c.points) }));
+};
+
+export async function createAssessmentAction(
+  slug: string,
+  programId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "createAssessment",
+    [programId],
+    () =>
+      assessmentCreateSchema.safeParse({
+        title: text(fd, "title"),
+        description: text(fd, "description"),
+        courseId: text(fd, "courseId") || null,
+        passMark: num(fd, "passMark"),
+        maxAttempts: num(fd, "maxAttempts"),
+        criteria: criteriaFrom(fd),
+      }),
+    async (actor, input) => {
+      const a = await createAssessment(actor, programId, input);
+      return `Assessment "${a.title}" created: ${a.criteriaCount} criteria, ${a.possiblePoints} points in total.`;
+    },
+  );
+}
+
+export async function updateAssessmentAction(
+  slug: string,
+  assessmentId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "updateAssessment",
+    [assessmentId],
+    () =>
+      assessmentUpdateSchema.safeParse({
+        title: text(fd, "title"),
+        description: text(fd, "description") ?? "",
+        courseId: text(fd, "courseId") || null,
+        passMark: num(fd, "passMark"),
+        maxAttempts: num(fd, "maxAttempts"),
+      }),
+    async (actor, input) => {
+      await updateAssessment(actor, assessmentId, input);
+      return "Assessment saved.";
+    },
+  );
+}
+
+export async function replaceAssessmentCriteriaAction(
+  slug: string,
+  assessmentId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "replaceAssessmentCriteria",
+    [assessmentId],
+    () => assessmentCriteriaSchema.safeParse({ criteria: criteriaFrom(fd) }),
+    async (actor, input) => {
+      const a = await replaceAssessmentCriteria(actor, assessmentId, input.criteria);
+      return `Criteria saved: ${a.criteriaCount} criteria, ${a.possiblePoints} points in total.`;
+    },
+  );
+}
+
+export async function setAssessmentStatusAction(
+  slug: string,
+  assessmentId: string,
+  status: string,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "setAssessmentStatus",
+    [assessmentId],
+    () => assessmentStatusSchema.safeParse({ status }),
+    async (actor, input) => {
+      await setAssessmentStatus(actor, assessmentId, input.status);
+      return input.status === "archived"
+        ? "Assessment archived. It keeps its history and accepts no new attempts."
+        : "Assessment reactivated.";
+    },
+  );
+}
+
+// ------------------------------------------------------ assessment attempts (Stage 11.3)
+// Points arrive as `points:<criterionId>` fields; the server sends exactly those to the
+// database, which calculates totals, score and pass/fail itself.
+
+export async function recordAttemptAction(
+  slug: string,
+  enrollmentId: string,
+  assessmentId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  const scores = [...fd.keys()]
+    .filter((k) => k.startsWith("points:"))
+    .map((k) => {
+      const raw = text(fd, k)?.trim() ?? "";
+      return {
+        criterionId: k.slice("points:".length),
+        points: raw === "" ? Number.NaN : Number(raw),
+      };
+    });
+  return run(
+    slug,
+    "recordAssessmentAttempt",
+    [enrollmentId, assessmentId],
+    () => recordAttemptSchema.safeParse({ scores, note: text(fd, "note") ?? "" }),
+    async (actor, input) => {
+      const a = await recordAttempt(actor, enrollmentId, assessmentId, input);
+      return `Attempt ${a.attemptNumber} recorded: ${a.totalPoints}/${a.possiblePoints} (${a.scorePercent}%) - ${a.passed ? "passed" : "not passed"}.`;
+    },
+  );
+}
+
+export async function voidAttemptAction(
+  slug: string,
+  attemptId: string,
+  _prev: TrainingFormState,
+  fd: FormData,
+): Promise<TrainingFormState> {
+  return run(
+    slug,
+    "voidAssessmentAttempt",
+    [attemptId],
+    () => voidAttemptSchema.safeParse({ reason: text(fd, "reason") ?? "" }),
+    async (actor, input) => {
+      const a = await voidAttempt(actor, attemptId, input.reason);
+      return `Attempt ${a.attemptNumber} voided. It stays in the history and no longer counts.`;
     },
   );
 }

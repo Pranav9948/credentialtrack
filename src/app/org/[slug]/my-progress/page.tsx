@@ -3,6 +3,9 @@ import { Suspense } from "react";
 import { OrgNav } from "@/components/org-nav";
 import { requireOrgPermission } from "@/server/authz/org-access";
 import { getMyProgress } from "@/server/training/progress";
+import { listMyAttempts } from "@/server/training/assessment-attempts";
+import { listMyAssessments } from "@/server/training/assessments";
+import { listMyCertificates } from "@/server/training/certificates";
 import { TRAINING_PAGE_PERMISSIONS } from "@/server/training/ui-permissions";
 import {
   CompletionHistory,
@@ -10,6 +13,10 @@ import {
   ProgressBar,
   RequirementChecklist,
 } from "../_training/progress-ui";
+import { LearnerAssessments } from "../_training/assessment-ui";
+import { certificateDownloadHref } from "../_training/certificate-format";
+import { CertificateList } from "../_training/certificate-ui";
+import { EligibilityPanel } from "../_training/eligibility-ui";
 import { Badge, Section, formatDate } from "../_training/ui";
 
 export const metadata = { title: "My progress" };
@@ -37,6 +44,23 @@ async function MyProgress({ params }: { params: Promise<{ slug: string }> }) {
     `/org/${slug}/my-progress`,
   );
   const mine = await getMyProgress(access);
+  // Stage 11.2/11.3: assessments and the learner's own results for each enrollment they may
+  // still see (trusted functions - no assessor notes or void reasons).
+  const assessmentsByEnrollment = new Map(
+    await Promise.all(
+      mine.enrollments
+        .filter((e) => e.available)
+        .map(async (e) => {
+          const [assessments, attempts, certificates] = await Promise.all([
+            listMyAssessments(access, e.enrollmentId),
+            listMyAttempts(access, e.enrollmentId),
+            // Stage 11.6: the learner's own certificates (RLS: own enrollment only).
+            listMyCertificates(access, e.enrollmentId),
+          ]);
+          return [e.enrollmentId, { assessments, attempts, certificates }] as const;
+        }),
+    ),
+  );
   const s = access.org.slug;
 
   return (
@@ -69,9 +93,28 @@ async function MyProgress({ params }: { params: Promise<{ slug: string }> }) {
             </p>
           ) : (
             <>
+              {(assessmentsByEnrollment.get(e.enrollmentId)?.certificates.length ?? 0) > 0 && (
+                <div className="flex flex-col gap-2">
+                  <h4 className="text-sm font-semibold">Certificate</h4>
+                  <CertificateList
+                    certificates={assessmentsByEnrollment.get(e.enrollmentId)?.certificates ?? []}
+                    // Stage 11.7: the learner's own PDF, unless revoked (checked again on download).
+                    downloadHref={(c) => certificateDownloadHref(slug, c, "learner")}
+                  />
+                </div>
+              )}
               <ProgressBar progress={e.progress} />
               <HoursSummary {...e.hours} />
-              <RequirementChecklist requirements={e.requirements} progress={e.progress} />
+              {/* Stage 11.5: the database's eligibility decision and checklist. */}
+              {e.eligibility ? (
+                <EligibilityPanel eligibility={e.eligibility} requirements={e.requirements} />
+              ) : (
+                <RequirementChecklist
+                  requirements={e.requirements}
+                  progress={e.progress}
+                  showHints
+                />
+              )}
               {e.completions.length > 0 && (
                 <details className="text-sm">
                   <summary className="cursor-pointer text-zinc-500">Completion history</summary>
@@ -84,6 +127,10 @@ async function MyProgress({ params }: { params: Promise<{ slug: string }> }) {
                   </div>
                 </details>
               )}
+              <LearnerAssessments
+                assessments={assessmentsByEnrollment.get(e.enrollmentId)?.assessments ?? []}
+                attempts={assessmentsByEnrollment.get(e.enrollmentId)?.attempts ?? []}
+              />
             </>
           )}
         </Section>

@@ -5,10 +5,30 @@ training hours, assessments, eligibility, certificates and evidence packs.
 
 > Portfolio project. **Synthetic data only.**
 
-**Current status:** project setup (Stage 3), authentication (Stage 4) and multi-tenancy with
-role-based access control (Stage 5) are complete. Stage 6 (backend foundation) is in progress:
-the JSON API with programs, cohorts, enrollments and training hours exists; assessments,
-eligibility and certificates are not built yet.
+**Who it is for:** organizations that train clinicians (for example a hospital education team or
+a training provider). Each organization is a separate tenant with its own owners, admins,
+coordinators, assessors and learners.
+
+**Core workflow:** an owner creates the organization and invites staff and learners → a
+coordinator creates a program with requirements (courses, modules, hours, assessments, minimum
+duration) and a cohort, and enrolls learners → learners log training hours, which staff approve
+→ assessors record assessment attempts → the database decides eligibility → a coordinator issues
+a certificate → the learner downloads the PDF and anyone can verify it online → the certificate
+expires or is revoked, and staff track everything in the certificate register.
+
+**Current status (Stage 11.11):** the application features are built and covered by automated
+tests: sign-in, organizations and roles, programs, cohorts, enrollments, courses and modules,
+requirements, training hours (categories, review, revocation, audit history), learning materials,
+live progress, assessments and attempts, eligibility, and certificates (issue, PDF, public
+verification, expiry, revocation, register and "My certificates").
+
+**Not production-ready yet.** The AWS wiring for file storage (S3/CloudFront), the scheduled
+certificate-expiry job, monitoring and several production settings are deferred (Stage 9.8), and
+the manual browser checks have not been performed. See
+[docs/application-completion-report.md](docs/application-completion-report.md) for the full
+status, results and the deferred-work list, and
+[docs/stage-11-manual-testing-guide.md](docs/stage-11-manual-testing-guide.md) for the manual
+checks.
 
 ## Tech stack
 
@@ -31,11 +51,16 @@ src/
     dashboard/         Protected: signed-in home (your organizations + pending invitations)
     profile/           Protected: view profile, edit full name (Server Action)
     orgs/              /orgs (organization picker), /orgs/new (create an organization)
-    org/[slug]/        /org/<slug>/dashboard, /org/<slug>/members (tenant pages)
+    org/[slug]/        Tenant pages: dashboard, members, staff, settings, programs, cohorts,
+                       courses, assessments, hours review and audit, certificates (staff);
+                       my-training, my-progress, my-hours, my-certificates (learners)
+    verify/            Public certificate verification: /verify and /verify/<code> (no sign-in)
     admin/             /admin (Platform Admin only)
     access/            "Access denied" and "Organization suspended" pages
     api/health/        GET /api/health (liveness), GET /api/health/ready (database readiness)
+    api/files/         Local-development file storage links (signed, short-lived)
     api/v1/            Versioned JSON API (see "API" below)
+  lambda/              AWS Lambda handlers (not deployed yet): file processing, certificate expiry
   components/          Reusable UI (header, organization list, invitations)
   lib/env.ts           Public settings (NEXT_PUBLIC_*), validated with zod
   server/              Server-only code (never sent to the browser)
@@ -49,13 +74,22 @@ src/
     orgs/              Organizations, members, invitations
     admin/             Platform Admin operations
     users/             User sync at sign-in, "who am I" (getMe)
-    training/          Programs, cohorts (6.5), enrollments (6.6) and hour entries (6.7)
+    training/          Programs, cohorts, enrollments, hours, materials, progress, assessments,
+                       attempts, eligibility, certificates (issue, PDF, verify, expiry, revoke,
+                       register)
+    storage/           File storage: "local" (development) or "s3" (needs approved AWS SDK packages)
+    realtime/          Live cohort progress (optional, Convex)
+    rate-limit.ts      In-memory, per-process request limits (verification, downloads)
   proxy.ts             "Door guard" for protected routes
-drizzle/               SQL migrations (tables generated; RLS policies hand-written)
-scripts/db/            Database setup, checks and the Platform Admin grant script
+convex/                Convex functions for live progress (optional)
+drizzle/               SQL migrations 0000-0034 (tables generated; RLS, guards and trusted
+                       functions hand-written)
+scripts/db/            Database setup, checks, deploy-time migration and Platform Admin scripts
 scripts/ci/            CI guard: fails if any test was skipped
 tests/                 Vitest unit + integration tests (synthetic data, mocked Cognito)
-infra/                 AWS CDK app (Cognito, Secrets Manager)
+infra/                 AWS CDK app: Cognito + Secrets Manager (auth stack); VPC, RDS, ECR, ECS
+                       Fargate, load balancer and CloudFront (app stack)
+docs/                  Deployment guide, design, stage reports, manual testing guides
 ```
 
 ## Authentication
@@ -318,6 +352,45 @@ Recorded in the same transaction as the change: `organization.created`,
 `membership.removed` and `admin.members_viewed`. The application can only add events, never
 change or delete them.
 
+Later stages add training events, written by the database functions in the same transaction:
+`hours.submitted`, `hours.updated`, `hours.withdrawn`, `hours.reviewer_assigned`,
+`hours.approved`, `hours.rejected`, `hours.approval_revoked`, `trainer.removed`,
+`assessment.created`, `assessment.updated`, `assessment.criteria_changed`,
+`assessment.archived`, `assessment.reactivated`, `assessment.attempt_recorded`,
+`assessment.attempt_voided`, `certificate.issued`, `certificate.document_created`,
+`certificate.downloaded`, `certificate.download_denied`, `certificate.expiring_soon`,
+`certificate.expired` and `certificate.revoked`. Certificate events never contain verification
+codes or revocation reasons.
+
+## Features added in Stages 8–11
+
+Every rule below is enforced in PostgreSQL (forced row-level security plus `SECURITY DEFINER`
+functions owned by the restricted `credentialtrack_rls` role with `search_path = pg_catalog`).
+Pages and API endpoints check the **same** permission (`src/server/training/ui-permissions.ts`).
+
+| Area                                 | What it does                                                                                                                                                                                                                       |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Live progress (8)                    | Optional live cohort progress through Convex. The server publishes snapshots; browsers never talk to Convex directly. Off when `CONVEX_URL` is unset.                                                                              |
+| Learning materials (9.1–9.7)         | Upload, verify, open, replace and archive files per program. Storage is `local` (development only) or `s3`; S3 mode needs AWS SDK packages that are not installed yet.                                                             |
+| Hours (10)                           | Hour categories, reviewer assignment, approve / reject / revoke approval, an approved-hours ledger, review queue with filters and paging, and hours audit history.                                                                 |
+| Assessments (11.2–11.3)              | Assessments with criteria and pass marks; recorded attempts with scores; voiding; maximum attempts; criteria freeze after the first attempt. Nobody assesses themselves.                                                           |
+| Requirements (11.4)                  | Requirement kinds: course, module, hours, category hours, pass an assessment, minimum program duration. Programs store a certificate title and validity.                                                                           |
+| Eligibility (11.5)                   | `app.evaluate_eligibility` gives one verdict per enrollment from the database; the page shows the database verdict.                                                                                                                |
+| Certificates (11.6)                  | Coordinators, admins and owners issue a certificate to an eligible learner. The database re-checks eligibility under locks; one valid certificate per enrollment.                                                                  |
+| PDF and verification (11.7)          | The PDF is created on first download (pdf-lib) and stored privately. Anyone can check a certificate at `/verify` with the code printed on the PDF; the page shows only what is needed (holder, organization, title, state, dates). |
+| Expiry (11.8)                        | Valid / expiring (30 / 60 / 90 days) / expired is calculated live with the database clock. A Lambda handler flags thresholds and writes audit events; it is **not scheduled yet** (Stage 9.8).                                     |
+| Revocation (11.9)                    | Managers revoke with a private reason (5–500 characters). Revocation is permanent. The public page shows "revoked" and the date, never the reason.                                                                                 |
+| Register and My certificates (11.10) | Staff register with filters, sorting and database paging; certificate detail and history; learners see their own certificates at `/org/{slug}/my-certificates`.                                                                    |
+
+Who may do what with certificates:
+
+| Action                            | Owner / admin / coordinator | Assessor | Learner          | Public             |
+| --------------------------------- | --------------------------- | -------- | ---------------- | ------------------ |
+| Issue, revoke, register, detail   | Yes                         | No       | No               | No                 |
+| Download PDF                      | Any certificate             | No       | Own, not revoked | No                 |
+| My certificates                   | No                          | No       | Own only         | No                 |
+| Verify by code (`/verify/{code}`) | Yes                         | Yes      | Yes              | Yes (rate-limited) |
+
 ## API
 
 JSON endpoints live under `/api/v1`. Each one is a few lines in `src/app/api/v1/**/route.ts` built
@@ -494,6 +567,37 @@ reject it. Nothing is deleted.
 - **The app database role cannot UPDATE hour entries at all.** Edits, withdrawals and reviews
   run through security-definer functions (`app.hours_edit`, `app.hours_withdraw`,
   `app.hours_review`) that check the caller themselves and lock rows in the order below.
+
+### Assessments (Stage 11.2–11.3)
+
+| Endpoint (under `/api/v1/orgs/{slug}`)                                 | Permission            | Notes                                             |
+| ---------------------------------------------------------------------- | --------------------- | ------------------------------------------------- |
+| `GET  /programs/{programId}/assessments`                               | `programs:view`       | Assessments of a program                          |
+| `POST /programs/{programId}/assessments`                               | `programs:manage`     | Create (title, pass mark, max attempts, …)        |
+| `GET  /assessments/{assessmentId}`                                     | `programs:view`       | With criteria                                     |
+| `PATCH /assessments/{assessmentId}`                                    | `programs:manage`     | Edit; pass mark frozen after the first attempt    |
+| `PUT  /assessments/{assessmentId}/criteria`                            | `programs:manage`     | Replace criteria (blocked once attempts exist)    |
+| `POST /assessments/{assessmentId}/status`                              | `programs:manage`     | `{ "status": "archived" \| "active" }`            |
+| `GET  /enrollments/{enrollmentId}/assessments`                         | `enrollments:view`    | Assessments and attempts for one learner          |
+| `POST /enrollments/{enrollmentId}/assessments/{assessmentId}/attempts` | `assessments:conduct` | Record an attempt with criterion scores           |
+| `POST /assessment-attempts/{attemptId}/void`                           | `cohorts:manage`      | Void with a reason (attempt numbers never repeat) |
+| `GET  /my/enrollments/{enrollmentId}/assessments`                      | `records:view-own`    | Learner: own assessments                          |
+| `GET  /my/enrollments/{enrollmentId}/assessment-attempts`              | `records:view-own`    | Learner: own results                              |
+
+### Certificates (Stage 11.10)
+
+| Endpoint (under `/api/v1/orgs/{slug}`)        | Permission                  | Notes                                                                                                                                |
+| --------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET  /certificates`                          | `certificates:issue`        | Register. Filters: `status`, `program`, `learner`, `number`, `issuedFrom/To`, `expiresFrom/To`; `sort`; `page`, `pageSize` (max 100) |
+| `GET  /certificates/{certificateId}`          | `certificates:issue`        | Detail with history (action, time, who)                                                                                              |
+| `POST /certificates/{certificateId}/revoke`   | `certificates:issue`        | `{ "reason": "..." }` (5–500 characters); `409` if already revoked                                                                   |
+| `GET  /certificates/{certificateId}/download` | `org:view` + database check | `{ "url", "expiresAt" }` - a short-lived link; staff any certificate, learner own and not revoked                                    |
+| `GET  /my/certificates`                       | `records:view-own`          | Learner: own certificates                                                                                                            |
+
+Issuing is a Server Action on the learner's progress page (no API endpoint yet). Public
+verification is a page, not an API: `/verify/{code}`. Responses never contain verification
+codes or storage keys; the revocation reason appears only in the staff detail response.
+If the database is unreachable, these endpoints answer `503` with a safe message.
 
 ### Lock order (rule for every training table)
 
@@ -677,6 +781,23 @@ Defined in [`.env.example`](.env.example). Real values go in `.env.local`, which
 | `COGNITO_CLIENT_SECRET` | **Yes** | `clientSecret` in Secrets Manager `credentialtrack/<stage>/auth`       |
 | `SESSION_SECRET`        | **Yes** | Cookie encryption key (≥ 32 chars), `sessionSecret` in the same secret |
 | `DATABASE_URL`          | **Yes** | PostgreSQL URL for the `credentialtrack_app` role only                 |
+| `DATABASE_POOL_MAX`     | No      | Optional: connections per server process (1–50, default 10)            |
+
+Optional features (leave unset to turn them off; see the comments in `.env.example`):
+
+| Variable                                       | Secret  | Description                                                                  |
+| ---------------------------------------------- | ------- | ---------------------------------------------------------------------------- |
+| `CONVEX_URL`                                   | No      | Live progress: Convex deployment URL (used by the server only)               |
+| `CONVEX_SYNC_SECRET`                           | **Yes** | Live progress: shared secret, ≥ 32 characters, same value on Convex          |
+| `FILE_STORAGE_DRIVER`                          | No      | `local` (development only; refused in production) or `s3`. Unset = files off |
+| `FILE_STORAGE_SIGNING_SECRET`                  | **Yes** | Signs local file links (≥ 32 characters)                                     |
+| `FILE_STORAGE_LOCAL_DIR`                       | No      | Local folder (default `.data/file-storage`, git-ignored)                     |
+| `FILE_STORAGE_S3_BUCKET` / `_S3_REGION`        | No      | S3 mode (not usable until the AWS SDK packages are approved)                 |
+| `FILE_STORAGE_CLOUDFRONT_URL` / `_KEY_PAIR_ID` | No      | S3 mode: CloudFront signed-URL settings                                      |
+| `FILE_STORAGE_CLOUDFRONT_PRIVATE_KEY`          | **Yes** | S3 mode: CloudFront signing key                                              |
+
+Without file storage, learning materials and certificate PDF downloads are unavailable (a clear
+"not available right now" message, status 503); everything else works. Public verification does not need file storage.
 
 Database administration credentials (superuser, owner, test URLs) live only in `.env.db`
 (template: [`.env.db.example`](.env.db.example)), which the app never reads.
@@ -729,10 +850,30 @@ synthetic fixtures automatically. Schema-integrity guards read PostgreSQL's cata
 a foreign key has no index, a tenant table is not protected by forced RLS, or a hot-path index
 changes (see [Database migrations](#database-migrations)).
 
+Later stages add database and service tests for hours, materials, live progress, assessments,
+attempts, eligibility, certificate issuance, PDF and verification, expiry (including the Lambda
+handler), revocation, the register and the certificate API - each checking roles, tenant
+isolation and that codes, keys and reasons never leak.
+
 ```bash
 npm run db:start   # the database must be running
 npm test           # all tests; database tests are skipped only if .env.db is missing
 ```
+
+On Windows, run Vitest from PowerShell. On a busy machine, `npx vitest run --maxWorkers=1`
+avoids timeouts caused by load.
+
+## Docker images and CDK synth (local checks only)
+
+```bash
+docker build --target dev -t credentialtrack-local:dev .
+docker build --target runner --build-arg NEXT_PUBLIC_APP_URL=https://example.invalid -t credentialtrack-local:app .
+docker build --target migrator -t credentialtrack-local:migrate .
+cd infra && npx cdk synth --quiet   # renders CloudFormation; needs no AWS credentials, deploys nothing
+```
+
+The `runner` and `migrator` images run as a non-root user. Images are never pushed by these
+commands; pushing to ECR and deploying are described in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Continuous integration
 
@@ -753,8 +894,8 @@ was skipped or any `tests/db/*.test.ts` file ran no tests. CI does not use any l
 
 ## Known limitations and production considerations
 
-- **Tenant tables** (programs, cohorts, enrollments and hour entries now; assessments, certificates
-  later) must use the same membership helpers in their RLS policies (so suspension is enforced)
+- **Tenant tables** (programs, cohorts, enrollments, hour entries, materials, assessments,
+  attempts, certificates) must use the same membership helpers in their RLS policies (so suspension is enforced)
   and must **not** include a Platform Admin exception - admins have no access to training or
   compliance data. New tables must be locked down in the **same** migration that creates them:
   the owner role's default privileges give the app role access to every new table.
@@ -769,6 +910,18 @@ was skipped or any `tests/db/*.test.ts` file ran no tests. CI does not use any l
   and administrator credentials out of the application (e.g. AWS Secrets Manager), and protect
   `.env.db`-equivalents: the owner role can switch to the RLS helper role.
 - Organization URLs are unique, so trying a taken slug reveals that it exists.
+- **Request limits are in memory, per process** (public verification, certificate downloads,
+  uploads): with several app instances each has its own limit, and limits reset on restart.
+- **Certificates:** PDFs print Western European characters only (others become "?"); the
+  expiry job is not scheduled (screens still calculate the state live); no email
+  notifications; issuing has no API endpoint; register paging uses offsets (fine up to 100,000
+  rows deep).
+- **File storage in AWS is not wired yet** (S3 bucket, CloudFront signing, Lambda triggers -
+  Stage 9.8), so the CDK app stack runs without materials or certificate PDFs.
+- **Manual browser checks** for Stages 11.6–11.10 have not been performed.
+
+The full list, with what blocks production, is in
+[docs/application-completion-report.md](docs/application-completion-report.md).
 
 ## Deployment (AWS)
 
@@ -777,6 +930,10 @@ CloudFront (HTTPS) → Application Load Balancer → ECS Fargate (production ima
 target `runner`) → RDS PostgreSQL 17 in private subnets with verified TLS. A one-off ECS task
 (target `migrator`, `scripts/db/deploy-migrate.mts`) creates the database roles and applies the
 migrations. Secrets come from Secrets Manager.
+
+The CDK app stack does **not** yet include file storage (S3 + CloudFront signing), the Lambda
+functions, the EventBridge expiry schedule, Convex settings or monitoring; these are deferred
+(Stage 9.8). This README does not claim that any environment is currently deployed.
 
 ## Cost and cleanup (dev)
 

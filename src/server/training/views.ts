@@ -22,6 +22,7 @@ import {
   type StaffHourEntry,
 } from "./hours";
 import { getProgram, type Program } from "./programs";
+import { getAssessment, listAssessments } from "./assessments";
 import { idParam } from "./common";
 import { getCourse, listCourses } from "./courses";
 import { listModules } from "./modules";
@@ -42,20 +43,39 @@ function validId(id: string, what: string): string {
 
 export async function getProgramPageData(actor: OrgAccess, programId: string) {
   const program = await getProgram(actor, validId(programId, "Program"));
-  const [cohorts, courseList, requirements, requirementOptions] = await Promise.all([
-    listCohorts(actor, programId),
-    listCourses(actor, programId),
-    listRequirements(actor, programId),
-    listRequirementOptions(actor, programId),
-  ]);
+  const [cohorts, courseList, requirements, requirementOptions, assessmentList] = await Promise.all(
+    [
+      listCohorts(actor, programId),
+      listCourses(actor, programId),
+      listRequirements(actor, programId),
+      listRequirementOptions(actor, programId),
+      listAssessments(actor, programId),
+    ],
+  );
   return {
     program,
     cohorts,
     courses: courseList,
     requirements,
     requirementOptions,
+    assessments: assessmentList,
     canManageProgram: hasPermission(actor.role, "programs:manage"),
     canManageCohorts: hasPermission(actor.role, "cohorts:manage"),
+  };
+}
+
+/** Stage 11.2: one assessment with its criteria, its program and the program's courses. */
+export async function getAssessmentPageData(actor: OrgAccess, assessmentId: string) {
+  const assessment = await getAssessment(actor, validId(assessmentId, "Assessment"));
+  const [program, courseList] = await Promise.all([
+    getProgram(actor, assessment.programId),
+    listCourses(actor, assessment.programId),
+  ]);
+  return {
+    assessment,
+    program,
+    courses: courseList,
+    canManage: hasPermission(actor.role, "programs:manage"),
   };
 }
 

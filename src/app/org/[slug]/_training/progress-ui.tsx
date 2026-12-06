@@ -1,7 +1,14 @@
 import type { ReactNode } from "react";
 import type { CompletionRecord, RequirementInfo } from "@/server/training/progress";
 import type { ProgressResult } from "@/server/training/progress-calc";
-import { completionTarget, metLabel, progressLabel, requirementLabel } from "./progress-format";
+import {
+  completionTarget,
+  metLabel,
+  progressLabel,
+  requirementHint,
+  requirementLabel,
+  requirementStatus,
+} from "./progress-format";
 import { Badge, formatDate, formatMinutes, listClass } from "./ui";
 
 /** Shared, server-rendered pieces of the progress screens (Stage 8.6). Display only. */
@@ -54,9 +61,12 @@ export function HoursSummary({
 export function RequirementChecklist({
   requirements,
   progress,
+  showHints = false,
 }: {
   requirements: readonly RequirementInfo[];
   progress: ProgressResult | null;
+  /** Learner view: one line explaining why an assessment or duration requirement is open. */
+  showHints?: boolean;
 }) {
   if (requirements.length === 0) {
     return <p className="text-sm text-zinc-500">No requirements configured for this program.</p>;
@@ -66,20 +76,21 @@ export function RequirementChecklist({
       {requirements.map((r) => {
         const item = progress?.items.find((i) => i.requirementId === r.id);
         return (
-          <li key={r.id} className="flex items-center justify-between gap-4 p-3 text-sm">
+          <li
+            key={r.id}
+            className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 p-3 text-sm"
+          >
             <span>
               <span aria-hidden className={item?.met ? "text-green-700" : "text-zinc-400"}>
                 {item?.met ? "✓" : "○"}
               </span>{" "}
               {requirementLabel(r)}
+              <span className="sr-only">{item?.met ? " (met)" : " (not met)"}</span>
             </span>
-            <span className="text-zinc-500">
-              {r.kind === "min_hours" && item
-                ? `${formatMinutes(item.approvedMinutes ?? 0)} of ${formatMinutes(item.requiredMinutes ?? 0)}`
-                : item?.met
-                  ? "Completed"
-                  : "Not yet"}
-            </span>
+            <span className="text-zinc-500">{requirementStatus(r, item)}</span>
+            {showHints && requirementHint(r, item) && (
+              <span className="w-full text-xs text-zinc-500">{requirementHint(r, item)}</span>
+            )}
           </li>
         );
       })}

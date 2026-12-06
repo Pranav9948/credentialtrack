@@ -261,7 +261,17 @@ describe.skipIf(!hasTestDatabase)("programs and cohorts API (real database)", ()
       expect(res.status).toBe(201);
       const p = res.body.data;
       expect(Object.keys(p).sort()).toEqual(
-        ["code", "createdAt", "description", "id", "name", "status", "updatedAt"].sort(),
+        [
+          "certificateTitle", // Stage 11.4
+          "certificateValidityMonths", // Stage 11.4
+          "code",
+          "createdAt",
+          "description",
+          "id",
+          "name",
+          "status",
+          "updatedAt",
+        ].sort(),
       );
       expect(p).toMatchObject({
         name: "Individual Support",

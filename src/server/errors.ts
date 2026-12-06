@@ -248,6 +248,71 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
     "Your organization's storage limit (2 GB) has been reached.",
   "Rejected materials cannot be changed": "Rejected materials cannot be changed.",
   "This material status change is not allowed": "This material status change is not allowed.",
+  // Stage 11.2: assessments (drizzle/0026_assessments.sql)
+  "A new assessment must be active": "A new assessment must be active.",
+  "An assessment cannot be moved to another program":
+    "An assessment cannot be moved to another program.",
+  "Archived programs cannot receive new or reactivated assessments":
+    "Archived programs cannot receive new or reactivated assessments.",
+  "The course must be an active course of this program":
+    "The course must be an active course of this program.",
+  "A criterion cannot be moved to another assessment":
+    "A criterion cannot be moved to another assessment.",
+  "Archived assessments cannot be changed":
+    "Archived assessments cannot be changed. Reactivate it first.",
+  "An assessment can have at most 50 criteria": "An assessment can have at most 50 criteria.",
+  "An assessment needs 1 to 50 criteria": "An assessment needs 1 to 50 criteria.",
+  "Each criterion needs a name of 1 to 200 characters":
+    "Each criterion needs a name of 1 to 200 characters.",
+  "Maximum points must be a whole number from 1 to 1000":
+    "Maximum points must be a whole number from 1 to 1000.",
+  "Each criterion needs a different name": "Each criterion needs a different name.",
+  "The pass mark must be a whole number from 1 to 100":
+    "The pass mark must be a whole number from 1 to 100.",
+  "Maximum attempts must be a whole number from 1 to 10":
+    "Maximum attempts must be a whole number from 1 to 10.",
+  "Choose active or archived": "Choose active or archived.",
+  // Stage 11.3: assessment attempts (drizzle/0027_assessment_attempts.sql)
+  "Attempts can only be recorded for active enrollments":
+    "Attempts can only be recorded for active enrollments.",
+  "This assessment is not part of the learner's program":
+    "This assessment is not part of the learner's program.",
+  "Archived assessments cannot receive new attempts":
+    "Archived assessments cannot receive new attempts.",
+  "Score every criterion exactly once": "Score every criterion exactly once.",
+  "Points must be whole numbers from 0 to the criterion maximum":
+    "Points must be whole numbers from 0 to the criterion maximum.",
+  "This learner has used all attempts for this assessment":
+    "This learner has used all attempts for this assessment.",
+  "A new attempt must be recorded": "A new attempt must be recorded.",
+  "Recorded attempts cannot be changed": "Recorded attempts cannot be changed.",
+  "This attempt has already been voided": "This attempt has already been voided.",
+  "A reason is required to void an attempt": "Please give a reason for voiding this attempt.",
+  "The pass mark cannot change after the first attempt":
+    "The pass mark cannot change after the first attempt.",
+  "Criteria cannot change after the first attempt":
+    "Criteria cannot change after the first attempt.",
+  // Stage 11.4: new requirement kinds (drizzle/0028_new_requirement_types.sql)
+  "Only active assessments of this program can be required":
+    "Only active assessments of this program can be required.",
+  "This assessment is used by a credential requirement. Remove the requirement first":
+    "This assessment is used by a credential requirement. Remove the requirement first.",
+  // Stage 11.6: certificate issuance (drizzle/0030_certificate_issuance.sql)
+  "Withdrawn enrollments cannot receive a certificate":
+    "This enrollment was withdrawn, so no certificate can be issued.",
+  "This program has no requirements, so no certificate can be issued":
+    "This program has no requirements yet, so no certificate can be issued.",
+  "Not all requirements are met":
+    "Not all requirements are met yet, so no certificate can be issued.",
+  "Eligibility could not be confirmed":
+    "Eligibility could not be confirmed, so no certificate was issued. Please try again.",
+  "Issued certificates cannot be changed": "Issued certificates cannot be changed.",
+  "Revoked certificates cannot be changed": "Revoked certificates cannot be changed.",
+  // Stage 11.9: certificate revocation (drizzle/0033_certificate_revocation.sql)
+  "A revocation reason must be 5 to 500 characters": "Please give a reason of 5 to 500 characters.",
+  "A revocation reason cannot contain line breaks or control characters":
+    "The reason must be a single line of text.",
+  "This certificate has already been revoked": "This certificate has already been revoked.",
 };
 
 /**

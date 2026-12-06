@@ -26,6 +26,15 @@ export const TRAINING_PAGE_PERMISSIONS = {
   hoursHistory: "enrollments:view",
   myHoursHistory: "records:view-own",
   hoursAudit: "audit:view",
+  // Stage 11.2: an assessment and its criteria (staff; learners see theirs on My progress).
+  assessment: "programs:view",
+  // Stage 11.8: certificate expiry lists (managers; the database checks the role again).
+  certificateExpiry: "certificates:issue",
+  // Stage 11.10: the certificate register (the same page, extended) and one certificate's
+  // staff detail/history (managers; the database checks again); a learner's own certificates.
+  certificateRegister: "certificates:issue",
+  certificateDetail: "certificates:issue",
+  myCertificates: "records:view-own",
 } as const satisfies Record<string, Permission>;
 
 export const TRAINING_ACTION_PERMISSIONS = {
@@ -65,6 +74,25 @@ export const TRAINING_ACTION_PERMISSIONS = {
   assignReviewer: "cohorts:manage",
   // Stage 10.5: owner/admin/coordinator take back an approval (enforced again by the database).
   revokeApproval: "cohorts:manage",
+  // Stage 11.2: assessments (owner/admin/coordinator; the database checks again).
+  createAssessment: "programs:manage",
+  updateAssessment: "programs:manage",
+  replaceAssessmentCriteria: "programs:manage",
+  setAssessmentStatus: "programs:manage",
+  // Stage 11.3: assessors only as active cohort trainers (checked by the database).
+  recordAssessmentAttempt: "assessments:conduct",
+  voidAssessmentAttempt: "cohorts:manage",
+  // Stage 11.4: new requirement kinds and certificate settings (owner/admin/coordinator).
+  setMinimumDuration: "programs:manage",
+  setCategoryHours: "programs:manage",
+  addAssessmentRequirement: "programs:manage",
+  updateCertificateSettings: "programs:manage",
+  // Stage 11.6: issue a certificate (owner/admin/coordinator; app.issue_certificate checks again
+  // and re-evaluates eligibility in the same transaction).
+  issueCertificate: "certificates:issue",
+  // Stage 11.9: revoke a certificate permanently, with a reason (owner/admin/coordinator;
+  // app.revoke_certificate checks again).
+  revokeCertificate: "certificates:issue",
   // Stage 9.6: learning materials (uploads and replacements go through the 9.4 API routes).
   updateMaterial: "programs:manage",
   archiveMaterial: "programs:manage",

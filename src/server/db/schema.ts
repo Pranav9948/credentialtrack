@@ -19,6 +19,7 @@ import {
   pgEnum,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   unique,
@@ -244,6 +245,9 @@ const noControlChars = (column: unknown) => sql`${column}::text !~ '[[:cntrl:]]'
 
 // ------------------------------------------------------------------------------ programs
 
+/** Stage 11.4: certificate title of a program until staff change it. */
+export const DEFAULT_CERTIFICATE_TITLE = "Certificate of Completion";
+
 /** A course an organization offers, e.g. "Certificate III in Individual Support". */
 export const programs = pgTable(
   "programs",
@@ -258,6 +262,13 @@ export const programs = pgTable(
     code: citext("code"),
     description: text("description"),
     status: programStatus("status").notNull().default("active"),
+    /**
+     * Stage 11.4: title printed on this program's certificates (1-200 characters). Existing and
+     * new programs start with the default; certificates themselves come in later stages.
+     */
+    certificateTitle: text("certificate_title").notNull().default(DEFAULT_CERTIFICATE_TITLE),
+    /** Stage 11.4: whole months a certificate stays valid after issue (1-120); null = never expires. */
+    certificateValidityMonths: smallint("certificate_validity_months"),
     createdByUserId: uuid("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -267,6 +278,14 @@ export const programs = pgTable(
   (t) => [
     // Target of the cohorts' two-column foreign key (keeps cohorts inside the organization).
     unique("programs_organization_id_id_key").on(t.organizationId, t.id),
+    check(
+      "programs_certificate_title_valid",
+      sql`char_length(btrim(${t.certificateTitle})) BETWEEN 1 AND 200 AND ${t.certificateTitle} = btrim(${t.certificateTitle}) AND ${noControlChars(t.certificateTitle)}`,
+    ),
+    check(
+      "programs_certificate_validity_range",
+      sql`${t.certificateValidityMonths} IS NULL OR ${t.certificateValidityMonths} BETWEEN 1 AND 120`,
+    ),
     uniqueIndex("programs_organization_name_key").on(t.organizationId, t.name),
     uniqueIndex("programs_organization_code_key")
       .on(t.organizationId, t.code)
@@ -429,8 +448,34 @@ export const modules = pgTable(
 // later stage). Removed = status 'archived' (never deleted). Security in the SAME migration
 // (drizzle/0012_credential_requirements.sql).
 
-export const REQUIREMENT_KINDS = ["min_hours", "course", "module"] as const;
+// Stage 10.2: what kind of training time it was. Fixed list. Changeable only while the entry is
+// submitted, by the learner (drizzle/0019_hour_categories.sql). Stage 11.4: a program may require
+// a minimum of APPROVED time in one category (category_hours requirements below).
+export const HOUR_CATEGORIES = [
+  "classroom",
+  "practical",
+  "online",
+  "supervised_placement",
+  "other",
+] as const;
+export type HourCategory = (typeof HOUR_CATEGORIES)[number];
+export const hourCategory = pgEnum("hour_category", HOUR_CATEGORIES);
+
+// Stage 11.4 (drizzle/0028): pass_assessment (at least one non-voided passing attempt of one
+// assessment of the program), minimum_programme_duration (whole days since enrollment) and
+// category_hours (approved minutes in ONE hour category, like min_hours but for that category).
+// The new values were added in a migration transaction, so SQL compares them as TEXT.
+export const REQUIREMENT_KINDS = [
+  "min_hours",
+  "course",
+  "module",
+  "pass_assessment",
+  "minimum_programme_duration",
+  "category_hours",
+] as const;
 export type RequirementKind = (typeof REQUIREMENT_KINDS)[number];
+/** Minimum programme duration: 1 day to 10 years. */
+export const MAX_REQUIREMENT_DAYS = 3650;
 export const requirementKind = pgEnum("requirement_kind", REQUIREMENT_KINDS);
 
 export const credentialRequirements = pgTable(
@@ -440,11 +485,17 @@ export const credentialRequirements = pgTable(
     organizationId: uuid("organization_id").notNull(),
     programId: uuid("program_id").notNull(),
     kind: requirementKind("kind").notNull(),
-    /** min_hours only: approved minutes required. */
+    /** min_hours and category_hours: approved minutes required. */
     minMinutes: integer("min_minutes"),
+    /** category_hours only: the hour category whose approved minutes count (Stage 11.4). */
+    hourCategory: hourCategory("hour_category"),
     /** course and module requirements (for a module: the module's course). */
     courseId: uuid("course_id"),
     moduleId: uuid("module_id"),
+    /** pass_assessment only: an assessment of the SAME program (composite key below). */
+    assessmentId: uuid("assessment_id"),
+    /** minimum_programme_duration only: whole days (1-3650) since the enrollment date. */
+    minDays: integer("min_days"),
     status: programStatus("status").notNull().default("active"),
     createdByUserId: uuid("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
@@ -453,6 +504,31 @@ export const credentialRequirements = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    // Stage 11.4. Only checked when assessment_id is set: the assessment must be in THIS program
+    // of THIS organization.
+    foreignKey({
+      name: "credential_requirements_assessment_fk",
+      columns: [t.organizationId, t.programId, t.assessmentId],
+      foreignColumns: [assessments.organizationId, assessments.programId, assessments.id],
+    }).onDelete("cascade"),
+    // Covers the assessment foreign key.
+    index("credential_requirements_assessment_idx").on(
+      t.organizationId,
+      t.programId,
+      t.assessmentId,
+    ),
+    // At most one ACTIVE requirement per assessment, one ACTIVE minimum duration and one ACTIVE
+    // minimum per hour category, per program (predicates on the columns, not on the new enum
+    // values - see REQUIREMENT_KINDS).
+    uniqueIndex("credential_requirements_assessment_key")
+      .on(t.organizationId, t.programId, t.assessmentId)
+      .where(sql`${t.assessmentId} IS NOT NULL AND ${t.status} = 'active'`),
+    uniqueIndex("credential_requirements_min_days_key")
+      .on(t.organizationId, t.programId)
+      .where(sql`${t.minDays} IS NOT NULL AND ${t.status} = 'active'`),
+    uniqueIndex("credential_requirements_category_key")
+      .on(t.organizationId, t.programId, t.hourCategory)
+      .where(sql`${t.hourCategory} IS NOT NULL AND ${t.status} = 'active'`),
     foreignKey({
       name: "credential_requirements_program_fk",
       columns: [t.organizationId, t.programId],
@@ -485,9 +561,12 @@ export const credentialRequirements = pgTable(
       .where(sql`${t.kind} = 'module' AND ${t.status} = 'active'`),
     check(
       "credential_requirements_shape",
-      sql`(${t.kind} = 'min_hours' AND ${t.minMinutes} BETWEEN 1 AND 600000 AND ${t.courseId} IS NULL AND ${t.moduleId} IS NULL)
-        OR (${t.kind} = 'course' AND ${t.courseId} IS NOT NULL AND ${t.moduleId} IS NULL AND ${t.minMinutes} IS NULL)
-        OR (${t.kind} = 'module' AND ${t.courseId} IS NOT NULL AND ${t.moduleId} IS NOT NULL AND ${t.minMinutes} IS NULL)`,
+      sql`(${t.kind}::text = 'min_hours' AND ${t.minMinutes} BETWEEN 1 AND 600000 AND ${t.courseId} IS NULL AND ${t.moduleId} IS NULL AND ${t.assessmentId} IS NULL AND ${t.minDays} IS NULL AND ${t.hourCategory} IS NULL)
+        OR (${t.kind}::text = 'course' AND ${t.courseId} IS NOT NULL AND ${t.moduleId} IS NULL AND ${t.minMinutes} IS NULL AND ${t.assessmentId} IS NULL AND ${t.minDays} IS NULL AND ${t.hourCategory} IS NULL)
+        OR (${t.kind}::text = 'module' AND ${t.courseId} IS NOT NULL AND ${t.moduleId} IS NOT NULL AND ${t.minMinutes} IS NULL AND ${t.assessmentId} IS NULL AND ${t.minDays} IS NULL AND ${t.hourCategory} IS NULL)
+        OR (${t.kind}::text = 'pass_assessment' AND ${t.assessmentId} IS NOT NULL AND ${t.courseId} IS NULL AND ${t.moduleId} IS NULL AND ${t.minMinutes} IS NULL AND ${t.minDays} IS NULL AND ${t.hourCategory} IS NULL)
+        OR (${t.kind}::text = 'minimum_programme_duration' AND ${t.minDays} IS NOT NULL AND ${t.minDays} BETWEEN 1 AND 3650 AND ${t.courseId} IS NULL AND ${t.moduleId} IS NULL AND ${t.minMinutes} IS NULL AND ${t.assessmentId} IS NULL AND ${t.hourCategory} IS NULL)
+        OR (${t.kind}::text = 'category_hours' AND ${t.hourCategory} IS NOT NULL AND ${t.minMinutes} IS NOT NULL AND ${t.minMinutes} BETWEEN 1 AND 600000 AND ${t.courseId} IS NULL AND ${t.moduleId} IS NULL AND ${t.assessmentId} IS NULL AND ${t.minDays} IS NULL)`,
     ),
   ],
 );
@@ -631,18 +710,6 @@ export const HOUR_ENTRY_STATUSES = [
 ] as const;
 export type HourEntryStatus = (typeof HOUR_ENTRY_STATUSES)[number];
 export const hourEntryStatus = pgEnum("hour_entry_status", HOUR_ENTRY_STATUSES);
-
-// Stage 10.2: what kind of training time it was. Fixed list (no category-specific requirements).
-// Changeable only while the entry is submitted, by the learner (drizzle/0019_hour_categories.sql).
-export const HOUR_CATEGORIES = [
-  "classroom",
-  "practical",
-  "online",
-  "supervised_placement",
-  "other",
-] as const;
-export type HourCategory = (typeof HOUR_CATEGORIES)[number];
-export const hourCategory = pgEnum("hour_category", HOUR_CATEGORIES);
 
 export const hourEntries = pgTable(
   "hour_entries",
@@ -959,6 +1026,454 @@ export const materials = pgTable(
       "materials_rejection_reason",
       sql`${t.rejectionReason} IS NULL OR (char_length(${t.rejectionReason}) <= 40
         AND ${t.rejectionReason} ~ '^[a-z]+(-[a-z]+)*$')`,
+    ),
+  ],
+);
+
+// ================================================================ Stage 11.2: assessments
+// Scored assessments of a program (optionally linked to one of its courses), with criteria.
+// The app role may only READ these tables: every change goes through trusted functions
+// (app.assessment_create / _update / _replace_criteria / _set_status) that also write the audit
+// event. Security, guards and functions are hand-written in drizzle/0026_assessments.sql.
+
+export const assessments = pgTable(
+  "assessments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    programId: uuid("program_id").notNull(),
+    /** Optional course of the same program. */
+    courseId: uuid("course_id"),
+    /** Unique among the program's ACTIVE assessments, ignoring case. */
+    title: citext("title").notNull(),
+    description: text("description"),
+    /** Whole percent needed to pass (1-100). */
+    passMark: smallint("pass_mark").notNull(),
+    /** Attempts allowed per learner (1-10); enforced from Stage 11.3. */
+    maxAttempts: smallint("max_attempts").notNull(),
+    status: programStatus("status").notNull().default("active"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "assessments_program_fk",
+      columns: [t.organizationId, t.programId],
+      foreignColumns: [programs.organizationId, programs.id],
+    }).onDelete("cascade"),
+    // The course must belong to the same program (and organization).
+    foreignKey({
+      name: "assessments_course_fk",
+      columns: [t.organizationId, t.programId, t.courseId],
+      foreignColumns: [courses.organizationId, courses.programId, courses.id],
+    }).onDelete("cascade"),
+    // Target of the criteria (and, from 0027, attempts) two-column foreign keys.
+    unique("assessments_organization_id_id_key").on(t.organizationId, t.id),
+    // Stage 11.4: target of credential_requirements_assessment_fk (same program).
+    unique("assessments_program_id_key").on(t.organizationId, t.programId, t.id),
+    // Covers both foreign keys above.
+    index("assessments_program_course_idx").on(t.organizationId, t.programId, t.courseId),
+    uniqueIndex("assessments_program_title_key")
+      .on(t.organizationId, t.programId, t.title)
+      .where(sql`${t.status} = 'active'`),
+    check(
+      "assessments_title_valid",
+      sql`char_length(btrim(${t.title}::text)) BETWEEN 1 AND 200 AND ${noControlChars(t.title)}`,
+    ),
+    check(
+      "assessments_description_length",
+      sql`${t.description} IS NULL OR char_length(${t.description}) <= 2000`,
+    ),
+    check("assessments_pass_mark_range", sql`${t.passMark} BETWEEN 1 AND 100`),
+    check("assessments_max_attempts_range", sql`${t.maxAttempts} BETWEEN 1 AND 10`),
+  ],
+);
+
+export const assessmentCriteria = pgTable(
+  "assessment_criteria",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    assessmentId: uuid("assessment_id").notNull(),
+    /** 1-based display order (1-50). */
+    position: smallint("position").notNull(),
+    /** Unique within the assessment, ignoring case. */
+    name: citext("name").notNull(),
+    /** Whole points (1-1000); the assessment's total possible points is their sum. */
+    maxPoints: integer("max_points").notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "assessment_criteria_assessment_fk",
+      columns: [t.organizationId, t.assessmentId],
+      foreignColumns: [assessments.organizationId, assessments.id],
+    }).onDelete("cascade"),
+    unique("assessment_criteria_organization_id_id_key").on(t.organizationId, t.id),
+    // Target of the attempt scores' foreign key (0027): the criterion must be of that assessment.
+    unique("assessment_criteria_assessment_id_key").on(t.organizationId, t.assessmentId, t.id),
+    // Covers assessment_criteria_assessment_fk.
+    uniqueIndex("assessment_criteria_position_key").on(
+      t.organizationId,
+      t.assessmentId,
+      t.position,
+    ),
+    uniqueIndex("assessment_criteria_name_key").on(t.organizationId, t.assessmentId, t.name),
+    check(
+      "assessment_criteria_name_valid",
+      sql`char_length(btrim(${t.name}::text)) BETWEEN 1 AND 200 AND ${noControlChars(t.name)}`,
+    ),
+    check("assessment_criteria_position_range", sql`${t.position} BETWEEN 1 AND 50`),
+    check("assessment_criteria_max_points_range", sql`${t.maxPoints} BETWEEN 1 AND 1000`),
+  ],
+);
+
+// ======================================================= Stage 11.3: assessment attempts
+// An assessor records a learner's points per criterion; PostgreSQL calculates the score and
+// pass/fail (generated columns). The app role may only READ (staff, RLS); every write goes
+// through app.record_assessment_attempt / app.void_assessment_attempt (drizzle/0027).
+// Learners read their own results only through app.my_assessment_attempts (no notes).
+
+export const ASSESSMENT_ATTEMPT_STATUSES = ["recorded", "voided"] as const;
+export type AssessmentAttemptStatus = (typeof ASSESSMENT_ATTEMPT_STATUSES)[number];
+export const assessmentAttemptStatus = pgEnum(
+  "assessment_attempt_status",
+  ASSESSMENT_ATTEMPT_STATUSES,
+);
+
+export const assessmentAttempts = pgTable(
+  "assessment_attempts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    assessmentId: uuid("assessment_id").notNull(),
+    enrollmentId: uuid("enrollment_id").notNull(),
+    learnerUserId: uuid("learner_user_id").notNull(),
+    /** 1, 2, 3 ... per learner and assessment, voided attempts included (never reused). */
+    attemptNumber: smallint("attempt_number").notNull(),
+    totalPoints: integer("total_points").notNull(),
+    /** Snapshot: sum of the criteria's max points when recorded. */
+    possiblePoints: integer("possible_points").notNull(),
+    /** Snapshot of the assessment's pass mark when recorded. */
+    passMark: smallint("pass_mark").notNull(),
+    /** Whole percent, rounded DOWN - calculated by PostgreSQL. */
+    scorePercent: smallint("score_percent").generatedAlwaysAs(
+      sql`((total_points * 100) / possible_points)::smallint`,
+    ),
+    /** Exact: total * 100 >= pass mark * possible - calculated by PostgreSQL. */
+    passed: boolean("passed").generatedAlwaysAs(
+      sql`(total_points * 100 >= pass_mark * possible_points)`,
+    ),
+    /** Assessor's note - staff only (never shown to learners). */
+    note: text("note"),
+    status: assessmentAttemptStatus("status").notNull().default("recorded"),
+    recordedByUserId: uuid("recorded_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+    voidedByUserId: uuid("voided_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    voidedAt: timestamp("voided_at", { withTimezone: true }),
+    voidReason: text("void_reason"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "assessment_attempts_enrollment_fk",
+      columns: [t.organizationId, t.enrollmentId, t.learnerUserId],
+      foreignColumns: [enrollments.organizationId, enrollments.id, enrollments.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "assessment_attempts_assessment_fk",
+      columns: [t.organizationId, t.assessmentId],
+      foreignColumns: [assessments.organizationId, assessments.id],
+    }).onDelete("cascade"),
+    // Target of the scores' foreign key (a score belongs to an attempt of THAT assessment).
+    unique("assessment_attempts_assessment_id_key").on(t.organizationId, t.assessmentId, t.id),
+    // One number per learner and assessment: two simultaneous recordings cannot both succeed.
+    unique("assessment_attempts_number_key").on(
+      t.organizationId,
+      t.enrollmentId,
+      t.assessmentId,
+      t.attemptNumber,
+    ),
+    // Covers assessment_attempts_enrollment_fk.
+    index("assessment_attempts_enrollment_idx").on(
+      t.organizationId,
+      t.enrollmentId,
+      t.learnerUserId,
+    ),
+    // assessment_attempts_assessment_id_key covers assessment_attempts_assessment_fk.
+    check("assessment_attempts_number_valid", sql`${t.attemptNumber} >= 1`),
+    check(
+      "assessment_attempts_points_valid",
+      sql`${t.possiblePoints} BETWEEN 1 AND 50000 AND ${t.totalPoints} BETWEEN 0 AND ${t.possiblePoints}`,
+    ),
+    check("assessment_attempts_pass_mark_range", sql`${t.passMark} BETWEEN 1 AND 100`),
+    check(
+      "assessment_attempts_note_length",
+      sql`${t.note} IS NULL OR char_length(${t.note}) BETWEEN 1 AND 1000`,
+    ),
+    // Nobody assesses themselves (also refused by the function and the guard).
+    check(
+      "assessment_attempts_no_self",
+      sql`${t.recordedByUserId} IS DISTINCT FROM ${t.learnerUserId}`,
+    ),
+    check(
+      "assessment_attempts_void",
+      sql`(${t.status} = 'recorded' AND ${t.voidedAt} IS NULL AND ${t.voidedByUserId} IS NULL
+            AND ${t.voidReason} IS NULL)
+       OR (${t.status} = 'voided' AND ${t.voidedAt} IS NOT NULL
+            AND ${t.voidReason} ~ '[^[:space:]]' AND char_length(${t.voidReason}) <= 1000)`,
+    ),
+  ],
+);
+
+export const assessmentAttemptScores = pgTable(
+  "assessment_attempt_scores",
+  {
+    organizationId: uuid("organization_id").notNull(),
+    assessmentId: uuid("assessment_id").notNull(),
+    attemptId: uuid("attempt_id").notNull(),
+    criterionId: uuid("criterion_id").notNull(),
+    points: integer("points").notNull(),
+    /** Snapshot of the criterion's max points when recorded. */
+    maxPoints: integer("max_points").notNull(),
+  },
+  (t) => [
+    // Each criterion once per attempt; also covers assessment_attempt_scores_attempt_fk.
+    primaryKey({
+      name: "assessment_attempt_scores_pkey",
+      columns: [t.organizationId, t.assessmentId, t.attemptId, t.criterionId],
+    }),
+    foreignKey({
+      name: "assessment_attempt_scores_attempt_fk",
+      columns: [t.organizationId, t.assessmentId, t.attemptId],
+      foreignColumns: [
+        assessmentAttempts.organizationId,
+        assessmentAttempts.assessmentId,
+        assessmentAttempts.id,
+      ],
+    }).onDelete("cascade"),
+    // The criterion must belong to the same assessment. Cascade only matters when the whole
+    // assessment / organization is deleted: the criteria guard refuses deleting criteria once
+    // any attempt exists.
+    foreignKey({
+      name: "assessment_attempt_scores_criterion_fk",
+      columns: [t.organizationId, t.assessmentId, t.criterionId],
+      foreignColumns: [
+        assessmentCriteria.organizationId,
+        assessmentCriteria.assessmentId,
+        assessmentCriteria.id,
+      ],
+    }).onDelete("cascade"),
+    // Covers assessment_attempt_scores_criterion_fk.
+    index("assessment_attempt_scores_criterion_idx").on(
+      t.organizationId,
+      t.assessmentId,
+      t.criterionId,
+    ),
+    check("assessment_attempt_scores_max_valid", sql`${t.maxPoints} BETWEEN 1 AND 1000`),
+    check("assessment_attempt_scores_points_valid", sql`${t.points} BETWEEN 0 AND ${t.maxPoints}`),
+  ],
+);
+
+// ======================================================= Stage 11.6: certificate issuance
+// A certificate is issued ONLY by app.issue_certificate (drizzle/0030), which re-checks
+// eligibility with app.evaluate_eligibility in the same transaction. The app role may only READ
+// (RLS: staff of the organization, or the learner for their own enrollment) and never the
+// verification code or revocation reason columns (column privileges). Rows are immutable
+// except valid -> revoked (guard trigger). "Expired" is NOT a stored status: a valid certificate
+// whose expires_at has passed is expired (see app.certificate_state).
+
+export const CERTIFICATE_STATUSES = ["valid", "revoked"] as const;
+export type CertificateStatus = (typeof CERTIFICATE_STATUSES)[number];
+export const certificateStatus = pgEnum("certificate_status", CERTIFICATE_STATUSES);
+
+export const certificates = pgTable(
+  "certificates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    enrollmentId: uuid("enrollment_id").notNull(),
+    learnerUserId: uuid("learner_user_id").notNull(),
+    programId: uuid("program_id").notNull(),
+    /** Human-readable, e.g. CT-2026-7KQ4-M2XD (random; generated by PostgreSQL). */
+    certificateNumber: text("certificate_number").notNull(),
+    /** Non-guessable (96 random bits, hex). Never readable by the app role directly. */
+    verificationCode: text("verification_code").notNull(),
+    /** Snapshot of the program's certificate title when issued. */
+    title: text("title").notNull(),
+    /** Database clock (the issuing transaction's now()). */
+    issuedAt: timestamp("issued_at", { withTimezone: true }).notNull(),
+    /** NULL = never expires (the program's certificate_validity_months was NULL). */
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    status: certificateStatus("status").notNull().default("valid"),
+    /** The database's eligibility evaluation at issuance (immutable). */
+    requirementsSnapshot: jsonb("requirements_snapshot").notNull(),
+    issuedByUserId: uuid("issued_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedByUserId: uuid("revoked_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    revocationReason: text("revocation_reason"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    // The enrollment must be in THIS organization and belong to THIS learner.
+    foreignKey({
+      name: "certificates_enrollment_fk",
+      columns: [t.organizationId, t.enrollmentId, t.learnerUserId],
+      foreignColumns: [enrollments.organizationId, enrollments.id, enrollments.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "certificates_program_fk",
+      columns: [t.organizationId, t.programId],
+      foreignColumns: [programs.organizationId, programs.id],
+    }).onDelete("cascade"),
+    unique("certificates_number_key").on(t.certificateNumber),
+    unique("certificates_verification_code_key").on(t.verificationCode),
+    // Stage 11.7: target of certificate_documents_certificate_fk (same organization).
+    unique("certificates_organization_id_id_key").on(t.organizationId, t.id),
+    // At most ONE valid certificate per enrollment (revoked ones are history). The final
+    // protection against two simultaneous issuances.
+    uniqueIndex("certificates_one_valid_key")
+      .on(t.organizationId, t.enrollmentId)
+      .where(sql`${t.status} = 'valid'`),
+    // Covers certificates_enrollment_fk; an enrollment's certificates (all statuses).
+    index("certificates_enrollment_idx").on(t.organizationId, t.enrollmentId, t.learnerUserId),
+    // Covers certificates_program_fk.
+    index("certificates_program_idx").on(t.organizationId, t.programId),
+    // Lists by status and expiry (e.g. "expiring soon" reports later).
+    index("certificates_status_expiry_idx").on(t.organizationId, t.status, t.expiresAt),
+    // Stage 11.10: the certificate register's default order (newest first, id tie-breaker).
+    index("certificates_org_issued_idx").on(t.organizationId, t.issuedAt.desc(), t.id),
+    check(
+      "certificates_number_format",
+      sql`${t.certificateNumber} ~ '^CT-[0-9]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$'`,
+    ),
+    check(
+      "certificates_code_format",
+      sql`${t.verificationCode} ~ '^[0-9A-F]{4}(-[0-9A-F]{4}){5}$'`,
+    ),
+    check("certificates_title_length", sql`char_length(${t.title}) BETWEEN 1 AND 200`),
+    check(
+      "certificates_expiry_after_issue",
+      sql`${t.expiresAt} IS NULL OR ${t.expiresAt} > ${t.issuedAt}`,
+    ),
+    check("certificates_snapshot_object", sql`jsonb_typeof(${t.requirementsSnapshot}) = 'object'`),
+    check(
+      "certificates_revocation",
+      sql`(${t.status} = 'valid' AND ${t.revokedAt} IS NULL AND ${t.revokedByUserId} IS NULL
+            AND ${t.revocationReason} IS NULL)
+       OR (${t.status} = 'revoked' AND ${t.revokedAt} IS NOT NULL
+            AND ${t.revocationReason} ~ '[^[:space:]]' AND char_length(${t.revocationReason}) <= 1000)`,
+    ),
+    // Stage 11.9: a revocation reason is 5-500 characters, already trimmed, one line, no
+    // control characters (the same rule as app.revoke_certificate and the form).
+    check(
+      "certificates_revocation_reason_format",
+      sql`${t.revocationReason} IS NULL
+       OR (char_length(${t.revocationReason}) BETWEEN 5 AND 500
+           AND ${t.revocationReason} !~ '^[[:space:]]|[[:space:]]$'
+           AND ${t.revocationReason} !~ '[[:cntrl:]]')`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Stage 11.7: the certificate's PDF document. Generated on the FIRST download (by the learner or
+// a manager) and stored through the Stage 9 storage layer ("files" area); later downloads reuse
+// it. ONE document per certificate, never changed. The storage key is generated by PostgreSQL
+// ("<organization id>/<random uuid v4>") and is internal: never sent to a browser. The app role
+// has NO privileges on this table - only the trusted functions in drizzle/0031 read or write it.
+
+export const certificateDocuments = pgTable(
+  "certificate_documents",
+  {
+    certificateId: uuid("certificate_id").primaryKey(),
+    organizationId: uuid("organization_id").notNull(),
+    storageKey: text("storage_key").notNull(),
+    /** Hex SHA-256 of the stored PDF. */
+    sha256: text("sha256").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "certificate_documents_certificate_fk",
+      columns: [t.organizationId, t.certificateId],
+      foreignColumns: [certificates.organizationId, certificates.id],
+    }).onDelete("cascade"),
+    unique("certificate_documents_storage_key_key").on(t.storageKey),
+    // Covers certificate_documents_certificate_fk.
+    index("certificate_documents_organization_idx").on(t.organizationId, t.certificateId),
+    check(
+      "certificate_documents_storage_key_format",
+      sql`${t.storageKey} ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'`,
+    ),
+    check("certificate_documents_sha256_format", sql`${t.sha256} ~ '^[0-9a-f]{64}$'`),
+    check("certificate_documents_size", sql`${t.sizeBytes} > 0 AND ${t.sizeBytes} <= 1048576`),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Stage 11.8: certificate expiry FLAGS - a record of which expiry thresholds the scheduled job
+// has already processed for each certificate (at most once per certificate and threshold).
+// The certificate's STATE is never read from here: valid / expiring soon / expired / revoked is
+// always calculated from status + expires_at against the database clock
+// (app.certificate_state, app.certificate_expiry_window). A flag is a fact ("this certificate
+// crossed its 30-day threshold at T") and cannot become wrong: expires_at never changes
+// (certificates_guard). Written only by app.flag_certificate_expiry (drizzle/0032), together with
+// its audit event; the app role cannot read or write the table directly.
+
+export const CERTIFICATE_EXPIRY_FLAGS = [
+  "expiring_90",
+  "expiring_60",
+  "expiring_30",
+  "expired",
+] as const;
+export type CertificateExpiryFlag = (typeof CERTIFICATE_EXPIRY_FLAGS)[number];
+export const certificateExpiryFlag = pgEnum("certificate_expiry_flag", CERTIFICATE_EXPIRY_FLAGS);
+
+export const certificateExpiryFlags = pgTable(
+  "certificate_expiry_flags",
+  {
+    certificateId: uuid("certificate_id").notNull(),
+    organizationId: uuid("organization_id").notNull(),
+    flag: certificateExpiryFlag("flag").notNull(),
+    /** The certificate's expiry when flagged (copied for the record; it never changes). */
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    /** Whole days left when flagged (<= 0 for "expired"). */
+    daysRemaining: integer("days_remaining").notNull(),
+    flaggedAt: timestamp("flagged_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: "certificate_expiry_flags_pkey", columns: [t.certificateId, t.flag] }),
+    foreignKey({
+      name: "certificate_expiry_flags_certificate_fk",
+      columns: [t.organizationId, t.certificateId],
+      foreignColumns: [certificates.organizationId, certificates.id],
+    }).onDelete("cascade"),
+    // Covers certificate_expiry_flags_certificate_fk; an organization's flags.
+    index("certificate_expiry_flags_organization_idx").on(t.organizationId, t.certificateId),
+    check(
+      "certificate_expiry_flags_days",
+      sql`(${t.flag} = 'expired' AND ${t.daysRemaining} <= 0)
+       OR (${t.flag} = 'expiring_30' AND ${t.daysRemaining} BETWEEN 1 AND 30)
+       OR (${t.flag} = 'expiring_60' AND ${t.daysRemaining} BETWEEN 31 AND 60)
+       OR (${t.flag} = 'expiring_90' AND ${t.daysRemaining} BETWEEN 61 AND 90)`,
     ),
   ],
 );

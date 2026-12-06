@@ -16,9 +16,24 @@ export const ORG_NAV_ITEMS: readonly OrgNavItem[] = [
   { key: "overview", label: "Overview", path: "dashboard", permission: "org:view" },
   { key: "programs", label: "Programs", path: "programs", permission: "programs:view" },
   { key: "cohorts", label: "Cohorts", path: "cohorts", permission: "cohorts:view" },
+  // Stage 11.8: certificate expiry lists; Stage 11.10: the certificate register (owner, admin,
+  // coordinator).
+  {
+    key: "certificates",
+    label: "Certificates",
+    path: "certificates",
+    permission: "certificates:issue",
+  },
   { key: "my-training", label: "My training", path: "my-training", permission: "records:view-own" },
   { key: "my-progress", label: "My progress", path: "my-progress", permission: "records:view-own" },
   { key: "my-hours", label: "My approved hours", path: "my-hours", permission: "records:view-own" },
+  // Stage 11.10: the learner's own certificates.
+  {
+    key: "my-certificates",
+    label: "My certificates",
+    path: "my-certificates",
+    permission: "records:view-own",
+  },
   { key: "staff", label: "Staff", path: "staff", permission: "members:view" },
   { key: "members", label: "All members", path: "members", permission: "members:view" },
   { key: "audit", label: "Hours audit", path: "audit/hours", permission: "audit:view" },

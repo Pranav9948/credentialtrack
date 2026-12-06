@@ -39,7 +39,14 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
 
   it("reads the whole schema (so the guards cannot pass by seeing nothing)", () => {
     expect(catalog.tables.map((t) => t.table)).toEqual([
+      "assessment_attempt_scores",
+      "assessment_attempts",
+      "assessment_criteria",
+      "assessments",
       "audit_events",
+      "certificate_documents",
+      "certificate_expiry_flags",
+      "certificates",
       "cohort_progress_revisions",
       "cohort_trainers",
       "cohorts",
@@ -56,7 +63,7 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "programs",
       "users",
     ]);
-    expect(catalog.foreignKeys).toHaveLength(41);
+    expect(catalog.foreignKeys).toHaveLength(59);
     expect(catalog.indexes.length).toBeGreaterThanOrEqual(28);
   });
 
@@ -75,7 +82,14 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
   it("all tenant tables are protected by forced RLS", () => {
     const tenant = catalog.tables.filter((t) => t.organizationIdNotNull !== null);
     expect(tenant.map((t) => t.table)).toEqual([
+      "assessment_attempt_scores",
+      "assessment_attempts",
+      "assessment_criteria",
+      "assessments",
       "audit_events",
+      "certificate_documents",
+      "certificate_expiry_flags",
+      "certificates",
       "cohort_progress_revisions",
       "cohort_trainers",
       "cohorts",
@@ -94,7 +108,7 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
   });
 
   it("every hot-path index exists with its expected definition", () => {
-    expect(EXPECTED_INDEXES).toHaveLength(42);
+    expect(EXPECTED_INDEXES).toHaveLength(54);
     expect(expectedIndexProblems(catalog.indexes)).toEqual([]);
   });
 

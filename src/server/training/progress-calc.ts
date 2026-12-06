@@ -1,5 +1,5 @@
 import "server-only";
-import type { EnrollmentStatus, RequirementKind } from "@/server/db/schema";
+import type { EnrollmentStatus, HourCategory, RequirementKind } from "@/server/db/schema";
 import type { HourTotals } from "./hours";
 import type { Requirement } from "./requirements";
 
@@ -11,8 +11,14 @@ import type { Requirement } from "./requirements";
  *
  * Formula (per enrollment), over the program's ACTIVE requirements, each one item, equal weight:
  *   minimum hours   score = min(approvedMinutes / requiredMinutes, 1)   met: approved >= required
+ *   category hours  the same, with the approved minutes of ONE hour category (Stage 11.4)
  *   required course score = 1 with an ACTIVE completion of it, else 0     met: score = 1
  *   required module score = 1 with an ACTIVE completion of it, else 0     met: score = 1
+ *   pass assessment score = 1 with a NON-VOIDED PASSING attempt of it, else 0 (Stage 11.4;
+ *                   pass/fail is PostgreSQL's generated column - never recalculated here)
+ *   minimum duration score = min(elapsed / required, 1)                    met: elapsed >= required
+ *                   (Stage 11.4) elapsed = now - enrollment date, both from the DATABASE;
+ *                   one day = exactly 24 hours (no time zones, no calendar arithmetic)
  *   percent  = floor(100 * sum(scores) / items)   - capped at 99 until every item is met
  *   complete = every item is met
  *   no requirements -> percent null, complete false ("No requirements configured")
@@ -23,11 +29,34 @@ import type { Requirement } from "./requirements";
 export type ProgressRequirement = Pick<Requirement, "id" | "kind" | "minMinutes"> & {
   course: { id: string } | null;
   module: { id: string } | null;
+  /** pass_assessment only (Stage 11.4). */
+  assessment?: { id: string } | null;
+  /** minimum_programme_duration only (Stage 11.4): whole days. */
+  minDays?: number | null;
+  /** category_hours only (Stage 11.4): the hour category (minMinutes is the minimum). */
+  hourCategory?: HourCategory | null;
 };
+
+/**
+ * Stage 11.4 inputs for the new kinds - all read from PostgreSQL by the loaders, never from
+ * the browser. Only needed when the program has such requirements.
+ */
+export interface ProgressContext {
+  /** Assessments THIS enrollment has a non-voided passing attempt of. */
+  passedAssessmentIds?: Iterable<string>;
+  /** The enrollment date (enrollments.created_at). */
+  enrolledAt?: Date;
+  /** Database time of the loader's snapshot. */
+  now?: Date;
+  /** APPROVED minutes of this enrollment per hour category (missing category = 0). */
+  approvedMinutesByCategory?: Partial<Record<HourCategory, number>>;
+}
+
+export const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A recorded completion (the completions table arrives in Stage 8.2). */
 export interface ProgressCompletion {
-  kind: Exclude<RequirementKind, "min_hours">;
+  kind: "course" | "module";
   courseId: string;
   moduleId: string | null;
   /** Revoked completions are kept as history but never count. */
@@ -40,12 +69,23 @@ export interface RequirementProgress {
   /** 0..1 (partial only for minimum hours). */
   score: number;
   met: boolean;
-  /** min_hours only. */
+  /** min_hours and category_hours. */
   approvedMinutes?: number;
   requiredMinutes?: number;
+  /** category_hours only. */
+  hourCategory?: HourCategory;
   /** course / module requirements only. */
   courseId?: string;
   moduleId?: string;
+  /** pass_assessment only. */
+  assessmentId?: string;
+  /** minimum_programme_duration only: exact elapsed milliseconds (never negative). */
+  elapsedMs?: number;
+  /** minimum_programme_duration only: whole days elapsed (rounded down) and required. */
+  elapsedDays?: number;
+  requiredDays?: number;
+  /** minimum_programme_duration only: when it is (or was) met - enrollment date + required days. */
+  metAt?: Date;
 }
 
 export interface ProgressResult {
@@ -68,34 +108,54 @@ function approvedFrom(hours: number | HourTotals): number {
   return Number.isFinite(minutes) && minutes > 0 ? minutes : 0;
 }
 
+/** Minimum-hours scoring, shared by min_hours (all approved minutes) and category_hours. */
+function hoursProgress(
+  r: ProgressRequirement,
+  approved: number,
+): Pick<RequirementProgress, "score" | "met" | "approvedMinutes" | "requiredMinutes"> {
+  const required = r.minMinutes;
+  if (required === null || !Number.isFinite(required) || required <= 0) {
+    throw new Error(`Requirement ${r.id}: minimum hours must be a positive number`);
+  }
+  return {
+    score: Math.min(approved / required, 1),
+    met: approved >= required,
+    approvedMinutes: approved,
+    requiredMinutes: required,
+  };
+}
+
 /**
  * Progress of one learner (one enrollment).
  * @param requirements  the program's ACTIVE requirements (removed ones must not be passed)
  * @param approvedMinutes approved minutes of this enrollment, or its HourTotals (only the
  *                        approved part is used)
  * @param completions   this enrollment's completions (active and revoked)
+ * @param context       Stage 11.4: passed assessments, enrollment date, database time and
+ *                      approved minutes per hour category
  */
 export function calculateProgress(
   requirements: readonly ProgressRequirement[],
   approvedMinutes: number | HourTotals,
   completions: readonly ProgressCompletion[],
+  context: ProgressContext = {},
 ): ProgressResult {
   const approved = approvedFrom(approvedMinutes);
   const active = completions.filter((c) => c.status === "active");
+  const passed = new Set(context.passedAssessmentIds ?? []);
   const items: RequirementProgress[] = requirements.map((r) => {
     switch (r.kind) {
-      case "min_hours": {
-        const required = r.minMinutes;
-        if (required === null || !Number.isFinite(required) || required <= 0) {
-          throw new Error(`Requirement ${r.id}: minimum hours must be a positive number`);
-        }
+      case "min_hours":
+        return { requirementId: r.id, kind: r.kind, ...hoursProgress(r, approved) };
+      case "category_hours": {
+        const category = r.hourCategory;
+        if (!category) throw new Error(`Requirement ${r.id}: hour category is missing`);
+        const inCategory = approvedFrom(context.approvedMinutesByCategory?.[category] ?? 0);
         return {
           requirementId: r.id,
           kind: r.kind,
-          score: Math.min(approved / required, 1),
-          met: approved >= required,
-          approvedMinutes: approved,
-          requiredMinutes: required,
+          hourCategory: category,
+          ...hoursProgress(r, inCategory),
         };
       }
       case "course": {
@@ -109,6 +169,34 @@ export function calculateProgress(
         const moduleId = r.module.id;
         const met = active.some((c) => c.kind === "module" && c.moduleId === moduleId);
         return { requirementId: r.id, kind: r.kind, score: met ? 1 : 0, met, moduleId };
+      }
+      case "pass_assessment": {
+        if (!r.assessment) throw new Error(`Requirement ${r.id}: assessment is missing`);
+        const assessmentId = r.assessment.id;
+        const met = passed.has(assessmentId);
+        return { requirementId: r.id, kind: r.kind, score: met ? 1 : 0, met, assessmentId };
+      }
+      case "minimum_programme_duration": {
+        const days = r.minDays;
+        if (days === null || days === undefined || !Number.isInteger(days) || days <= 0) {
+          throw new Error(`Requirement ${r.id}: minimum duration must be a positive whole number`);
+        }
+        const { enrolledAt, now } = context;
+        if (!enrolledAt || !now || !Number.isFinite(+enrolledAt) || !Number.isFinite(+now)) {
+          throw new Error(`Requirement ${r.id}: enrollment date and database time are needed`);
+        }
+        const elapsedMs = Math.max(now.getTime() - enrolledAt.getTime(), 0);
+        const requiredMs = days * DAY_MS;
+        return {
+          requirementId: r.id,
+          kind: r.kind,
+          score: Math.min(elapsedMs / requiredMs, 1),
+          met: elapsedMs >= requiredMs,
+          elapsedMs,
+          elapsedDays: Math.floor(elapsedMs / DAY_MS),
+          requiredDays: days,
+          metAt: new Date(enrolledAt.getTime() + requiredMs),
+        };
       }
     }
   });

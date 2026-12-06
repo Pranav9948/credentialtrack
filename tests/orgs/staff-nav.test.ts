@@ -18,6 +18,13 @@ describe("Staff link in the organization navigation", () => {
   });
 
   it("learners do not see Staff (or Members or Settings)", () => {
-    expect(keys("learner")).toEqual(["overview", "my-training", "my-progress", "my-hours"]);
+    // Stage 11.10 adds "My certificates".
+    expect(keys("learner")).toEqual([
+      "overview",
+      "my-training",
+      "my-progress",
+      "my-hours",
+      "my-certificates",
+    ]);
   });
 });

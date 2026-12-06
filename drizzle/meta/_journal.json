@@ -183,6 +183,69 @@
       "when": 1796290346962,
       "tag": "0025_learner_hour_revoker_names",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796328998187,
+      "tag": "0026_assessments",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796331337943,
+      "tag": "0027_assessment_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796476830309,
+      "tag": "0028_new_requirement_types",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796482579964,
+      "tag": "0029_eligibility_engine",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796484768186,
+      "tag": "0030_certificate_issuance",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796528526055,
+      "tag": "0031_certificate_documents",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796530156599,
+      "tag": "0032_certificate_expiry",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796531508947,
+      "tag": "0033_certificate_revocation",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796533253909,
+      "tag": "0034_certificate_register",
+      "breakpoints": true
     }
   ]
 }

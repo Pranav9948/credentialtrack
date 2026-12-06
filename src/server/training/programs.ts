@@ -20,6 +20,9 @@ import {
  * the RLS context is the verified organization id, and every query ALSO filters by it. An id
  * from another organization therefore behaves exactly like an id that does not exist (404).
  * No deletion: programs are archived (and can be unarchived).
+ *
+ * Stage 11.4: certificate settings - title (default "Certificate of Completion") and validity in
+ * whole months (1-120; null = never expires). Settings only: no certificate is issued yet.
  */
 
 export interface Program {
@@ -28,6 +31,9 @@ export interface Program {
   code: string | null;
   description: string | null;
   status: ProgramStatus;
+  certificateTitle: string;
+  /** null = certificates never expire. */
+  certificateValidityMonths: number | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -38,6 +44,8 @@ const columns = {
   code: programs.code,
   description: programs.description,
   status: programs.status,
+  certificateTitle: programs.certificateTitle,
+  certificateValidityMonths: programs.certificateValidityMonths,
   createdAt: programs.createdAt,
   updatedAt: programs.updatedAt,
 };
@@ -46,12 +54,33 @@ const columns = {
 
 const codeField = optionalText(50, "Code");
 const descriptionField = optionalText(2000, "Description", true);
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/** Stage 11.4: required, trimmed, 1-200 characters, one line. */
+export const certificateTitleField = z
+  .string({ message: "Certificate title is required." })
+  .trim()
+  .min(1, { message: "Certificate title is required." })
+  .max(200, { message: "Certificate title must be 200 characters or fewer." })
+  .refine((v) => !CONTROL_CHARS.test(v), {
+    message: "Certificate title contains invalid characters.",
+  });
+
+/** Stage 11.4: whole months 1-120, or null for "never expires". */
+export const certificateValidityField = z
+  .number({ message: "Validity must be a whole number of months." })
+  .int({ message: "Validity must be a whole number of months." })
+  .min(1, { message: "Validity must be at least 1 month." })
+  .max(120, { message: "Validity must be at most 120 months (10 years)." })
+  .nullable();
 
 export const programCreateSchema = z
   .object({
     name: nameField,
     code: codeField.optional(),
     description: descriptionField.optional(),
+    certificateTitle: certificateTitleField.optional(),
+    certificateValidityMonths: certificateValidityField.optional(),
   })
   .strict();
 
@@ -60,6 +89,8 @@ export const programUpdateSchema = z
     name: nameField.optional(),
     code: codeField.optional(),
     description: descriptionField.optional(),
+    certificateTitle: certificateTitleField.optional(),
+    certificateValidityMonths: certificateValidityField.optional(),
     status: z.enum(PROGRAM_STATUSES, { message: "Status must be active or archived." }).optional(),
   })
   .strict()
@@ -136,6 +167,8 @@ export async function createProgram(actor: OrgActor, input: ProgramCreateInput):
           name: input.name,
           code: input.code ?? null,
           description: input.description ?? null,
+          ...(input.certificateTitle !== undefined && { certificateTitle: input.certificateTitle }),
+          certificateValidityMonths: input.certificateValidityMonths ?? null,
           createdByUserId: actor.user.id,
         })
         .returning(columns);
@@ -155,7 +188,7 @@ export async function createProgram(actor: OrgActor, input: ProgramCreateInput):
 }
 
 /**
- * Changes name/code/description and/or status (archive / unarchive). Audit: program.updated
+ * Changes name/code/description, the certificate settings (Stage 11.4) and/or status (archive / unarchive). Audit: program.updated
  * (names of the changed fields, never their values), program.archived, program.unarchived.
  * Unchanged values are not written and not audited.
  */

@@ -157,6 +157,22 @@ export const FK_INDEX_ALLOWLIST: Readonly<Record<string, string>> = {
   // Stage 10.5
   hour_entries_revoked_by_user_id_users_id_fk:
     "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 11.2
+  assessments_created_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 11.3
+  assessment_attempts_recorded_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  assessment_attempts_voided_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 11.6
+  certificates_issued_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  certificates_revoked_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 11.7
+  certificate_documents_created_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
 };
 
 /** True if a valid, non-partial index starts with exactly the FK's columns (any order). */
@@ -538,6 +554,97 @@ export const EXPECTED_INDEXES: readonly ExpectedIndex[] = [
     columns: ["storage_key"],
     unique: true,
     usedBy: "every stored file belongs to exactly one material",
+  },
+  // Stage 11.2: assessments
+  {
+    table: "assessments",
+    name: "assessments_program_course_idx",
+    columns: ["organization_id", "program_id", "course_id"],
+    unique: false,
+    usedBy: "covers assessments_program_fk and assessments_course_fk; a program's assessments",
+  },
+  {
+    table: "assessments",
+    name: "assessments_program_title_key",
+    columns: ["organization_id", "program_id", "title"],
+    unique: true,
+    predicate: "(status = 'active'::program_status)",
+    usedBy: "titles unique among a program's active assessments (citext: ignoring case)",
+  },
+  {
+    table: "assessment_criteria",
+    name: "assessment_criteria_position_key",
+    columns: ["organization_id", "assessment_id", "position"],
+    unique: true,
+    usedBy: "covers assessment_criteria_assessment_fk; an assessment's criteria in order",
+  },
+  {
+    table: "assessment_criteria",
+    name: "assessment_criteria_name_key",
+    columns: ["organization_id", "assessment_id", "name"],
+    unique: true,
+    usedBy: "criterion names unique per assessment (citext: ignoring case)",
+  },
+  // Stage 11.3: attempts
+  {
+    table: "assessment_attempts",
+    name: "assessment_attempts_number_key",
+    columns: ["organization_id", "enrollment_id", "assessment_id", "attempt_number"],
+    unique: true,
+    usedBy: "one attempt number per learner and assessment (simultaneous recordings: one wins)",
+  },
+  {
+    table: "assessment_attempts",
+    name: "assessment_attempts_enrollment_idx",
+    columns: ["organization_id", "enrollment_id", "learner_user_id"],
+    unique: false,
+    usedBy: "covers assessment_attempts_enrollment_fk; a learner's attempts",
+  },
+  {
+    table: "assessment_attempt_scores",
+    name: "assessment_attempt_scores_criterion_idx",
+    columns: ["organization_id", "assessment_id", "criterion_id"],
+    unique: false,
+    usedBy: "covers assessment_attempt_scores_criterion_fk",
+  },
+  // Stage 11.4: new requirement kinds
+  {
+    table: "assessments",
+    name: "assessments_program_id_key",
+    columns: ["organization_id", "program_id", "id"],
+    unique: true,
+    usedBy: "target of credential_requirements_assessment_fk (required assessment in the program)",
+  },
+  {
+    table: "credential_requirements",
+    name: "credential_requirements_assessment_idx",
+    columns: ["organization_id", "program_id", "assessment_id"],
+    unique: false,
+    usedBy: "covers credential_requirements_assessment_fk; assessment archive guard",
+  },
+  {
+    table: "credential_requirements",
+    name: "credential_requirements_assessment_key",
+    columns: ["organization_id", "program_id", "assessment_id"],
+    unique: true,
+    predicate: "((assessment_id IS NOT NULL) AND (status = 'active'::program_status))",
+    usedBy: "an assessment is required at most once per program",
+  },
+  {
+    table: "credential_requirements",
+    name: "credential_requirements_min_days_key",
+    columns: ["organization_id", "program_id"],
+    unique: true,
+    predicate: "((min_days IS NOT NULL) AND (status = 'active'::program_status))",
+    usedBy: "one active minimum programme duration per program",
+  },
+  {
+    table: "credential_requirements",
+    name: "credential_requirements_category_key",
+    columns: ["organization_id", "program_id", "hour_category"],
+    unique: true,
+    predicate: "((hour_category IS NOT NULL) AND (status = 'active'::program_status))",
+    usedBy: "one active approved-hours requirement per hour category and program",
   },
 ];
 

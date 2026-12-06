@@ -26,6 +26,13 @@ const PAGES: Record<keyof typeof TRAINING_PAGE_PERMISSIONS, MemberRole[]> = {
   hoursHistory: ["owner", "admin", "coordinator", "assessor"],
   myHoursHistory: ["learner"],
   hoursAudit: ["owner", "admin"],
+  assessment: ["owner", "admin", "coordinator", "assessor"],
+  // Stage 11.8: certificate expiry lists - managers only (NOT assessors).
+  certificateExpiry: ["owner", "admin", "coordinator"],
+  // Stage 11.10: the register and a certificate's detail - managers only; a learner's own list.
+  certificateRegister: ["owner", "admin", "coordinator"],
+  certificateDetail: ["owner", "admin", "coordinator"],
+  myCertificates: ["learner"],
 };
 
 const MANAGERS: MemberRole[] = ["owner", "admin", "coordinator"];
@@ -45,6 +52,14 @@ const ACTIONS: Record<keyof typeof TRAINING_ACTION_PERMISSIONS, MemberRole[]> = 
   addCourseRequirement: MANAGERS,
   addModuleRequirement: MANAGERS,
   removeRequirement: MANAGERS,
+  // Stage 11.4
+  setMinimumDuration: MANAGERS,
+  setCategoryHours: MANAGERS,
+  addAssessmentRequirement: MANAGERS,
+  updateCertificateSettings: MANAGERS,
+  issueCertificate: MANAGERS,
+  // Stage 11.9
+  revokeCertificate: MANAGERS,
   assignTrainer: MANAGERS,
   removeTrainer: MANAGERS,
   recordCompletion: ["owner", "admin", "coordinator", "assessor"],
@@ -62,6 +77,12 @@ const ACTIONS: Record<keyof typeof TRAINING_ACTION_PERMISSIONS, MemberRole[]> = 
   withdrawHours: ["learner"],
   assignReviewer: MANAGERS,
   revokeApproval: MANAGERS,
+  createAssessment: MANAGERS,
+  updateAssessment: MANAGERS,
+  replaceAssessmentCriteria: MANAGERS,
+  setAssessmentStatus: MANAGERS,
+  recordAssessmentAttempt: ["owner", "admin", "coordinator", "assessor"],
+  voidAssessmentAttempt: MANAGERS,
   updateMaterial: MANAGERS,
   archiveMaterial: MANAGERS,
 };
@@ -102,5 +123,13 @@ describe("training navigation", () => {
     expect(learner).toContain("my-training");
     expect(learner).not.toContain("programs");
     expect(learner).not.toContain("cohorts");
+  });
+
+  it("Stage 11.10: the register only for managers, My certificates only for learners", () => {
+    for (const role of ["owner", "admin", "coordinator", "assessor", "learner"] as const) {
+      const keys = navItemsFor(role).map((i) => i.key);
+      expect(keys.includes("certificates"), role).toBe(MANAGERS.includes(role));
+      expect(keys.includes("my-certificates"), role).toBe(role === "learner");
+    }
   });
 });
