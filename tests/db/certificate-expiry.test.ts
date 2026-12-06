@@ -853,8 +853,11 @@ describe.skipIf(!hasTestDatabase)("certificate expiry tracking (real database)",
     });
 
     it("partial failure: committed batches stay, the failed one leaves nothing, the retry completes", async () => {
+      // Expired about 1.9 years ago (still after the helper's issue date, 2 years ago): the job
+      // takes the soonest expiry first across ALL organizations, so these 12 are always the first
+      // in line - other test files running in parallel only create certificates expired days ago.
       const made = [];
-      for (let i = 0; i < 12; i++) made.push(await certificate(A, `${30 + i} days`));
+      for (let i = 0; i < 12; i++) made.push(await certificate(A, `${-700 + i} days`));
       const real = job.createPgExpiryStore(appPool);
       let calls = 0;
       const flaky = {
