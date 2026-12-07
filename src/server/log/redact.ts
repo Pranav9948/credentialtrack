@@ -56,6 +56,13 @@ const PATTERNS: [RegExp, string | ((match: string, ...groups: string[]) => strin
     /([?&](?:code|state|nonce|token|access_token|refresh_token|id_token|client_secret|code_verifier)=)[^&\s"']+/gi,
     "$1" + REDACTED,
   ],
+  // Signed storage links (Stage 12.9): CloudFront and S3 signature parameters...
+  [
+    /([?&](?:Signature|Policy|Key-Pair-Id|Expires|X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token)=)[^&\s"']+/gi,
+    "$1" + REDACTED,
+  ],
+  // ...and the local driver's download token (the whole link is the capability).
+  [/(\/api\/files\/local\/)[^\s?#"'/]+/g, "$1" + REDACTED],
   // Our session / sign-in flow cookies.
   [/\b((?:__Host-)?ct_(?:session|auth_flow)(?:\.\d)?=)[^;\s"']+/g, "$1" + REDACTED],
   // Long secret-looking strings: 41+ hex/base64url characters (our client secret, session

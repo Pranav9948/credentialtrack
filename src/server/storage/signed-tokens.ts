@@ -34,6 +34,8 @@ const downloadClaims = z
     contentType: z.string().min(1).max(200),
     disposition: z.enum(["attachment", "inline"]),
     exp: z.number().int().positive(),
+    /** Stage 12.10: the area of the file; absent = "files" (links issued before). */
+    area: z.enum(["files", "exports"]).optional(),
   })
   .strict();
 const uploadClaims = z

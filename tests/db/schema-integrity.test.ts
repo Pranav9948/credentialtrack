@@ -61,9 +61,11 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "modules",
       "organizations",
       "programs",
+      "report_download_attempts",
+      "report_exports",
       "users",
     ]);
-    expect(catalog.foreignKeys).toHaveLength(59);
+    expect(catalog.foreignKeys).toHaveLength(64);
     expect(catalog.indexes.length).toBeGreaterThanOrEqual(28);
   });
 
@@ -103,6 +105,8 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "memberships",
       "modules",
       "programs",
+      "report_download_attempts",
+      "report_exports",
     ]);
     expect(tenantTableProblems(catalog.tables)).toEqual([]);
   });

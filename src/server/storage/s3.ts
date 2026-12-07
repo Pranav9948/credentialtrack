@@ -6,9 +6,13 @@ import {
   ATTEMPT_ID_PATTERN,
   DOWNLOAD_LINK_SECONDS,
   UPLOAD_AUTHORIZATION_SECONDS,
+  abortable,
   checkTypeAndSize,
   contentDisposition,
+  downloadLinkExpiry,
   type Disposition,
+  type HeadOptions,
+  type StorageCallOptions,
   type DownloadLink,
   type FileStorage,
   type ProcessingResult,
@@ -17,7 +21,13 @@ import {
   type StoredObject,
   type UploadAuthorization,
 } from "./file-storage";
-import { assertStorageKey, objectName, type StorageArea } from "./keys";
+import {
+  assertDownloadArea,
+  assertStorageKey,
+  objectName,
+  type DownloadArea,
+  type StorageArea,
+} from "./keys";
 
 /**
  * Production storage (Stage 9.3): a PRIVATE S3 bucket (no public access; read only through
@@ -43,11 +53,20 @@ export interface S3Operations {
     sizeBytes: number;
     expiresInSeconds: number;
   }): Promise<{ url: string; fields: Record<string, string> }>;
+  /**
+   * `signal` (Stage 12.9, optional): the implementation must pass it to the SDK call
+   * (`client.send(command, { abortSignal: signal })`) so a timed-out request is cancelled.
+   */
   headObject(input: {
     bucket: string;
     objectName: string;
+    signal?: AbortSignal;
   }): Promise<{ sizeBytes: number; contentType: string | null; eTag?: string | null } | null>;
-  getObjectTags(input: { bucket: string; objectName: string }): Promise<Record<string, string>>;
+  getObjectTags(input: {
+    bucket: string;
+    objectName: string;
+    signal?: AbortSignal;
+  }): Promise<Record<string, string>>;
   /** Bytes [start, endInclusive]. */
   getObjectRange(input: {
     bucket: string;
@@ -74,8 +93,8 @@ export interface S3Operations {
     metadata?: Record<string, string>;
     contentType?: string;
   }): Promise<void>;
-  /** Must not fail when the object does not exist (S3 behaves that way). */
-  deleteObject(input: { bucket: string; objectName: string }): Promise<void>;
+  /** Must not fail when the object does not exist (S3 behaves that way). `signal` as headObject. */
+  deleteObject(input: { bucket: string; objectName: string; signal?: AbortSignal }): Promise<void>;
 }
 
 export class S3FileStorage implements FileStorage {
@@ -85,14 +104,15 @@ export class S3FileStorage implements FileStorage {
   constructor(
     private readonly options: {
       bucket: string;
-      /** https://files.example.com - the files CloudFront distribution. */
-      cloudFrontUrl: string;
+      /** https://files.example.com - the files CloudFront distribution (with `signer`). */
+      cloudFrontUrl?: string;
       operations: S3Operations;
-      signer: CloudFrontSigner;
+      /** Absent in processes that never issue download links (the export Lambda). */
+      signer?: CloudFrontSigner;
       now?: () => number;
     },
   ) {
-    this.cdnBase = options.cloudFrontUrl.replace(/\/+$/, "");
+    this.cdnBase = (options.cloudFrontUrl ?? "").replace(/\/+$/, "");
   }
 
   private now() {
@@ -132,12 +152,26 @@ export class S3FileStorage implements FileStorage {
     });
   }
 
-  async head(area: StorageArea, key: string): Promise<StoredObject | null> {
+  async head(
+    area: StorageArea,
+    key: string,
+    options: HeadOptions = {},
+  ): Promise<StoredObject | null> {
+    const { signal } = options;
     const target = { bucket: this.options.bucket, objectName: objectName(area, key) };
-    const info = await this.options.operations.headObject(target);
-    if (!info) return null;
-    const tags = await this.options.operations.getObjectTags(target);
-    return { sizeBytes: info.sizeBytes, contentType: info.contentType, tags };
+    // The signal is handed to the SDK (cancels the request) AND raced here (bounds the call even
+    // if an implementation ignores it).
+    return abortable(signal, async () => {
+      const info = await this.options.operations.headObject(
+        signal ? { ...target, signal } : target,
+      );
+      if (!info) return null;
+      const tags =
+        options.tags === false
+          ? {}
+          : await this.options.operations.getObjectTags(signal ? { ...target, signal } : target);
+      return { sizeBytes: info.sizeBytes, contentType: info.contentType, tags };
+    });
   }
 
   async readRange(area: StorageArea, key: string, start: number, end: number): Promise<Uint8Array> {
@@ -153,11 +187,12 @@ export class S3FileStorage implements FileStorage {
     });
   }
 
-  async delete(area: StorageArea, key: string): Promise<void> {
-    await this.options.operations.deleteObject({
-      bucket: this.options.bucket,
-      objectName: objectName(area, key),
-    });
+  async delete(area: StorageArea, key: string, options: StorageCallOptions = {}): Promise<void> {
+    const { signal } = options;
+    const target = { bucket: this.options.bucket, objectName: objectName(area, key) };
+    await abortable(signal, () =>
+      this.options.operations.deleteObject(signal ? { ...target, signal } : target),
+    );
   }
 
   /**
@@ -290,15 +325,27 @@ export class S3FileStorage implements FileStorage {
     fileName: string;
     contentType: string;
     disposition: Disposition;
+    notAfter?: Date;
+    area?: DownloadArea;
   }): Promise<DownloadLink> {
-    const name = objectName("files", input.key);
-    const expiresAt = new Date(this.now() + DOWNLOAD_LINK_SECONDS * 1000);
+    const signer = this.options.signer;
+    // Processes without the signing key (the export Lambda) never issue links.
+    if (!signer || !this.cdnBase) {
+      throw new Error("Download links cannot be issued by this process");
+    }
+    const area = input.area ?? "files";
+    assertDownloadArea(area);
+    const name = objectName(area, input.key);
+    const expiresAt =
+      input.notAfter === undefined
+        ? new Date(this.now() + DOWNLOAD_LINK_SECONDS * 1000)
+        : downloadLinkExpiry(this.now(), input.notAfter);
     // S3 response overrides, forwarded by CloudFront (part of the signed resource).
     const query = new URLSearchParams({
       "response-content-disposition": contentDisposition(input.fileName, input.disposition),
       "response-content-type": input.contentType,
     });
     const url = `${this.cdnBase}/${name}?${query.toString()}`;
-    return { url: this.options.signer.sign(url, expiresAt), expiresAt };
+    return { url: signer.sign(url, expiresAt), expiresAt };
   }
 }

@@ -76,6 +76,72 @@ export function certificateFileName(number: string): string {
   return `certificate-${number.replace(/[^A-Za-z0-9-]/g, "")}.pdf`;
 }
 
+/** The database transaction of a request (the caller's context). */
+type Tx = Parameters<Parameters<typeof withDbContext>[1]>[0];
+
+export interface EnsuredCertificateDocument {
+  row: DownloadRow;
+  /** The document's storage key ("files" area) - internal, never shown. */
+  key: string;
+  /** true: generated and stored now (first download). */
+  generated: boolean;
+}
+
+/**
+ * The FIRST-DOWNLOAD generation path (steps 1-2 above), shared by certificate downloads and
+ * evidence packs (Stage 12.8) - there is no second implementation. Inside the caller's
+ * transaction: if the caller may download the certificate, returns its document's key, generating,
+ * recording (certificate.document_created, by the database) and storing the PDF first when there
+ * is none yet. null: the caller may not download it (or it does not exist) - nothing changed.
+ */
+export async function ensureCertificateDocument(
+  tx: Tx,
+  actor: OrgActor,
+  certificateId: string,
+  storage: FileStorage,
+): Promise<EnsuredCertificateDocument | null> {
+  const found = await tx.execute<DownloadRow>(
+    sql`SELECT * FROM app.certificate_download(${actor.org.id}::uuid, ${certificateId}::uuid)`,
+  );
+  const row = found.rows[0];
+  if (!row) return null;
+
+  let key = row.storage_key;
+  let generated = false;
+  if (key === null) {
+    if (!row.verification_code) throw new InternalError("Certificate: missing details");
+    const pdf = await renderCertificatePdf({
+      number: row.certificate_number,
+      title: row.certificate_title,
+      holderName: row.holder_name,
+      organizationName: row.organization_name,
+      issuedAt: date(row.issued_at),
+      expiresAt: row.expires_at === null ? null : date(row.expires_at),
+      verificationCode: row.verification_code,
+      verificationUrl: verificationUrl(row.verification_code),
+    });
+    if (pdf.length === 0 || pdf.length > MAX_CERTIFICATE_PDF_BYTES) {
+      throw new InternalError("Certificate: document size out of range");
+    }
+    const sha256 = createHash("sha256").update(pdf).digest("hex");
+    const recorded = await tx.execute<RecordRow>(
+      sql`SELECT * FROM app.record_certificate_document(${actor.org.id}::uuid,
+            ${certificateId}::uuid, ${sha256}, ${pdf.length}::integer)`,
+    );
+    const record = recorded.rows[0];
+    if (!record) return null;
+    key = record.storage_key;
+    if (!isStorageKey(key)) throw new InternalError("Certificate: invalid document");
+    if (record.created) {
+      // Inside the transaction: if this fails, the document is not recorded.
+      await storage.put("files", key, pdf, { contentType: "application/pdf" });
+      generated = true;
+    }
+  }
+  if (!isStorageKey(key)) throw new InternalError("Certificate: invalid document");
+  return { row, key, generated };
+}
+
 export async function downloadCertificate(
   actor: OrgActor & { role: MemberRole },
   certificateId: string,
@@ -98,45 +164,9 @@ export async function downloadCertificate(
       return { ok: false };
     };
 
-    const found = await tx.execute<DownloadRow>(
-      sql`SELECT * FROM app.certificate_download(${actor.org.id}::uuid, ${certificateId}::uuid)`,
-    );
-    const row = found.rows[0];
-    if (!row) return deny();
-
-    let key = row.storage_key;
-    let generated = false;
-    if (key === null) {
-      if (!row.verification_code) throw new InternalError("Certificate: missing details");
-      const pdf = await renderCertificatePdf({
-        number: row.certificate_number,
-        title: row.certificate_title,
-        holderName: row.holder_name,
-        organizationName: row.organization_name,
-        issuedAt: date(row.issued_at),
-        expiresAt: row.expires_at === null ? null : date(row.expires_at),
-        verificationCode: row.verification_code,
-        verificationUrl: verificationUrl(row.verification_code),
-      });
-      if (pdf.length === 0 || pdf.length > MAX_CERTIFICATE_PDF_BYTES) {
-        throw new InternalError("Certificate: document size out of range");
-      }
-      const sha256 = createHash("sha256").update(pdf).digest("hex");
-      const recorded = await tx.execute<RecordRow>(
-        sql`SELECT * FROM app.record_certificate_document(${actor.org.id}::uuid,
-              ${certificateId}::uuid, ${sha256}, ${pdf.length}::integer)`,
-      );
-      const record = recorded.rows[0];
-      if (!record) return deny();
-      key = record.storage_key;
-      if (!isStorageKey(key)) throw new InternalError("Certificate: invalid document");
-      if (record.created) {
-        // Inside the transaction: if this fails, the document is not recorded.
-        await storage.put("files", key, pdf, { contentType: "application/pdf" });
-        generated = true;
-      }
-    }
-    if (!isStorageKey(key)) throw new InternalError("Certificate: invalid document");
+    const ensured = await ensureCertificateDocument(tx, actor, certificateId, storage);
+    if (!ensured) return deny();
+    const { row, key, generated } = ensured;
 
     const link = await storage.createDownloadLink({
       key,

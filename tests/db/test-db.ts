@@ -196,3 +196,15 @@ export async function count(db: pg.PoolClient, sql: string, params: unknown[] = 
   );
   return rows[0].n;
 }
+
+/**
+ * Stage 12.6: the export worker functions (app.claim_report_export, app.expire_report_exports)
+ * work across EVERY organization. Test files that call them hold this lock for the whole file,
+ * so two such files never take each other's jobs when Vitest runs files in parallel.
+ */
+export async function acquireExportJobLock(): Promise<() => Promise<void>> {
+  const client = new pg.Client({ connectionString: TEST_DB.admin });
+  await client.connect();
+  await client.query("SELECT pg_advisory_lock(hashtext('credentialtrack-test:export-jobs'))");
+  return () => client.end();
+}

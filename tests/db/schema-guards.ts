@@ -173,6 +173,11 @@ export const FK_INDEX_ALLOWLIST: Readonly<Record<string, string>> = {
   // Stage 11.7
   certificate_documents_created_by_user_id_users_id_fk:
     "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  // Stage 12.6
+  report_exports_requested_by_user_id_users_id_fk:
+    "Only used when a user is deleted (ON DELETE SET NULL); users are never deleted.",
+  report_exports_enrollment_fk:
+    "Evidence packs only (Stage 12.8). Only used when an enrollment is deleted; enrollments are never deleted (only with their organization, which also deletes its exports).",
 };
 
 /** True if a valid, non-partial index starts with exactly the FK's columns (any order). */

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { OrgNav } from "@/components/org-nav";
+import { EXPORT_LIMITS } from "@/lib/report-exports/model";
 import { requireOrgPermission } from "@/server/authz/org-access";
 import { hasPermission } from "@/server/authz/permissions";
 import { listEnrollmentAssessments } from "@/server/training/assessment-attempts";
@@ -11,6 +12,7 @@ import {
 import { getEnrollmentProgress } from "@/server/training/progress";
 import { listCohortTrainers } from "@/server/training/trainers";
 import { TRAINING_PAGE_PERMISSIONS } from "@/server/training/ui-permissions";
+import { createEvidencePackAction } from "../../../reports/export-actions";
 import { ActionForm } from "../../../_training/action-form";
 import { StaffAssessments } from "../../../_training/assessment-ui";
 import {
@@ -211,6 +213,23 @@ async function LearnerProgress({
           canVoid={canVoid}
         />
       </Section>
+
+      {/* Stage 12.8: evidence pack (owner/admin/coordinator - reports:view; checked again). */}
+      {hasPermission(access.role, "reports:view") && (
+        <Section title="Evidence pack">
+          <p className="text-sm text-zinc-600 dark:text-zinc-400">
+            A ZIP file with this learner&apos;s summary (PDF), approved hours, assessment attempts
+            and course completions (CSV), the certificate PDF when there is one that is not revoked,
+            and a manifest. It is created in the background; you can download it from My exports for{" "}
+            {EXPORT_LIMITS.retentionDays} days. Only you can download it.
+          </p>
+          <ActionForm
+            action={createEvidencePackAction.bind(null, s, enrollment.enrollmentId)}
+            submitLabel="Create evidence pack"
+            variant="subtle"
+          />
+        </Section>
+      )}
 
       <Section title="Completion history">
         <CompletionHistory

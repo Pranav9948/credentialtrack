@@ -1,4 +1,5 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { sql } from "drizzle-orm";
 import { getDb } from "./client";
 
@@ -49,6 +50,20 @@ export async function withDbContext<T>(
     if (value !== undefined && !UUID.test(value)) throw new Error(`Invalid ${key}`);
   }
 
+  // Inside withDbSnapshot: the SAME transaction (and snapshot) for the SAME user and
+  // organization; anything else is refused (never another identity in that transaction).
+  const outer = snapshot.getStore();
+  if (outer) {
+    if (
+      (context.userId ?? "") !== outer.userId ||
+      (context.organizationId ?? "") !== outer.organizationId ||
+      (context.cognitoSub ?? "") !== ""
+    ) {
+      throw new Error("Database context differs from the enclosing snapshot");
+    }
+    return fn(outer.tx);
+  }
+
   return getDb().transaction(async (tx) => {
     await tx.execute(sql`
       SELECT set_config('app.user_id', ${context.userId ?? ""}, true),
@@ -57,4 +72,32 @@ export async function withDbContext<T>(
     `);
     return fn(tx);
   }, options);
+}
+
+const snapshot = new AsyncLocalStorage<{
+  tx: Transaction;
+  userId: string;
+  organizationId: string;
+}>();
+
+/**
+ * Stage 12.8 (evidence packs): runs `fn` - and every withDbContext call made inside it for the
+ * SAME user and organization - in ONE read-only REPEATABLE READ transaction, so several existing
+ * loaders read one consistent snapshot as that user (RLS and the trusted functions apply as
+ * usual). A nested call for a different user or organization throws, and snapshots cannot be
+ * nested. Read-only: a loader that tries to write is refused by PostgreSQL.
+ */
+export async function withDbSnapshot<T>(context: DbContext, fn: () => Promise<T>): Promise<T> {
+  if (snapshot.getStore()) throw new Error("Snapshots cannot be nested");
+  if (!context.userId || !context.organizationId)
+    throw new Error("Snapshot needs a user and organization");
+  return withDbContext(
+    context,
+    (tx) =>
+      snapshot.run(
+        { tx, userId: context.userId ?? "", organizationId: context.organizationId ?? "" },
+        fn,
+      ),
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 }

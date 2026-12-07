@@ -6,8 +6,12 @@ import {
   ATTEMPT_ID_PATTERN,
   DOWNLOAD_LINK_SECONDS,
   UPLOAD_AUTHORIZATION_SECONDS,
+  abortable,
   checkTypeAndSize,
+  downloadLinkExpiry,
   type Disposition,
+  type HeadOptions,
+  type StorageCallOptions,
   type DownloadLink,
   type FileStorage,
   type ProcessingResult,
@@ -16,7 +20,13 @@ import {
   type StoredObject,
   type UploadAuthorization,
 } from "./file-storage";
-import { assertStorageArea, assertStorageKey, type StorageArea } from "./keys";
+import {
+  assertDownloadArea,
+  assertStorageArea,
+  assertStorageKey,
+  type DownloadArea,
+  type StorageArea,
+} from "./keys";
 import {
   createTokenCodec,
   type DownloadClaims,
@@ -137,29 +147,38 @@ export class LocalFileStorage implements FileStorage {
     await rename(tmp, file);
   }
 
-  async head(area: StorageArea, key: string): Promise<StoredObject | null> {
+  async head(
+    area: StorageArea,
+    key: string,
+    options: HeadOptions = {},
+  ): Promise<StoredObject | null> {
     const file = this.filePath(area, key);
-    try {
-      const info = await stat(file);
-      const meta = JSON.parse(await readFile(`${file}.json`, "utf8")) as {
-        contentType?: string;
-        tags?: Record<string, string>;
-      };
-      return { sizeBytes: info.size, contentType: meta.contentType ?? null, tags: meta.tags ?? {} };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
-    }
+    return abortable(options.signal, async () => {
+      try {
+        const info = await stat(file);
+        const meta = JSON.parse(await readFile(`${file}.json`, "utf8")) as {
+          contentType?: string;
+          tags?: Record<string, string>;
+        };
+        const tags = options.tags === false ? {} : (meta.tags ?? {});
+        return { sizeBytes: info.size, contentType: meta.contentType ?? null, tags };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+    });
   }
 
   async readRange(area: StorageArea, key: string, start: number, end: number): Promise<Uint8Array> {
     return readRangeOf(this.filePath(area, key), start, end);
   }
 
-  async delete(area: StorageArea, key: string): Promise<void> {
+  async delete(area: StorageArea, key: string, options: StorageCallOptions = {}): Promise<void> {
     const file = this.filePath(area, key);
-    await rm(file, { force: true });
-    await rm(`${file}.json`, { force: true });
+    await abortable(options.signal, async () => {
+      await rm(file, { force: true });
+      await rm(`${file}.json`, { force: true });
+    });
   }
 
   /** A tiny marker next to the incoming object: uploads for this key are over. */
@@ -258,9 +277,16 @@ export class LocalFileStorage implements FileStorage {
     fileName: string;
     contentType: string;
     disposition: Disposition;
+    notAfter?: Date;
+    area?: DownloadArea;
   }): Promise<DownloadLink> {
     assertStorageKey(input.key);
-    const exp = this.nowSeconds() + DOWNLOAD_LINK_SECONDS;
+    const area = input.area ?? "files";
+    assertDownloadArea(area);
+    const exp =
+      input.notAfter === undefined
+        ? this.nowSeconds() + DOWNLOAD_LINK_SECONDS
+        : downloadLinkExpiry(this.now(), input.notAfter).getTime() / 1000;
     const token = this.codec.seal({
       purpose: "download",
       key: input.key,
@@ -268,6 +294,8 @@ export class LocalFileStorage implements FileStorage {
       contentType: input.contentType,
       disposition: input.disposition,
       exp,
+      // Older links (and every "files" link) carry no area.
+      ...(area === "files" ? {} : { area }),
     });
     return { url: `${LOCAL_ROUTES.download}/${token}`, expiresAt: new Date(exp * 1000) };
   }

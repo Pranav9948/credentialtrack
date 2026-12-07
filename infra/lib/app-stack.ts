@@ -5,11 +5,16 @@ import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ecr from "aws-cdk-lib/aws-ecr";
 import * as ecs from "aws-cdk-lib/aws-ecs";
 import * as elbv2 from "aws-cdk-lib/aws-elasticloadbalancingv2";
+import * as iam from "aws-cdk-lib/aws-iam";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as rds from "aws-cdk-lib/aws-rds";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import type { Construct } from "constructs";
 import type { AuthStack } from "./auth-stack";
+import { ExportWorker } from "./export-worker";
+import { FileProcessor } from "./file-processor";
+import { FileStorage } from "./file-storage";
+import type { LambdaCodeMode } from "./lambda-code";
 
 export interface AppStackProps extends StackProps {
   stage: string;
@@ -18,11 +23,20 @@ export interface AppStackProps extends StackProps {
   imageTag?: string;
   /** Number of web containers. Forced to 0 until an imageTag is given. */
   desiredCount: number;
+  /** PEM of the CloudFront signing PUBLIC key for file links (Stage 12.10, -c filesPublicKeyFile). */
+  filesPublicKeyPem: string;
+  /** "bundle" (default) or "stub" (infrastructure tests). */
+  lambdaCode?: LambdaCodeMode;
 }
 
 const DB_NAME = "credentialtrack";
 const DB_MASTER_USER = "ctadmin";
 const RDS_CA = "/certs/rds-global-bundle.pem";
+/**
+ * Lambda (Node.js 20+): the runtime's CA file, which includes the Amazon RDS certificates.
+ * MUST be confirmed on the first deployment (docs/DEPLOYMENT.md, Stage 12.10 checks).
+ */
+const LAMBDA_RDS_CA = "/var/runtime/ca-cert.pem";
 
 /**
  * CredentialTrack application hosting (Stage 7.7). See docs/DEPLOYMENT.md.
@@ -176,6 +190,14 @@ export class AppStack extends Stack {
     });
     const appUrl = `https://${cdn.distributionDomainName}`;
 
+    // ------------------------------------------- File storage (Stage 9.8 / 12.10)
+    const storage = new FileStorage(this, "FileStorage", {
+      stage,
+      isProd,
+      appUrl,
+      publicKeyPem: props.filesPublicKeyPem,
+    });
+
     // --------------------------------------------------------------- Web app
     const webTask = new ecs.FargateTaskDefinition(this, "WebTask", {
       family: `credentialtrack-${stage}-web`,
@@ -200,13 +222,52 @@ export class AppStack extends Stack {
         COGNITO_ISSUER_URL: auth.issuerUrl,
         COGNITO_DOMAIN_URL: auth.domainUrl,
         COGNITO_CLIENT_ID: auth.clientId,
+        // File storage (server-only; src/server/storage/config.ts).
+        FILE_STORAGE_DRIVER: "s3",
+        FILE_STORAGE_S3_BUCKET: storage.bucket.bucketName,
+        FILE_STORAGE_S3_REGION: this.region,
+        FILE_STORAGE_CLOUDFRONT_URL: storage.filesUrl,
+        FILE_STORAGE_CLOUDFRONT_KEY_PAIR_ID: storage.publicKey.publicKeyId,
       },
       secrets: {
         PGPASSWORD: ecs.Secret.fromSecretsManager(appPassword),
         COGNITO_CLIENT_SECRET: ecs.Secret.fromSecretsManager(auth.authSecret, "clientSecret"),
         SESSION_SECRET: ecs.Secret.fromSecretsManager(auth.authSecret, "sessionSecret"),
+        FILE_STORAGE_CLOUDFRONT_PRIVATE_KEY: ecs.Secret.fromSecretsManager(storage.signingKey),
       },
     });
+
+    // The web app's S3 access (task role): exactly the areas it uses - no s3:*, no ListBucket.
+    webTask.addToTaskRolePolicy(
+      new iam.PolicyStatement({
+        sid: "UploadForms",
+        actions: ["s3:PutObject"],
+        resources: [storage.objects("incoming/")],
+      }),
+    );
+    webTask.addToTaskRolePolicy(
+      new iam.PolicyStatement({
+        sid: "ReadAndDeleteFiles",
+        actions: ["s3:GetObject", "s3:GetObjectTagging", "s3:DeleteObject"],
+        resources: [
+          storage.objects("incoming/"),
+          storage.objects("verifying/"),
+          storage.objects("files/"),
+          storage.objects("exports/"),
+        ],
+      }),
+    );
+    webTask.addToTaskRolePolicy(
+      new iam.PolicyStatement({
+        sid: "WriteFiles",
+        actions: ["s3:PutObject", "s3:PutObjectTagging"],
+        resources: [
+          storage.objects("verifying/"),
+          storage.objects("files/"),
+          storage.objects("exports/"),
+        ],
+      }),
+    );
 
     const service = new ecs.FargateService(this, "WebService", {
       cluster,
@@ -265,6 +326,20 @@ export class AppStack extends Stack {
       },
     });
 
+    // ------------------------------------------ Background work (Stage 12.10)
+    const lambdaCode = props.lambdaCode ?? "bundle";
+    new ExportWorker(this, "ExportWorker", {
+      stage,
+      isProd,
+      vpc,
+      dbSecurityGroup: dbSg,
+      databaseUrl: `postgres://credentialtrack_app@${database.dbInstanceEndpointAddress}:${database.dbInstanceEndpointPort}/${DB_NAME}?sslmode=verify-full&sslrootcert=${LAMBDA_RDS_CA}`,
+      databasePassword: appPassword,
+      storage,
+      lambdaCode,
+    });
+    new FileProcessor(this, "FileProcessor", { stage, isProd, storage, lambdaCode });
+
     // ------------------------------------------------------------------ Outputs
     const publicSubnets = vpc.selectSubnets({ subnetType: ec2.SubnetType.PUBLIC }).subnetIds;
     new CfnOutput(this, "AppUrl", { value: appUrl, description: "Open this in the browser" });
@@ -272,6 +347,16 @@ export class AppStack extends Stack {
     new CfnOutput(this, "ClusterName", { value: cluster.clusterName });
     new CfnOutput(this, "LogGroupName", { value: logGroup.logGroupName });
     new CfnOutput(this, "DatabaseEndpoint", { value: database.dbInstanceEndpointAddress });
+    new CfnOutput(this, "FilesBucketName", { value: storage.bucket.bucketName });
+    new CfnOutput(this, "FilesUrl", {
+      value: storage.filesUrl,
+      description: "CloudFront address of file links (signed URLs only)",
+    });
+    new CfnOutput(this, "FilesKeyPairId", { value: storage.publicKey.publicKeyId });
+    new CfnOutput(this, "FilesSigningKeySecret", {
+      value: storage.signingKey.secretName,
+      description: "Put the CloudFront signing PRIVATE key (PEM) in this secret before first use",
+    });
     new CfnOutput(this, "MigrateCommand", {
       description: "Runs the one-off database setup and migrations",
       value: Fn.join("", [

@@ -5,7 +5,8 @@
   "description": "AWS infrastructure for CredentialTrack (AWS CDK)",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "synth": "cdk synth",
+    "test": "node --test --import tsx test/*.test.ts",
+    "synth": "node scripts/synth-offline.mjs",
     "diff": "cdk diff",
     "deploy": "cdk deploy",
     "destroy": "cdk destroy",

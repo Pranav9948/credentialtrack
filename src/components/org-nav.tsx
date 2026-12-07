@@ -24,6 +24,8 @@ export const ORG_NAV_ITEMS: readonly OrgNavItem[] = [
     path: "certificates",
     permission: "certificates:issue",
   },
+  // Stage 12.3: the reporting dashboard (owner, admin, coordinator).
+  { key: "reports", label: "Reports", path: "reports", permission: "reports:view" },
   { key: "my-training", label: "My training", path: "my-training", permission: "records:view-own" },
   { key: "my-progress", label: "My progress", path: "my-progress", permission: "records:view-own" },
   { key: "my-hours", label: "My approved hours", path: "my-hours", permission: "records:view-own" },
@@ -34,6 +36,8 @@ export const ORG_NAV_ITEMS: readonly OrgNavItem[] = [
     path: "my-certificates",
     permission: "records:view-own",
   },
+  // Stage 12.3: the learner's own report.
+  { key: "my-report", label: "My report", path: "my-report", permission: "records:view-own" },
   { key: "staff", label: "Staff", path: "staff", permission: "members:view" },
   { key: "members", label: "All members", path: "members", permission: "members:view" },
   { key: "audit", label: "Hours audit", path: "audit/hours", permission: "audit:view" },

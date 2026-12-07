@@ -246,6 +246,41 @@
       "when": 1796533253909,
       "tag": "0034_certificate_register",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796550135035,
+      "tag": "0035_report_functions",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796576256913,
+      "tag": "0036_report_exports",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796620500930,
+      "tag": "0037_report_export_format_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796627791428,
+      "tag": "0038_certificate_document_file",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796637585567,
+      "tag": "0039_report_export_downloads",
+      "breakpoints": true
     }
   ]
 }

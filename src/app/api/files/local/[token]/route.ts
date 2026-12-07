@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { logger } from "@/server/log/logger";
 import { getFileStorage } from "@/server/storage/config";
 import { FILE_RESPONSE_HEADERS, contentDisposition } from "@/server/storage/file-storage";
 import { LocalFileStorage } from "@/server/storage/local";
@@ -24,10 +25,19 @@ export async function GET(
   const verified = storage.verifyDownloadToken(token);
   if (!verified.ok) return refuse(403, "This link is invalid or has expired.");
   const { key, contentType, fileName } = verified.claims;
+  // Only "files" or "exports" (validated in the signed token; absent = "files").
+  const area = verified.claims.area ?? "files";
 
-  const object = await storage.head("files", key);
-  if (!object) return refuse(404, "Not found.");
-  const body = await storage.readRange("files", key, 0, object.sizeBytes);
+  let body: Uint8Array;
+  try {
+    const object = await storage.head(area, key, { tags: false });
+    if (!object) return refuse(404, "Not found.");
+    body = await storage.readRange(area, key, 0, object.sizeBytes);
+  } catch (error) {
+    logger.warn({ errorName: (error as Error)?.name ?? "unknown" }, "Local file could not be read");
+    // Stage 12.9: a storage error is a temporary problem - never a stack trace, path or message.
+    return refuse(503, "This file is temporarily unavailable. Please try again in a few minutes.");
+  }
   return new Response(Buffer.from(body), {
     status: 200,
     headers: {

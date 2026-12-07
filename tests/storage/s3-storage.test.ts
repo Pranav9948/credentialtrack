@@ -363,10 +363,13 @@ describe("storage configuration", () => {
     ).toBe("misconfigured");
   });
 
-  it("s3 fully configured but no SDK adapter yet -> unavailable (off), not local", () => {
-    expect(resolveFileStorage(S3_ENV)).toEqual({
+  it("s3 fully configured: the real AWS SDK adapter by default (Stage 12.10); no adapter -> unavailable, never local", () => {
+    // Building the SDK client makes no network call.
+    const real = resolveFileStorage(S3_ENV);
+    expect(real.status === "ready" && real.storage.driver).toBe("s3");
+    expect(resolveFileStorage(S3_ENV, { s3Operations: null })).toEqual({
       status: "unavailable",
-      reason: "The AWS SDK adapter for S3 is not installed yet (package approval pending)",
+      reason: "No S3 adapter was provided",
     });
     const ready = resolveFileStorage(S3_ENV, { s3Operations: mockOperations().ops });
     expect(ready.status === "ready" && ready.storage.driver).toBe("s3");

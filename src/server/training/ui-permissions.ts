@@ -35,6 +35,13 @@ export const TRAINING_PAGE_PERMISSIONS = {
   certificateRegister: "certificates:issue",
   certificateDetail: "certificates:issue",
   myCertificates: "records:view-own",
+  // Stage 12.3: the reporting dashboard (owner/admin/coordinator) and a learner's own report
+  // (the loaders and the database functions check again).
+  reports: "reports:view",
+  myReport: "records:view-own",
+  // Stage 12.6: "My exports" (the database lists only the caller's own exports; owners and
+  // admins also see the organization's export metadata).
+  reportExports: "reports:view",
 } as const satisfies Record<string, Permission>;
 
 export const TRAINING_ACTION_PERMISSIONS = {

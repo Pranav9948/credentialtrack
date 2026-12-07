@@ -2,6 +2,7 @@ import "server-only";
 import { logger } from "@/server/log/logger";
 import { createCloudFrontSigner } from "./cloudfront";
 import type { FileStorage } from "./file-storage";
+import { defaultAwsS3Operations } from "./aws-s3-operations";
 import { DEFAULT_LOCAL_DIR, LocalFileStorage } from "./local";
 import { S3FileStorage, type S3Operations } from "./s3";
 
@@ -31,6 +32,7 @@ type Env = Record<string, string | undefined>;
 
 export function resolveFileStorage(
   env: Env = process.env,
+  // s3Operations: undefined = the real AWS SDK adapter (Stage 12.10); null = none (tests).
   deps: { s3Operations?: S3Operations | null; cwd?: string; now?: () => number } = {},
 ): StorageResolution {
   const driver = env.FILE_STORAGE_DRIVER?.trim() ?? "";
@@ -97,20 +99,18 @@ function resolveS3(
   }
   if (problems.length > 0 || !signer) return { status: "misconfigured", problems };
 
-  // The AWS SDK adapter is added once its packages are approved; until then S3 mode is OFF.
-  // (Never falls back to local storage.)
-  if (!deps.s3Operations) {
-    return {
-      status: "unavailable",
-      reason: "The AWS SDK adapter for S3 is not installed yet (package approval pending)",
-    };
+  // The AWS SDK adapter (Stage 12.10). Never falls back to local storage.
+  const operations =
+    deps.s3Operations === undefined ? defaultAwsS3Operations(region) : deps.s3Operations;
+  if (!operations) {
+    return { status: "unavailable", reason: "No S3 adapter was provided" };
   }
   return {
     status: "ready",
     storage: new S3FileStorage({
       bucket,
       cloudFrontUrl,
-      operations: deps.s3Operations,
+      operations,
       signer,
       now: deps.now,
     }),
@@ -133,6 +133,14 @@ export function getFileStorage(): FileStorage | null {
     }
   }
   return cached.status === "ready" ? cached.storage : null;
+}
+
+/**
+ * Processes without Next.js (the export Lambda, Stage 12.10) register the storage they built
+ * themselves: S3 WITHOUT a link signer - they never issue download links.
+ */
+export function configureFileStorage(storage: FileStorage): void {
+  cached = { status: "ready", storage };
 }
 
 /** Tests: choose the storage explicitly (null = off) or reset to the environment (undefined). */

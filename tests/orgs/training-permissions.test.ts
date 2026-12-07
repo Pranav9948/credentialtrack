@@ -33,6 +33,11 @@ const PAGES: Record<keyof typeof TRAINING_PAGE_PERMISSIONS, MemberRole[]> = {
   certificateRegister: ["owner", "admin", "coordinator"],
   certificateDetail: ["owner", "admin", "coordinator"],
   myCertificates: ["learner"],
+  // Stage 12.3: the reporting dashboard - managers only (NOT assessors); a learner's own report.
+  reports: ["owner", "admin", "coordinator"],
+  myReport: ["learner"],
+  // Stage 12.6: "My exports" - managers only (the page lists the caller's own exports).
+  reportExports: ["owner", "admin", "coordinator"],
 };
 
 const MANAGERS: MemberRole[] = ["owner", "admin", "coordinator"];
@@ -130,6 +135,14 @@ describe("training navigation", () => {
       const keys = navItemsFor(role).map((i) => i.key);
       expect(keys.includes("certificates"), role).toBe(MANAGERS.includes(role));
       expect(keys.includes("my-certificates"), role).toBe(role === "learner");
+    }
+  });
+
+  it("Stage 12.3: Reports only for managers, My report only for learners", () => {
+    for (const role of ["owner", "admin", "coordinator", "assessor", "learner"] as const) {
+      const keys = navItemsFor(role).map((i) => i.key);
+      expect(keys.includes("reports"), role).toBe(MANAGERS.includes(role));
+      expect(keys.includes("my-report"), role).toBe(role === "learner");
     }
   });
 });

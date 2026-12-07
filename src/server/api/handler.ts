@@ -80,6 +80,12 @@ export interface ApiRouteOptions<
     /** true: the slug must be given. false (default): the handler gets org = null without one. */
     required?: R;
   };
+  /**
+   * Stage 12.4 (optional): turn ANY failure of this route - including the session and
+   * organization checks - into a safe AppError before the response is built (e.g. "database
+   * unavailable" -> 503 for the report API). Without it, toAppError decides (unchanged).
+   */
+  mapError?: (error: unknown) => unknown;
 }
 
 export interface ApiContext<
@@ -255,7 +261,10 @@ export function apiRoute<
       };
     } catch (error) {
       failure = error;
-      const response = toErrorResponse(error, requestId);
+      const response = toErrorResponse(
+        options.mapError ? options.mapError(error) : error,
+        requestId,
+      );
       status = response.status;
       payload = response.body;
     }
@@ -277,7 +286,13 @@ export function apiRoute<
     } else if (status >= 500) {
       log.error({ ...line, err: failure }, "API request failed");
     } else {
-      log.info({ ...line, errorCode: toAppError(failure).code }, "API request");
+      log.info(
+        {
+          ...line,
+          errorCode: toAppError(options.mapError ? options.mapError(failure) : failure).code,
+        },
+        "API request",
+      );
     }
     return response;
   };

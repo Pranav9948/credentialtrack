@@ -1,6 +1,6 @@
 import "server-only";
 import { FILE_TYPES, kindForMimeType } from "@/lib/file-rules";
-import type { StorageArea } from "./keys";
+import type { DownloadArea, StorageArea } from "./keys";
 
 /**
  * The storage abstraction (Stage 9.3). Business logic (materials service, Stage 9.4) talks only to
@@ -43,6 +43,61 @@ export interface DownloadLink {
 
 export type Disposition = "attachment" | "inline";
 
+/**
+ * Optional per-call options (Stage 12.9). `signal` bounds a storage call in time: when it aborts
+ * (e.g. AbortSignal.timeout(5000)) the call rejects with the signal's reason - the S3 driver also
+ * hands it to the SDK so the request itself is cancelled. Callers that pass nothing behave as
+ * before.
+ */
+export interface StorageCallOptions {
+  signal?: AbortSignal;
+}
+
+export interface HeadOptions extends StorageCallOptions {
+  /** Read the object's tags too (default true). A plain existence/size check passes false. */
+  tags?: boolean;
+}
+
+/** A link would expire (almost) immediately: its cap (notAfter) is less than 1 second away. */
+export class LinkExpiredError extends Error {
+  constructor() {
+    super("The download link would already be expired");
+    this.name = "LinkExpiredError";
+  }
+}
+
+/**
+ * When a download link issued at `nowMs` expires: DOWNLOAD_LINK_SECONDS later, or earlier at
+ * `notAfter` (Stage 12.9: an export's link never outlives the export). Whole seconds (the local
+ * token and CloudFront policies use epoch seconds), never rounded up past the cap.
+ */
+export function downloadLinkExpiry(nowMs: number, notAfter?: Date): Date {
+  let seconds = Math.floor(nowMs / 1000) + DOWNLOAD_LINK_SECONDS;
+  if (notAfter !== undefined) {
+    const cap = notAfter.getTime();
+    if (!Number.isFinite(cap)) throw new LinkExpiredError();
+    seconds = Math.min(seconds, Math.floor(cap / 1000));
+  }
+  if (seconds * 1000 - nowMs < 1000) throw new LinkExpiredError();
+  return new Date(seconds * 1000);
+}
+
+/** Runs `work`, rejecting with the signal's reason as soon as it aborts (or if it already has). */
+export async function abortable<T>(signal: AbortSignal | undefined, work: () => Promise<T>) {
+  if (!signal) return work();
+  signal.throwIfAborted();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work(), aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export interface FileStorage {
   readonly driver: "local" | "s3";
 
@@ -61,14 +116,14 @@ export interface FileStorage {
     options: { contentType: string; tags?: Record<string, string> },
   ): Promise<void>;
 
-  /** Size, type and tags - or null if there is no such object. */
-  head(area: StorageArea, key: string): Promise<StoredObject | null>;
+  /** Size, type and tags (empty with `tags: false`) - or null if there is no such object. */
+  head(area: StorageArea, key: string, options?: HeadOptions): Promise<StoredObject | null>;
 
   /** Bytes [start, end) of an object (e.g. the file signature). Empty if out of range. */
   readRange(area: StorageArea, key: string, start: number, end: number): Promise<Uint8Array>;
 
   /** Remove an object. Idempotent (no error if it does not exist). */
-  delete(area: StorageArea, key: string): Promise<void>;
+  delete(area: StorageArea, key: string, options?: StorageCallOptions): Promise<void>;
 
   /**
    * After this, no NEW upload for this key is accepted (called as soon as the material's upload
@@ -119,12 +174,19 @@ export interface FileStorage {
   /** Removes a snapshot. Idempotent. */
   deleteStaged(staged: StagedUpload): Promise<void>;
 
-  /** A short-lived (5 minute) link to a file in "files". The caller has checked access. */
+  /**
+   * A short-lived (5 minute) link to a file in "files" (or "exports"). The caller has checked access.
+   * `notAfter` (optional, Stage 12.9) caps the expiry - see downloadLinkExpiry; throws
+   * LinkExpiredError when the cap is less than a second away. Signing is local (no I/O).
+   */
   createDownloadLink(input: {
     key: string;
     fileName: string;
     contentType: string;
     disposition: Disposition;
+    notAfter?: Date;
+    /** Stage 12.10: "exports" for report exports; default "files". */
+    area?: DownloadArea;
   }): Promise<DownloadLink>;
 }
 

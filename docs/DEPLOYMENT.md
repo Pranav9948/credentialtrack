@@ -137,6 +137,35 @@ You will get an email if the month's costs approach $100.
 
 ---
 
+## Part 3A — Create the file-link signing key (Stage 12.10, about 5 minutes, once)
+
+File downloads (certificates, report exports) are served by a second, private CloudFront
+address. Each download link is **signed** with a private key; CloudFront checks the signature
+with the matching **public** key. You create the pair once, on your own computer.
+
+- The **public** key goes into `infra\keys\` (CDK reads it; it is not secret, and Git ignores
+  every `.pem` file anyway).
+- The **private** key never goes into this project folder or into CDK. After the deploy in
+  Part 3 you copy it into AWS Secrets Manager (Part 3.5) and then delete the local copy.
+
+Run in **Git Bash** (it includes `openssl`), from the project folder:
+
+```bash
+mkdir -p infra/keys ~/ct-private
+openssl genrsa -out ~/ct-private/files-private-dev.pem 2048
+openssl rsa -pubout -in ~/ct-private/files-private-dev.pem -out infra/keys/files-public-dev.pem
+head -1 infra/keys/files-public-dev.pem
+```
+
+**Expect:** `-----BEGIN PUBLIC KEY-----`. CDK refuses to start if the file is missing or if it
+contains a private key. (For `-c stage=prod` the file is `files-public-prod.pem`; another path
+can be given with `-c filesPublicKeyFile=<path>`.)
+
+> **Lost the public key?** Make a new pair (repeat this part), deploy, and do Part 3.5 with the
+> new private key. Old download links simply stop working; nothing else is affected.
+
+---
+
 ## Part 3 — Create the infrastructure (about 20–25 minutes)
 
 **3.1 Preview what will be created** (changes nothing)
@@ -186,6 +215,25 @@ $TAG     = "v1"
 
 **3.4 Quick check:** open `$APP_URL` in the browser now.
 **Expect:** an error page (503/504) — normal, the app is not running yet.
+
+**3.5 Store the file-link private key in AWS** (Stage 12.10; once per key)
+
+The deploy created an empty-looking secret (it holds a random placeholder). Replace it with the
+private key from Part 3A. Its name is in the outputs as **FilesSigningKeySecret**
+(`credentialtrack/dev/files-signing-key`). In **Git Bash**:
+
+```bash
+aws secretsmanager put-secret-value --secret-id credentialtrack/dev/files-signing-key \
+  --secret-string file://$HOME/ct-private/files-private-dev.pem \
+  --profile credentialtrack --region ap-southeast-2
+rm ~/ct-private/files-private-dev.pem
+```
+
+**Expect:** a JSON reply with `"Name": "credentialtrack/dev/files-signing-key"`. The web container
+reads the secret when it **starts**, so if it is already running, restart it (Part 10, or
+`aws ecs update-service --cluster credentialtrack-dev --service credentialtrack-dev-web --force-new-deployment --profile credentialtrack --region ap-southeast-2`).
+
+> Never paste the private key into a chat, a ticket or a file inside this project.
 
 ---
 
@@ -416,6 +464,68 @@ The Auth stack (Cognito) costs nothing at this size and stays.
 
 ---
 
+## Part 12 — File storage and report exports (Stage 12.10)
+
+**What Part 3 now also creates** (all in `CredentialTrack-App-<stage>`):
+
+| Piece                                 | What it does                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Private S3 bucket                     | Holds uploads (`incoming/`, `verifying/`), kept files (`files/`) and report exports (`exports/`). No public access, encrypted, HTTPS only, versioned. Automatic clean-up: exports deleted after 9 days, abandoned uploads after 1 day, verification copies after 2 days, old versions of kept files after 30 days. |
+| Files CloudFront                      | Serves downloads only from `files/` and `exports/`, only with a valid signed link (Part 3A key), HTTPS only, never cached, with strict security headers.                                                                                                                                                           |
+| Export worker Lambda (every 1 minute) | Builds queued CSV / PDF / evidence-pack exports. Runs inside the private database subnets.                                                                                                                                                                                                                         |
+| Export clean-up Lambda (every hour)   | Deletes expired export files and marks them expired in the database.                                                                                                                                                                                                                                               |
+| File-check Lambda                     | Checks each new upload (type and size) before the app accepts it.                                                                                                                                                                                                                                                  |
+| 2 VPC endpoints                       | Let the Lambdas reach S3 (free gateway endpoint) and Secrets Manager (paid interface endpoint, one zone) without internet access or a NAT gateway.                                                                                                                                                                 |
+
+**Database migrations 0035–0039** (reports, exports, certificate files, secure downloads) are
+applied by the normal migration task (Part 6). Run Part 6 **before** starting the web container
+with a Stage 12 image. Until it has run, the export worker logs an error each minute and does
+nothing else.
+
+**First-deploy checks** (do these once, after Parts 6–8; send me anything unexpected):
+
+1. **Lambda database certificate.** The Lambdas verify the database certificate with the
+   runtime's built-in list (`/var/runtime/ca-cert.pem`); this has not been tested against AWS
+   yet. Check the worker log:
+   ```powershell
+   aws logs tail /credentialtrack/dev/exportworker --since 10m --profile credentialtrack --region ap-southeast-2
+   ```
+   (The clean-up and file-check logs are `/credentialtrack/dev/exportcleanup` and
+   `/credentialtrack/dev/file-processor`.)
+   **Expect:** no `self-signed certificate` / `unable to get local issuer certificate` errors.
+   If you see one, stop and send it to me: the fix is to include the RDS certificate bundle with
+   the Lambda code.
+2. **Upload:** upload a certificate document in the app. **Expect:** it appears as accepted
+   within a few seconds (the file-check Lambda ran).
+3. **Download:** download that file. **Expect:** the address starts with the **FilesUrl**
+   output and contains `Signature=`; copying the address without `Signature=...` gives
+   **403 / MissingKey**.
+4. **Export:** request a CSV export on the Exports page. **Expect:** ready within about 1–2
+   minutes; the download works; only you (the requester) can download it.
+5. **Clean-up:** nothing to do — the hourly Lambda and the bucket rules remove old exports.
+
+**Cost** (ap-southeast-2; check the AWS pricing pages before deploying — prices change and the
+numbers below are estimates, not quotes):
+
+| Item                                       | Estimate (dev, light use)                                                                                                                                                                                           |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Secrets Manager **interface endpoint**     | The largest new cost: charged **per hour per zone** while it exists (1 zone here) plus per GB. Estimated **US$7–10/month** (about US$0.01/hour in third-party sources; the official Sydney rate was not confirmed). |
+| Extra Secrets Manager secret (signing key) | US$0.40/month plus US$0.05 per 10,000 reads.                                                                                                                                                                        |
+| Lambda                                     | The worker runs 43,200 times a month even when idle (mostly very short runs). Expected to stay within the free tier (1M requests, 400,000 GB-seconds per month) at dev size.                                        |
+| EventBridge schedules                      | Small; the price for these scheduled rules was not confirmed.                                                                                                                                                       |
+| S3 storage and requests                    | Depends on file volume; small for dev. Old exports are deleted automatically.                                                                                                                                       |
+| Files CloudFront                           | Within CloudFront's always-free allowance (1 TB out, 10M requests a month) at dev size.                                                                                                                             |
+
+To stop the Stage 12.10 costs, delete the whole app stack (Part 11.2). There is no switch to
+remove only the endpoint.
+
+**Deleting (Part 11.2) — what happens to files:** in **dev** the bucket and all files in it are
+deleted with the stack. In **prod** the bucket is **kept** (so files are never lost by
+accident); delete it by hand in the S3 console if you really mean to. The signing-key secret
+follows the same rule (dev: deleted, recoverable for a while; prod: kept).
+
+---
+
 ## Troubleshooting
 
 | Problem                                                      | What to do                                                                                          |
@@ -445,3 +555,7 @@ The Auth stack (Cognito) costs nothing at this size and stays.
 - **No passwords in code or images**: Secrets Manager → injected into the container at start.
 - Container runs as a **non-root user**; images are scanned for vulnerabilities on push.
 - Storage encrypted; daily backups (1 day kept in dev).
+- **Files (Stage 12.10):** private bucket (no public access, HTTPS only, encrypted); downloads
+  only through signed, short-lived CloudFront links from `files/` and `exports/`; each Lambda
+  and the web app may touch only the bucket areas it needs; the signing private key lives only
+  in Secrets Manager.

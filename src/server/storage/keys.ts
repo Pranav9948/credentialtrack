@@ -16,16 +16,25 @@ export const STORAGE_KEY_PATTERN = new RegExp(`^${UUID}/${UUID_V4}$`);
 
 /**
  * Where an object lives: "incoming" (uploaded, not yet validated - cleaned up automatically if
- * abandoned) or "files" (validated, served).
+ * abandoned), "files" (validated materials and certificate PDFs, served) or "exports" (report
+ * export files, Stage 12.10: their own prefix, so the bucket lifecycle rule and IAM can target
+ * exports without ever touching materials).
  */
-export const STORAGE_AREAS = ["incoming", "files"] as const;
+export const STORAGE_AREAS = ["incoming", "files", "exports"] as const;
 export type StorageArea = (typeof STORAGE_AREAS)[number];
+/** Areas a download link may point to. */
+export const DOWNLOAD_AREAS = ["files", "exports"] as const;
+export type DownloadArea = (typeof DOWNLOAD_AREAS)[number];
 
 export class InvalidStorageKeyError extends Error {
   constructor() {
     super("Invalid storage key"); // never echoes the value
     this.name = "InvalidStorageKeyError";
   }
+}
+
+export function assertDownloadArea(value: unknown): asserts value is DownloadArea {
+  if (!(DOWNLOAD_AREAS as readonly unknown[]).includes(value)) throw new InvalidStorageKeyError();
 }
 
 export function isStorageKey(value: unknown): value is string {
