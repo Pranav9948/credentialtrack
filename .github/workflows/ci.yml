@@ -175,9 +175,21 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
+      - name: Infrastructure tests
+        run: npm test
+
+      - name: Install app dependencies (Lambda bundling reads src/ and its packages)
+        working-directory: .
+        run: npm ci
+
       - name: Synthesize CloudFormation template
-        # No AWS credentials in CI: synth only, never deploy. Uses a placeholder domain suffix.
-        run: npx cdk synth --quiet
+        # No AWS credentials in CI: synth only, never deploy. Runs the CDK app directly (no CLI,
+        # no STS) with a throwaway CloudFront PUBLIC key; the private key is deleted immediately.
+        run: |
+          openssl genrsa -out "$RUNNER_TEMP/files-private.pem" 2048
+          openssl rsa -pubout -in "$RUNNER_TEMP/files-private.pem" -out "$RUNNER_TEMP/files-public.pem"
+          rm "$RUNNER_TEMP/files-private.pem"
+          npm run synth -- --out "$RUNNER_TEMP/cdk.out" filesPublicKeyFile="$RUNNER_TEMP/files-public.pem"
 
   docker:
     name: Docker image builds
