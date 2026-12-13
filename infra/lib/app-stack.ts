@@ -333,6 +333,7 @@ export class AppStack extends Stack {
       isProd,
       vpc,
       dbSecurityGroup: dbSg,
+      appSecurityGroup: appSg,
       databaseUrl: `postgres://credentialtrack_app@${database.dbInstanceEndpointAddress}:${database.dbInstanceEndpointPort}/${DB_NAME}?sslmode=verify-full&sslrootcert=${LAMBDA_RDS_CA}`,
       databasePassword: appPassword,
       storage,

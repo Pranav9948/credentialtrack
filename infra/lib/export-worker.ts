@@ -15,6 +15,12 @@ export interface ExportWorkerProps {
   isProd: boolean;
   vpc: ec2.IVpc;
   dbSecurityGroup: ec2.ISecurityGroup;
+  /**
+   * The web app and migration containers. The Secrets Manager endpoint has private DNS on, so
+   * EVERYTHING in the VPC reaches Secrets Manager through it - including ECS when it fetches a
+   * task's secrets at start. Without this group on the endpoint, tasks cannot start.
+   */
+  appSecurityGroup: ec2.ISecurityGroup;
   /** postgres://credentialtrack_app@host:port/db?sslmode=verify-full&sslrootcert=... (no password) */
   databaseUrl: string;
   /** Secret with the application role's password (plain string). */
@@ -31,7 +37,8 @@ export interface ExportWorkerProps {
  *
  * Both run in the ISOLATED subnets (no internet, no NAT gateway): PostgreSQL directly, S3 through
  * a gateway endpoint (free) that only allows this bucket, Secrets Manager through ONE interface
- * endpoint that only the worker security group may reach. The database password is read at cold
+ * endpoint that only the worker and the app containers' security groups may reach (private DNS
+ * sends every Secrets Manager call in the VPC there, including ECS fetching task secrets). The database password is read at cold
  * start (DB_SECRET_ARN) - it is never in the function configuration.
  */
 export class ExportWorker extends Construct {
@@ -86,9 +93,16 @@ export class ExportWorker extends Construct {
     const endpointSg = new ec2.SecurityGroup(this, "SecretsEndpointSecurityGroup", {
       vpc,
       allowAllOutbound: false,
+      // (Description unchanged on purpose: changing it would replace the security group.)
       description: "Secrets Manager endpoint: HTTPS from the export worker only",
     });
     endpointSg.addIngressRule(this.securityGroup, ec2.Port.tcp(443), "From the export worker");
+    // ECS fetches the web and migration tasks' secrets through this endpoint (private DNS).
+    endpointSg.addIngressRule(
+      props.appSecurityGroup,
+      ec2.Port.tcp(443),
+      "From the app and migration containers (ECS task secrets)",
+    );
     vpc.addInterfaceEndpoint("SecretsManagerEndpoint", {
       service: ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER,
       // ONE Availability Zone (cost); Lambdas in the other zone reach it across zones.

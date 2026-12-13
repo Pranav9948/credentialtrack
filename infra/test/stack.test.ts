@@ -84,6 +84,41 @@ function s3Grants(statements: Statement[]): Record<string, string[]> {
 }
 const sorted = (a: string | string[]) => [...asList(a)].sort();
 
+/** "AppSg" from { "Fn::GetAtt": ["AppSg1234ABCD", "GroupId"] } (logical id without CDK's hash). */
+function sgName(ref: unknown): string | undefined {
+  const id = (ref as Json)?.["Fn::GetAtt"]?.[0] as string | undefined;
+  return id?.replace(/[0-9A-F]{8}$/, "");
+}
+
+/** Every security-group rule (inline and separate), as "Group in|out proto ports peer", sorted. */
+function securityGroupRules(t: Template): string[] {
+  const port = (r: Json) =>
+    r.IpProtocol === "-1"
+      ? "all"
+      : r.FromPort === r.ToPort
+        ? `${r.FromPort}`
+        : `${r.FromPort}-${r.ToPort}`;
+  const peer = (r: Json) =>
+    sgName(r.SourceSecurityGroupId ?? r.DestinationSecurityGroupId) ?? r.CidrIp ?? r.CidrIpv6;
+  const out: string[] = [];
+  for (const [id, sg] of ofType(t, "AWS::EC2::SecurityGroup")) {
+    const name = id.replace(/[0-9A-F]{8}$/, "");
+    for (const r of (sg.Properties.SecurityGroupIngress ?? []) as Json[])
+      out.push(`${name} in ${r.IpProtocol} ${port(r)} ${peer(r)}`);
+    for (const r of (sg.Properties.SecurityGroupEgress ?? []) as Json[])
+      out.push(`${name} out ${r.IpProtocol} ${port(r)} ${peer(r)}`);
+  }
+  for (const [, r] of ofType(t, "AWS::EC2::SecurityGroupIngress")) {
+    const p = r.Properties;
+    out.push(`${sgName(p.GroupId)} in ${p.IpProtocol} ${port(p)} ${peer(p)}`);
+  }
+  for (const [, r] of ofType(t, "AWS::EC2::SecurityGroupEgress")) {
+    const p = r.Properties;
+    out.push(`${sgName(p.GroupId)} out ${p.IpProtocol} ${port(p)} ${peer(p)}`);
+  }
+  return out.sort();
+}
+
 describe("files public key", () => {
   it("accepts a PEM public key", () => {
     assert.equal(parseFilesPublicKeyPem(`\n${PUBLIC_PEM}\n`), PUBLIC_PEM);
@@ -424,12 +459,49 @@ describe("export worker and file processor Lambdas", () => {
       "DbSgfromCredentialTrackAppdevExportWorker",
     ).Properties;
     assert.deepEqual([dbIn.FromPort, dbIn.ToPort], [5432, 5432]);
-    const endpointIn = one(
+  });
+
+  it("Secrets Manager endpoint: HTTPS from the export worker AND the app containers, nothing else", () => {
+    // Private DNS sends every Secrets Manager call in the VPC to the endpoint - including ECS
+    // fetching the web and migration tasks' secrets (app security group). Without the app rule,
+    // ECS tasks fail with "unable to retrieve secret from asm" (seen on the first v7 migration).
+    const endpointSg = one(
       dev,
-      "AWS::EC2::SecurityGroupIngress",
-      "ExportWorkerSecretsEndpointSecurityGroupfrom",
-    ).Properties;
-    assert.deepEqual([endpointIn.FromPort, endpointIn.ToPort], [443, 443]);
+      "AWS::EC2::SecurityGroup",
+      "ExportWorkerSecretsEndpointSecurityGroup",
+    );
+    assert.equal(endpointSg.Properties.SecurityGroupIngress, undefined, "no inline (CIDR) ingress");
+    const rules = ofType(dev, "AWS::EC2::SecurityGroupIngress")
+      .map(([, r]) => r.Properties)
+      .filter((p) => /^ExportWorkerSecretsEndpointSecurityGroup/.test(p.GroupId["Fn::GetAtt"][0]));
+    assert.deepEqual(
+      rules
+        .map((p) => [p.IpProtocol, p.FromPort, p.ToPort, sgName(p.SourceSecurityGroupId), p.CidrIp])
+        .sort(),
+      [
+        ["tcp", 443, 443, "AppSg", undefined],
+        ["tcp", 443, 443, "ExportWorkerSecurityGroup", undefined],
+      ],
+    );
+  });
+
+  it("security groups: the complete rule list (no unrelated or open rules)", () => {
+    // Every rule in the stack. The only internet-facing one is the load balancer's HTTP 80 (its
+    // listener only forwards requests carrying CloudFront's secret header).
+    assert.deepEqual(securityGroupRules(dev), [
+      "AlbSg in tcp 80 0.0.0.0/0",
+      "AlbSg out tcp 3000 AppSg",
+      "AppSg in tcp 3000 AlbSg",
+      "AppSg out -1 all 0.0.0.0/0",
+      "DbSg in tcp 5432 AppSg",
+      "DbSg in tcp 5432 ExportWorkerSecurityGroup",
+      "DbSg out icmp 252-86 255.255.255.255/32",
+      "ExportWorkerSecretsEndpointSecurityGroup in tcp 443 AppSg",
+      "ExportWorkerSecretsEndpointSecurityGroup in tcp 443 ExportWorkerSecurityGroup",
+      "ExportWorkerSecretsEndpointSecurityGroup out icmp 252-86 255.255.255.255/32",
+      "ExportWorkerSecurityGroup out tcp 443 0.0.0.0/0",
+      "ExportWorkerSecurityGroup out tcp 5432 DbSg",
+    ]);
   });
 
   it("VPC endpoints: S3 gateway (files bucket only) and one Secrets Manager interface", () => {
