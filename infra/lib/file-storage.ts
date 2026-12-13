@@ -6,6 +6,21 @@ import * as s3 from "aws-cdk-lib/aws-s3";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import { Construct } from "constructs";
 
+/**
+ * CloudFront Function (viewer response): sets Cross-Origin-Resource-Policy on every file
+ * response - "cross-origin" only when the response is an MP4 video (Content-Type video/mp4, which
+ * the signed link fixes via response-content-type), "same-origin" for everything else.
+ */
+export const CORP_FUNCTION_CODE = `function handler(event) {
+  var response = event.response;
+  var type = response.headers["content-type"];
+  var video = !!type && type.value.split(";")[0].trim().toLowerCase() === "video/mp4";
+  response.headers["cross-origin-resource-policy"] = {
+    value: video ? "cross-origin" : "same-origin",
+  };
+  return response;
+}`;
+
 export interface FileStorageProps {
   stage: string;
   isProd: boolean;
@@ -142,11 +157,17 @@ export class FileStorage extends Construct {
         },
       },
       customHeadersBehavior: {
-        customHeaders: [
-          { header: "Cache-Control", value: "private, no-store", override: true },
-          { header: "Cross-Origin-Resource-Policy", value: "same-origin", override: true },
-        ],
+        customHeaders: [{ header: "Cache-Control", value: "private, no-store", override: true }],
       },
+    });
+    // Cross-Origin-Resource-Policy is set by this function instead of the policy above: "same-origin"
+    // for every file (no other site may embed it), EXCEPT MP4 videos, which the app's own pages
+    // play in a <video> element from this (different) domain and so need "cross-origin". The
+    // signed URL is still required for every request, and everything else stays the same.
+    const corpFunction = new cloudfront.Function(this, "CorpHeader", {
+      comment: "CredentialTrack files: CORP same-origin, cross-origin only for MP4 video",
+      runtime: cloudfront.FunctionRuntime.JS_2_0,
+      code: cloudfront.FunctionCode.fromInline(CORP_FUNCTION_CODE),
     });
 
     // The origin gets a READ-ONLY reference to the bucket, so the CDK helper cannot grant
@@ -168,6 +189,9 @@ export class FileStorage extends Construct {
         cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
         originRequestPolicy,
         responseHeadersPolicy,
+        functionAssociations: [
+          { function: corpFunction, eventType: cloudfront.FunctionEventType.VIEWER_RESPONSE },
+        ],
         compress: false,
       },
     });

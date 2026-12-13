@@ -8,8 +8,9 @@
  * Nothing the browser says is trusted: the declared MIME type and file name are only a first
  * filter (checkDeclaredFile); the bytes themselves decide (validateFileContent / matchesHead).
  *
- * Accepted: PDF, DOCX, XLSX, PPTX (25 MB) and PNG, JPEG (10 MB). Everything else - HTML, SVG,
- * scripts, executables, archives (a plain ZIP is not an Office file), video, ... - is rejected.
+ * Accepted: PDF, DOCX, XLSX, PPTX (25 MB), PNG, JPEG (10 MB) and MP4 video (200 MB, decided
+ * 2026-12-10). Everything else - HTML, SVG, scripts, executables, archives (a plain ZIP is not an
+ * Office file), QuickTime/MOV, WebM, ... - is rejected.
  * Sizes are binary megabytes (1 MB = 1024 * 1024 bytes).
  */
 
@@ -56,6 +57,7 @@ export const FILE_TYPES = {
     maxBytes: 10 * MB,
     label: "JPEG image",
   },
+  mp4: { mimeType: "video/mp4", extensions: ["mp4"], maxBytes: 200 * MB, label: "MP4 video" },
 } as const satisfies Record<string, FileTypeRule>;
 
 export type FileKind = keyof typeof FILE_TYPES;
@@ -68,6 +70,10 @@ export const HEAD_BYTES = 16;
 
 const OFFICE_KINDS: readonly FileKind[] = ["docx", "xlsx", "pptx"];
 export const isOfficeKind = (kind: FileKind) => OFFICE_KINDS.includes(kind);
+const VIDEO_KINDS: readonly FileKind[] = ["mp4"];
+/** Video kinds: checked piece by piece (see mp4Structure) and playable in the page. */
+export const isVideoKind = (kind: FileKind) => VIDEO_KINDS.includes(kind);
+export const VIDEO_MIME_TYPES: readonly string[] = VIDEO_KINDS.map((k) => FILE_TYPES[k].mimeType);
 
 export type FileProblem =
   | "empty"
@@ -151,6 +157,8 @@ export function matchesHead(head: Uint8Array, kind: FileKind): boolean {
       return startsWith(head, PNG_SIGNATURE) && startsWith(head, ascii("IHDR"), 12);
     case "jpeg":
       return startsWith(head, [0xff, 0xd8, 0xff]);
+    case "mp4":
+      return mp4HeadOk(head);
     default:
       return startsWith(head, [0x50, 0x4b, 0x03, 0x04]); // ZIP local file header
   }
@@ -178,9 +186,96 @@ export function validateFileContent(bytes: Uint8Array, expected: FileKind): File
       return lastIndexIn(bytes, [0xff, 0xd9], 1024) >= 0
         ? { ok: true, kind: expected }
         : { ok: false, problem: "malformed" };
+    case "mp4":
+      return runMp4Structure(bytes);
     default:
       return checkOfficeFile(bytes, expected);
   }
+}
+
+// ------------------------------------------------------------------ MP4 (ISO BMFF)
+
+/**
+ * MP4 "major brands" accepted in the ftyp box. QuickTime ("qt  ") is not MP4 and is refused, as
+ * is anything unknown (3GP, HEIF images, ...): the file must be a plain MP4 a browser can play.
+ */
+const MP4_BRANDS: ReadonlySet<string> = new Set([
+  "isom",
+  "iso2",
+  "iso3",
+  "iso4",
+  "iso5",
+  "iso6",
+  "mp41",
+  "mp42",
+  "avc1",
+  "M4V ",
+  "dash",
+  "MSNV",
+]);
+/** A box header: 4-byte size + 4-byte type, + 8-byte size when size is 1. */
+export const MP4_BOX_HEADER_BYTES = 16;
+/** More top-level boxes than any real MP4 has; stops pathological files early. */
+const MAX_MP4_TOP_LEVEL_BOXES = 1024;
+
+const fourCC = (bytes: Uint8Array, offset: number) =>
+  String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+const isBoxType = (type: string) => /^[\x20-\x7e]{4}$/.test(type);
+
+function mp4HeadOk(head: Uint8Array): boolean {
+  if (head.length < 12 || fourCC(head, 4) !== "ftyp") return false;
+  const size = new DataView(head.buffer, head.byteOffset, head.byteLength).getUint32(0, false);
+  return size >= 16 && MP4_BRANDS.has(fourCC(head, 8));
+}
+
+/**
+ * Walks the TOP-LEVEL boxes of an MP4 file without holding it in memory: it yields the offset of
+ * each box header it needs and receives (up to) MP4_BOX_HEADER_BYTES bytes read there. The boxes
+ * must start with ftyp, follow each other exactly up to the end of the file (no gaps, overlaps or
+ * trailing bytes), have printable four-character types, and include one "moov" (the index) and at
+ * least one "mdat" (the media). Drive it with runMp4Structure (bytes in memory) or step by step
+ * with ranged reads (the app's check of large files).
+ */
+export function* mp4Structure(totalBytes: number): Generator<number, FileCheck, Uint8Array> {
+  const malformed: FileCheck = { ok: false, problem: "malformed" };
+  let offset = 0;
+  let moov = 0;
+  let mdat = 0;
+  for (let count = 0; offset < totalBytes; count++) {
+    if (count >= MAX_MP4_TOP_LEVEL_BOXES) return malformed;
+    const header = yield offset;
+    if (header.length < 8) return malformed;
+    const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+    let size = view.getUint32(0, false);
+    const type = fourCC(header, 4);
+    if (!isBoxType(type)) return malformed;
+    if (count === 0 && type !== "ftyp") return { ok: false, problem: "signature-mismatch" };
+    let headerSize = 8;
+    if (size === 1) {
+      if (header.length < 16) return malformed;
+      const large = view.getBigUint64(8, false);
+      if (large > BigInt(Number.MAX_SAFE_INTEGER)) return malformed;
+      size = Number(large);
+      headerSize = 16;
+    } else if (size === 0) {
+      size = totalBytes - offset; // "to the end of the file" - only valid for the last box
+    }
+    if (size < headerSize || offset + size > totalBytes) return malformed;
+    if (type === "moov") moov++;
+    if (type === "mdat") mdat++;
+    offset += size;
+  }
+  return moov === 1 && mdat >= 1 ? { ok: true, kind: "mp4" } : malformed;
+}
+
+/** mp4Structure over a file held in memory. */
+function runMp4Structure(bytes: Uint8Array): FileCheck {
+  const walk = mp4Structure(bytes.length);
+  let step = walk.next();
+  while (!step.done) {
+    step = walk.next(bytes.subarray(step.value, step.value + MP4_BOX_HEADER_BYTES));
+  }
+  return step.value;
 }
 
 // ------------------------------------------------------------ Office Open XML (ZIP)

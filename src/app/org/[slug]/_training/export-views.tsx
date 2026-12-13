@@ -6,7 +6,7 @@ import {
   type ReportExportStatus,
 } from "@/lib/report-exports/model";
 import type { ExportPage, MyExportItem, OrgExportItem } from "@/server/exports/service";
-import { formatDateTime } from "./hours-audit-format";
+import { formatDateTime } from "./format";
 import { formatBytes } from "./material-format";
 import { EmptyReport, Pagination, Pill, ReportTable, type Column, type Tone } from "./report-ui";
 
@@ -57,10 +57,7 @@ function Outcome({
   if (item.status === "running") return <span>Being created.</span>;
   if (item.downloadable) {
     return (
-      <a
-        href={downloadHref(item.exportId)}
-        className="inline-block rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-900"
-      >
+      <a href={downloadHref(item.exportId)} className="ui-btn ui-btn-primary min-h-8 px-3 text-xs">
         Download {item.format.toUpperCase()}
         <span className="sr-only"> - {REPORT_EXPORT_TYPE_LABELS[item.reportType]}</span>
       </a>
@@ -93,7 +90,7 @@ export function DownloadNoticeBanner({ notice }: { notice: DownloadNotice }) {
   return (
     <div
       role="alert"
-      className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100"
+      className="rounded-control border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-100"
     >
       {DOWNLOAD_NOTICES[notice]}
     </div>
@@ -120,14 +117,23 @@ export function ExportNotice({
   } else if (item.status === "failed") {
     text = `Your ${what} export could not be created. ${item.failureMessage ?? ""}`.trim();
   } else text = `Your ${what} export is no longer available.`;
+  const tone =
+    item.status === "ready" && item.downloadable
+      ? "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-100"
+      : item.status === "failed"
+        ? "border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/60 dark:text-red-100"
+        : "border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-900 dark:bg-sky-950/60 dark:text-sky-100";
   return (
     <div
       role="status"
-      className="flex flex-wrap items-center gap-3 rounded-md border border-zinc-200 bg-zinc-50 px-4 py-3 text-sm dark:border-zinc-800 dark:bg-zinc-900"
+      className={`flex flex-wrap items-center justify-between gap-3 rounded-control border px-4 py-3 text-sm ${tone}`}
     >
       <span>{text}</span>
       {item.status === "ready" && item.downloadable && (
-        <a href={downloadHref(item.exportId)} className="font-medium underline">
+        <a
+          href={downloadHref(item.exportId)}
+          className="ui-btn ui-btn-primary min-h-9 px-3 text-sm"
+        >
           Download {item.format.toUpperCase()}
         </a>
       )}
@@ -162,10 +168,10 @@ export function MyExportsScreen({
 }) {
   return (
     <section aria-labelledby="my-exports" className="flex flex-col gap-3">
-      <h3 id="my-exports" className="text-lg font-semibold">
+      <h3 id="my-exports" className="text-lg font-semibold text-[var(--ui-text)]">
         My exports
       </h3>
-      <p className="text-sm text-zinc-600 dark:text-zinc-400">
+      <p className="text-sm text-[var(--ui-text-muted)]">
         Exports you requested. Files are kept for {EXPORT_LIMITS.retentionDays} days after they are
         ready and can only be downloaded by you.
       </p>
@@ -207,10 +213,10 @@ export function OrganizationExportsScreen({
 }) {
   return (
     <section aria-labelledby="org-exports" className="flex flex-col gap-3">
-      <h3 id="org-exports" className="text-lg font-semibold">
+      <h3 id="org-exports" className="text-lg font-semibold text-[var(--ui-text)]">
         All exports in this organization
       </h3>
-      <p className="text-sm text-zinc-600 dark:text-zinc-400">
+      <p className="text-sm text-[var(--ui-text-muted)]">
         For oversight: who exported what and when. Only the person who requested an export can
         download it.
       </p>

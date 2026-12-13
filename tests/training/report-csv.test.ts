@@ -170,7 +170,6 @@ describe("report columns (design §5, staff)", () => {
       "withdrawn_learners",
       "requirements_total",
       "avg_requirements_met",
-      "approved_minutes_total",
       "assessments_required",
       "assessment_passes",
       "eligible_learners",
@@ -188,9 +187,6 @@ describe("report columns (design §5, staff)", () => {
       "completed_on",
       "withdrawn_on",
       "withdrawal_reason",
-      "required_minutes",
-      "approved_minutes",
-      "pending_minutes",
       "requirements_met",
       "requirements_total",
       "assessments_passed",
@@ -200,32 +196,6 @@ describe("report columns (design §5, staff)", () => {
       "certificate_number",
       "certificate_status",
       "certificate_expires_on",
-    ]);
-    expect(csv.csvHeadings("hours_summary")).toEqual([
-      "learner_name",
-      "learner_email",
-      "program_name",
-      "cohort_name",
-      "category",
-      "submitted_minutes",
-      "approved_minutes",
-      "pending_minutes",
-      "rejected_minutes",
-      "revoked_minutes",
-    ]);
-    expect(csv.csvHeadings("hours_entries")).toEqual([
-      "learner_name",
-      "learner_email",
-      "program_name",
-      "cohort_name",
-      "activity_date",
-      "category",
-      "minutes",
-      "status",
-      "submitted_at",
-      "reviewed_at",
-      "reviewer_name",
-      "revoked_at",
     ]);
     expect(csv.csvHeadings("certificates")).toEqual([
       "certificate_number",
@@ -239,6 +209,20 @@ describe("report columns (design §5, staff)", () => {
       "status",
       "revoked_on",
     ]);
+  });
+
+  it("training hours are gone: no hours report and no minutes columns (drizzle/0043)", () => {
+    expect([...csv.CSV_REPORT_TYPES].sort()).toEqual(
+      ["certificates", "cohorts", "completion", "learners"].sort(),
+    );
+    expect(csv.isCsvReportType("hours_summary")).toBe(false);
+    expect(csv.isCsvReportType("hours_entries")).toBe(false);
+    for (const type of csv.CSV_REPORT_TYPES) {
+      expect(
+        csv.csvHeadings(type).filter((h) => /minute|hour/.test(h)),
+        type,
+      ).toEqual([]);
+    }
   });
 
   it("no heading is an internal id, code, key, note or reason", () => {
@@ -264,9 +248,6 @@ describe("report columns (design §5, staff)", () => {
       completed_on: null,
       withdrawn_on: null,
       withdrawal_reason: null,
-      required_minutes: null,
-      approved_minutes: 600,
-      pending_minutes: "60",
       requirements_met: 1,
       requirements_total: 1,
       assessments_passed: 0,
@@ -289,9 +270,6 @@ describe("report columns (design §5, staff)", () => {
       null,
       null,
       null,
-      null,
-      600,
-      60,
       1,
       1,
       0,
@@ -303,27 +281,6 @@ describe("report columns (design §5, staff)", () => {
       null,
     ]);
     expect(values).not.toContain(ID);
-  });
-
-  it("hours entries: a reviewed entry whose reviewer left shows (former member)", () => {
-    const base = {
-      learner_name: "Ava",
-      learner_email: "a@x",
-      program_name: "P",
-      cohort_name: "K",
-      activity_date: "2026-03-01",
-      category: "classroom",
-      minutes: 30,
-      status: "approved",
-      submitted_at: new Date("2026-03-02T09:00:00Z"),
-      reviewed_at: new Date("2026-03-05T12:00:00Z"),
-      reviewer_name: null,
-      revoked_at: null,
-    };
-    expect(csv.csvValues("hours_entries", base)[10]).toBe("(former member)");
-    expect(csv.csvValues("hours_entries", { ...base, reviewer_name: "Cam" })[10]).toBe("Cam");
-    expect(csv.csvValues("hours_entries", { ...base, reviewed_at: null })[10]).toBeNull();
-    expect(csv.csvValues("hours_entries", base)[8]).toEqual(new Date("2026-03-02T09:00:00Z"));
   });
 
   it("dates must arrive as text (no timezone shift)", () => {
@@ -345,8 +302,8 @@ describe("report columns (design §5, staff)", () => {
   });
 
   it("file names: report, organization slug and UTC date only", () => {
-    expect(csv.csvFileName("hours_entries", "acme-health", new Date("2026-12-07T23:30:00Z"))).toBe(
-      "credentialtrack-hours-entries-acme-health-2026-12-07.csv",
+    expect(csv.csvFileName("cohorts", "acme-health", new Date("2026-12-07T23:30:00Z"))).toBe(
+      "credentialtrack-cohorts-acme-health-2026-12-07.csv",
     );
     expect(csv.csvFileName("learners", "../../Evil Org", new Date("2026-01-02T00:00:00Z"))).toBe(
       "credentialtrack-learners-evilorg-2026-01-02.csv",

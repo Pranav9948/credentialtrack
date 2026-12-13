@@ -36,8 +36,8 @@ export class FileProcessor extends Construct {
       entry: "file-processor-entry.ts",
       handler: "handler",
       description: `CredentialTrack ${stage}: checks uploaded files (verifying/ snapshots)`,
-      // Reads the whole snapshot (largest allowed upload) and hashes it.
-      memorySize: 1024,
+      // Reads the whole snapshot (largest allowed upload: a 200 MB MP4 video) and hashes it.
+      memorySize: 2048,
       timeout: Duration.minutes(2),
       environment: { NODE_OPTIONS: "--enable-source-maps" },
       logGroup,

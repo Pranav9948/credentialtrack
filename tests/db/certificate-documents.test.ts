@@ -22,7 +22,7 @@ import { TEST_DB, hasTestDatabase } from "./test-db";
 describe.skipIf(!hasTestDatabase)("certificate documents and verification (real database)", () => {
   type Handler = (req: NextRequest, ctx: unknown) => Promise<Response>;
   let req: typeof import("@/server/training/requirements");
-  let hours: typeof import("@/server/training/hours");
+  let comp: typeof import("@/server/training/completions");
   let cert: typeof import("@/server/training/certificates");
   let docs: typeof import("@/server/training/certificate-documents");
   let verify: typeof import("@/server/training/certificate-verification");
@@ -51,7 +51,6 @@ describe.skipIf(!hasTestDatabase)("certificate documents and verification (real 
   const B = { id: randomUUID(), slug: `t117-${run}-b` };
   const people: Record<string, Person> = {};
   const q = (text: string, params: unknown[] = []) => admin.query(text, params);
-  let today: string;
 
   const actor = (who: string) => ({
     user: { id: people[who].id },
@@ -86,9 +85,9 @@ describe.skipIf(!hasTestDatabase)("certificate documents and verification (real 
     people[who] = p;
   }
 
-  /** A fresh active program (minimum 1 approved hour) with one active cohort. */
+  /** A fresh active program (one required course) with one active cohort. */
   async function newProgram(validityMonths: number | null = 12) {
-    const p = { id: randomUUID(), cohort: randomUUID() };
+    const p = { id: randomUUID(), cohort: randomUUID(), course: randomUUID() };
     await q(
       `INSERT INTO programs (id, organization_id, name, status, certificate_title,
                              certificate_validity_months)
@@ -100,7 +99,12 @@ describe.skipIf(!hasTestDatabase)("certificate documents and verification (real 
        VALUES ($1,$2,$3,'K', current_date - 30, current_date + 30, 'active')`,
       [p.cohort, A.id, p.id],
     );
-    await req.setMinimumHours(actor("coord"), p.id, 1);
+    await q(
+      `INSERT INTO courses (id, organization_id, program_id, name, position, status, is_practical)
+       VALUES ($1,$2,$3,'Clinical foundations',0,'active',true)`,
+      [p.course, A.id, p.id],
+    );
+    await req.addCourseRequirement(actor("coord"), p.id, p.course);
     return p;
   }
 
@@ -120,13 +124,7 @@ describe.skipIf(!hasTestDatabase)("certificate documents and verification (real 
     );
     await q("SELECT set_config('app.user_id', '', false), set_config('app.org_id', '', false)");
     const e: string = rows[0].id;
-    const entry = await hours.logHours(actor(who), e, {
-      activityDate: today,
-      minutes: 60,
-      description: "Ward round",
-      category: "other",
-    });
-    await hours.reviewHours(actor("coord"), entry.id, "approved", null);
+    await comp.recordCompletion(actor("coord"), e, { kind: "course", courseId: p.course });
     const issued = await cert.issueCertificate(actor("coord"), e);
     const code: string = (
       await q("SELECT verification_code FROM certificates WHERE id = $1", [issued.id])
@@ -257,7 +255,7 @@ describe.skipIf(!hasTestDatabase)("certificate documents and verification (real 
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_DB.app;
     req = await import("@/server/training/requirements");
-    hours = await import("@/server/training/hours");
+    comp = await import("@/server/training/completions");
     cert = await import("@/server/training/certificates");
     docs = await import("@/server/training/certificate-documents");
     verify = await import("@/server/training/certificate-verification");
@@ -319,7 +317,6 @@ describe.skipIf(!hasTestDatabase)("certificate documents and verification (real 
     await addPerson("coord", "coordinator");
     await addPerson("assessor", "assessor");
     await addPerson("learnerB", "learner", B);
-    today = (await q("SELECT current_date::text AS d")).rows[0].d;
   });
 
   beforeEach(() => {

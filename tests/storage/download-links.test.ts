@@ -12,6 +12,7 @@ import {
   abortable,
   downloadLinkExpiry,
 } from "@/server/storage/file-storage";
+import { MAX_RANGE_BYTES, parseRange } from "@/server/storage/http-range";
 import { newStorageKey } from "@/server/storage/keys";
 import { LocalFileStorage } from "@/server/storage/local";
 import { S3FileStorage, type S3Operations } from "@/server/storage/s3";
@@ -93,6 +94,23 @@ describe("LocalFileStorage", () => {
   it("existing callers: 5 minutes as before", async () => {
     const l = await link(newStorageKey(ORG));
     expect(l.expiresAt.getTime()).toBe(NOW + 300_000);
+  });
+
+  it("Stage 13: a watch link (video) lasts 2 hours and keeps its inline disposition", async () => {
+    const l = await storage.createDownloadLink({
+      key: newStorageKey(ORG),
+      fileName: "lesson.mp4",
+      contentType: "video/mp4",
+      disposition: "inline",
+      lifetime: "watch",
+    });
+    expect(l.expiresAt.getTime()).toBe(NOW + 2 * 60 * 60_000);
+    const verified = storage.verifyDownloadToken(tokenOf(l.url));
+    expect(verified.ok && verified.claims.disposition).toBe("inline");
+    clock = NOW + 2 * 60 * 60_000 - 1000;
+    expect(storage.verifyDownloadToken(tokenOf(l.url)).ok).toBe(true);
+    clock = NOW + 2 * 60 * 60_000;
+    expect(storage.verifyDownloadToken(tokenOf(l.url)).ok).toBe(false);
   });
 
   it("notAfter caps the link: valid until the export's expiry, refused after it", async () => {
@@ -215,6 +233,22 @@ describe("S3FileStorage (mocked S3 client)", () => {
     expect(new URL((await link(storage)).url).pathname).toMatch(/^\/files\/[0-9a-f]{64}$/);
   });
 
+  it("Stage 13: a watch link (video) is signed for 2 hours and plays inline", async () => {
+    const { storage } = s3();
+    const l = await storage.createDownloadLink({
+      key: newStorageKey(ORG),
+      fileName: "lesson.mp4",
+      contentType: "video/mp4",
+      disposition: "inline",
+      lifetime: "watch",
+    });
+    expect(l.expiresAt.getTime()).toBe(NOW + 2 * 60 * 60_000);
+    const url = new URL(l.url);
+    expect(url.searchParams.get("Expires")).toBe(String((NOW + 2 * 60 * 60_000) / 1000));
+    expect(url.searchParams.get("response-content-type")).toBe("video/mp4");
+    expect(url.searchParams.get("response-content-disposition")).toMatch(/^inline;/);
+  });
+
   it("notAfter caps the signed URL (its Expires too); HTTPS; without it 5 minutes as before", async () => {
     const { storage } = s3();
     const plain = await link(storage);
@@ -252,6 +286,31 @@ describe("S3FileStorage (mocked S3 client)", () => {
       storage.delete("files", newStorageKey(ORG), { signal: AbortSignal.timeout(50) }),
     ).rejects.toMatchObject({ name: "TimeoutError" });
     expect(Date.now() - started).toBeLessThan(3_000);
+  });
+});
+
+describe("parseRange (local video playback)", () => {
+  const SIZE = 10 * 1024 * 1024;
+  it("one range, end inclusive in the header, exclusive in the result", () => {
+    expect(parseRange("bytes=0-99", SIZE)).toEqual({ start: 0, end: 100 });
+    expect(parseRange("bytes=100-100", SIZE)).toEqual({ start: 100, end: 101 });
+    expect(parseRange("bytes=-500", SIZE)).toEqual({ start: SIZE - 500, end: SIZE });
+    expect(parseRange("bytes=0-", 1000)).toEqual({ start: 0, end: 1000 });
+    expect(parseRange("bytes=900-5000", 1000)).toEqual({ start: 900, end: 1000 });
+  });
+  it("never more than MAX_RANGE_BYTES at once", () => {
+    expect(parseRange("bytes=0-", SIZE)).toEqual({ start: 0, end: MAX_RANGE_BYTES });
+    expect(parseRange(`bytes=0-${SIZE - 1}`, SIZE)).toEqual({ start: 0, end: MAX_RANGE_BYTES });
+    expect(parseRange(`bytes=-${SIZE}`, SIZE)).toEqual({ start: 0, end: MAX_RANGE_BYTES });
+  });
+  it("no header, other units or several ranges: the whole file; impossible ranges: 416", () => {
+    expect(parseRange(null, SIZE)).toBeNull();
+    expect(parseRange("items=0-1", SIZE)).toBeNull();
+    expect(parseRange("bytes=0-1,5-9", SIZE)).toBeNull();
+    expect(parseRange("bytes=-", SIZE)).toBeNull();
+    expect(parseRange(`bytes=${SIZE}-`, SIZE)).toBe("unsatisfiable");
+    expect(parseRange("bytes=50-10", SIZE)).toBe("unsatisfiable");
+    expect(parseRange("bytes=-0", SIZE)).toBe("unsatisfiable");
   });
 });
 

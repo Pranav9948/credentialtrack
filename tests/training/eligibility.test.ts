@@ -29,7 +29,6 @@ const item = (over: Partial<EligibilityItem> & Pick<EligibilityItem, "kind">): E
   met: false,
   current: 0,
   required: 1,
-  hourCategory: null,
   courseId: null,
   moduleId: null,
   assessmentId: null,
@@ -51,11 +50,10 @@ const evaluation = (
   items,
   ...over,
 });
-const hoursReq: ProgressRequirement = {
+const courseReq: ProgressRequirement = {
   id: "r1",
-  kind: "min_hours",
-  minMinutes: 120,
-  course: null,
+  kind: "course",
+  course: { id: "c1" },
   module: null,
 };
 
@@ -66,12 +64,11 @@ describe("toEvaluation (database rows)", () => {
     eligible: false,
     reason: "requirements_not_met",
     requirement_id: "r1",
-    kind: "min_hours" as const,
+    kind: "course" as const,
     met: false,
-    current_value: "119",
-    required_value: "120",
-    hour_category: null,
-    course_id: null,
+    current_value: "0",
+    required_value: "1",
+    course_id: "c1",
     module_id: null,
     assessment_id: null,
   };
@@ -82,7 +79,7 @@ describe("toEvaluation (database rows)", () => {
       status: "active",
       eligible: false,
       reason: "requirements_not_met",
-      items: [item({ kind: "min_hours", current: 119, required: 120 })],
+      items: [item({ kind: "course", current: 0, required: 1, courseId: "c1" })],
     });
     expect(toEvaluation([])).toBeNull();
   });
@@ -108,70 +105,65 @@ describe("toEvaluation (database rows)", () => {
 });
 
 describe("checkEligibilityConsistency (the explanation must agree with the database)", () => {
-  const progress = (approved: number) => calculateProgress([hoursReq], approved, []);
+  const progress = (done: boolean) =>
+    calculateProgress(
+      [courseReq],
+      done ? [{ kind: "course", courseId: "c1", moduleId: null, status: "active" }] : [],
+    );
+  const courseItem = (met: boolean, current = met ? 1 : 0) =>
+    item({ kind: "course", met, current, courseId: "c1" });
 
-  it("agreement: no problems (met and not met, exact boundary)", () => {
-    expect(
-      checkEligibilityConsistency(
-        evaluation([item({ kind: "min_hours", met: false, current: 119, required: 120 })]),
-        progress(119),
-      ),
-    ).toEqual([]);
-    expect(
-      checkEligibilityConsistency(
-        evaluation([item({ kind: "min_hours", met: true, current: 120, required: 120 })]),
-        progress(120),
-      ),
-    ).toEqual([]);
+  it("agreement: no problems (met and not met)", () => {
+    expect(checkEligibilityConsistency(evaluation([courseItem(false)]), progress(false))).toEqual(
+      [],
+    );
+    expect(checkEligibilityConsistency(evaluation([courseItem(true)]), progress(true))).toEqual([]);
   });
 
   it("detects: met disagreement, value disagreement, missing or extra requirements, overall", () => {
-    // The explanation says met (120) but the database says not met.
+    // The explanation says met but the database says not met.
     expect(
-      checkEligibilityConsistency(
-        evaluation([item({ kind: "min_hours", met: false, current: 120, required: 120 })]),
-        progress(120),
-      ).join(" "),
+      checkEligibilityConsistency(evaluation([courseItem(false)]), progress(true)).join(" "),
     ).toMatch(/database met=false, explanation met=true/);
-    // Same met, different numbers.
+    // Same met, different value.
     expect(
-      checkEligibilityConsistency(
-        evaluation([item({ kind: "min_hours", met: false, current: 100, required: 120 })]),
-        progress(110),
-      ).join(" "),
-    ).toMatch(/database 100\/120 min, explanation 110\/120 min/);
+      checkEligibilityConsistency(evaluation([courseItem(false, 1)]), progress(false)).join(" "),
+    ).toMatch(/database value 1/);
     // A requirement only one side knows.
-    expect(checkEligibilityConsistency(evaluation([]), progress(0)).join(" ")).toMatch(
+    expect(checkEligibilityConsistency(evaluation([]), progress(false)).join(" ")).toMatch(
       /not evaluated by the database/,
     );
     expect(
       checkEligibilityConsistency(
         evaluation([item({ kind: "course", requirementId: "rx", met: false, current: 0 })]),
-        progress(0),
+        progress(false),
       ).join(" "),
     ).toMatch(/rx: missing from the explanation/);
     // Everything met, but the database says not eligible (or eligible while withdrawn).
-    const met = [item({ kind: "min_hours", met: true, current: 120, required: 120 })];
+    const met = [courseItem(true)];
     expect(
-      checkEligibilityConsistency(evaluation(met, { eligible: false }), progress(120)).join(" "),
+      checkEligibilityConsistency(evaluation(met, { eligible: false }), progress(true)).join(" "),
     ).toMatch(/overall: database eligible=false, explanation true/);
     expect(
       checkEligibilityConsistency(
         evaluation(met, { status: "withdrawn", eligible: true }),
-        progress(120),
+        progress(true),
       ).join(" "),
     ).toMatch(/overall: database eligible=true, explanation false/);
   });
 
   it("withdrawn and not eligible; no requirements and not eligible: consistent", () => {
-    const met = [item({ kind: "min_hours", met: true, current: 120, required: 120 })];
     expect(
       checkEligibilityConsistency(
-        evaluation(met, { status: "withdrawn", eligible: false, reason: "withdrawn" }),
-        progress(120),
+        evaluation([courseItem(true)], {
+          status: "withdrawn",
+          eligible: false,
+          reason: "withdrawn",
+        }),
+        progress(true),
       ),
     ).toEqual([]);
-    expect(checkEligibilityConsistency(evaluation([]), calculateProgress([], 0, []))).toEqual([]);
+    expect(checkEligibilityConsistency(evaluation([]), calculateProgress([], []))).toEqual([]);
   });
 
   it("duration: compares exact milliseconds", () => {
@@ -182,13 +174,11 @@ describe("checkEligibilityConsistency (the explanation must agree with the datab
         {
           id: "r1",
           kind: "minimum_programme_duration",
-          minMinutes: null,
           course: null,
           module: null,
           minDays: 30,
         },
       ],
-      0,
       [],
       { enrolledAt, now },
     );
@@ -240,25 +230,12 @@ describe("headline and checklist wording", () => {
   });
 
   it("explanations for every kind, from the database's values", () => {
-    expect(explainItem(item({ kind: "min_hours", current: 5100, required: 6000 }))).toMatchObject({
-      name: "Approved training hours",
-      current: "85h",
-      required: "100h",
-      explanation: "Approved hours: 85h of 100h — 15h more approved time needed.",
-    });
-    expect(
-      explainItem(
-        item({
-          kind: "category_hours",
-          hourCategory: "practical",
-          met: true,
-          current: 1200,
-          required: 1200,
-        }),
-      ),
-    ).toMatchObject({
-      name: "Practical / on-the-job hours",
-      explanation: "Practical / on-the-job hours: 20h of 20h.",
+    // An old (archived) hours requirement, should one ever be evaluated.
+    expect(explainItem(item({ kind: "min_hours", current: 0, required: 6000 }))).toMatchObject({
+      name: "Training hours (no longer used)",
+      current: "—",
+      required: "—",
+      explanation: "Training hours are no longer used.",
     });
     const asm = {
       assessment: { id: "a", title: "Advanced Clinical Assessment" },
@@ -271,13 +248,14 @@ describe("headline and checklist wording", () => {
       explanation: "Passed.",
     });
     expect(explainItem(item({ kind: "pass_assessment" }), asm).explanation).toBe(
-      "Not passed yet — needs a passing attempt that has not been voided.",
+      "Not passed yet — the trainer's assessment must be passed.",
     );
     const course = { course: { id: "c", name: "Clinical Foundations" } } as RequirementInfo;
     expect(explainItem(item({ kind: "course" }), course)).toMatchObject({
       name: "Course: Clinical Foundations",
       current: "Pending",
-      explanation: "Pending — the course completion has not been recorded yet.",
+      explanation:
+        "Pending — completed automatically when all its materials are done (a practical session is recorded by your trainer).",
     });
     const mod = {
       module: { id: "m", name: "Infection Control" },
@@ -303,7 +281,7 @@ describe("headline and checklist wording", () => {
     const e = ok(
       evaluation([
         item({ kind: "module", requirementId: "b" }),
-        item({ kind: "min_hours", requirementId: "a", current: 60, required: 120 }),
+        item({ kind: "course", requirementId: "a" }),
       ]),
     );
     const reqs = [{ id: "a" }, { id: "b" }] as RequirementInfo[];

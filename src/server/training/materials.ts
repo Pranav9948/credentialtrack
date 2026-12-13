@@ -4,10 +4,16 @@ import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   FILE_TYPES,
+  HEAD_BYTES,
+  MP4_BOX_HEADER_BYTES,
   checkDeclaredFile,
   cleanFileName,
+  isVideoKind,
   kindForMimeType,
+  matchesHead,
+  mp4Structure,
   validateFileContent,
+  type FileKind,
   type FileProblem,
 } from "@/lib/file-rules";
 import { PROCESSING_REASONS } from "@/lib/processing-tags";
@@ -152,7 +158,8 @@ export type ReplaceMaterialInput = z.infer<typeof replaceMaterialSchema>;
 
 const FILE_PROBLEM_MESSAGES: Record<FileProblem, string> = {
   empty: "The file is empty.",
-  "too-large": "The file is too large (PDF and Office files up to 25 MB, images up to 10 MB).",
+  "too-large":
+    "The file is too large (PDF and Office files up to 25 MB, images up to 10 MB, MP4 videos up to 200 MB).",
   "unsupported-type": "This file type is not allowed. Use PDF, DOCX, XLSX, PPTX, PNG or JPEG.",
   "extension-mismatch": "The file name does not match the file type.",
   "signature-mismatch": "The file content does not match its type.",
@@ -686,13 +693,50 @@ async function verifySnapshot(
   if (!staged) return { ok: false, reason: "missing-file" };
   if (staged.sizeBytes !== material.sizeBytes) return { ok: false, reason: "size-mismatch" };
   if (staged.contentType !== material.mimeType) return { ok: false, reason: "type-mismatch" };
-  const bytes = await storage.readStaged(staged, 0, material.sizeBytes);
-  if (bytes.length !== material.sizeBytes) return { ok: false, reason: "size-mismatch" };
   const kind = kindForMimeType(material.mimeType);
   if (!kind) return { ok: false, reason: "unsupported-type" };
+  if (isVideoKind(kind)) return verifyLargeSnapshot(storage, staged, kind, material.sizeBytes);
+  const bytes = await storage.readStaged(staged, 0, material.sizeBytes);
+  if (bytes.length !== material.sizeBytes) return { ok: false, reason: "size-mismatch" };
   const check = validateFileContent(bytes, kind);
   if (!check.ok) return { ok: false, reason: check.problem };
   return { ok: true, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
+
+/** Videos are read in pieces of this size, so a 200 MB file is never held in memory at once. */
+const VIDEO_READ_CHUNK_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The same check for a video (up to 200 MB), without reading it all into memory: the start must
+ * be a real MP4 header, the top-level boxes are walked with small ranged reads (mp4Structure), and
+ * the SHA-256 is computed over the whole file, read in 8 MB pieces.
+ */
+async function verifyLargeSnapshot(
+  storage: FileStorage,
+  staged: StagedUpload,
+  kind: FileKind,
+  size: number,
+): Promise<Verdict> {
+  if (size < 1 || size > FILE_TYPES[kind].maxBytes) return { ok: false, reason: "too-large" };
+  const head = await storage.readStaged(staged, 0, Math.min(HEAD_BYTES, size));
+  if (!matchesHead(head, kind)) return { ok: false, reason: "signature-mismatch" };
+
+  const walk = mp4Structure(size);
+  let step = walk.next();
+  while (!step.done) {
+    const end = Math.min(step.value + MP4_BOX_HEADER_BYTES, size);
+    step = walk.next(await storage.readStaged(staged, step.value, end));
+  }
+  if (!step.value.ok) return { ok: false, reason: step.value.problem };
+
+  const hash = createHash("sha256");
+  for (let start = 0; start < size; start += VIDEO_READ_CHUNK_BYTES) {
+    const end = Math.min(start + VIDEO_READ_CHUNK_BYTES, size);
+    const piece = await storage.readStaged(staged, start, end);
+    if (piece.length !== end - start) return { ok: false, reason: "size-mismatch" };
+    hash.update(piece);
+  }
+  return { ok: true, sha256: hash.digest("hex") };
 }
 
 const KNOWN_PROCESSOR_REASONS: ReadonlySet<string> = new Set(PROCESSING_REASONS);

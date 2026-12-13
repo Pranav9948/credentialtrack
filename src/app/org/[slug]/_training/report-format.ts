@@ -1,15 +1,11 @@
 import {
-  type HoursView,
   type ReportKind,
   parseCertificateQuery,
   parseCohortQuery,
   parseCompletionQuery,
-  parseHoursEntryQuery,
-  parseHoursSummaryQuery,
   parseLearnerQuery,
 } from "@/server/training/reports";
 import type { DisplayState } from "./certificate-format";
-import { HOUR_CATEGORY_LABELS } from "./hours-format";
 
 /**
  * Reporting dashboard wording and links (Stage 12.3). Pure: labels, addresses that keep the
@@ -22,14 +18,8 @@ export const REPORT_TABS: readonly { kind: ReportKind; label: string }[] = [
   { kind: "completion", label: "Completion" },
   { kind: "cohorts", label: "Cohorts" },
   { kind: "learners", label: "Learner progress" },
-  { kind: "hours", label: "Training hours" },
   { kind: "certificates", label: "Certificates" },
 ];
-
-export const HOURS_VIEW_LABELS: Record<HoursView, string> = {
-  summary: "Summary by learner and category",
-  entries: "Individual entries",
-};
 
 // ------------------------------------------------------------------------------- labels
 
@@ -66,19 +56,6 @@ export const LEARNER_CERTIFICATE_LABELS: Record<string, string> = {
   expired: "Expired",
   revoked: "Revoked",
 };
-/** "submitted" is waiting for review - it is NEVER shown as approved. */
-export const HOUR_STATUS_LABELS: Record<string, string> = {
-  all: "All statuses",
-  submitted: "Pending review",
-  approved: "Approved",
-  rejected: "Rejected",
-  withdrawn: "Withdrawn",
-  revoked: "Approval revoked",
-};
-export const HOUR_CATEGORY_FILTER_LABELS: Record<string, string> = {
-  all: "All categories",
-  ...HOUR_CATEGORY_LABELS,
-};
 export const CERTIFICATE_STATUS_LABELS: Record<string, string> = {
   all: "All",
   valid: "Valid",
@@ -106,16 +83,6 @@ export const LEARNER_SORT_LABELS: Record<string, string> = {
   enrolled_desc: "Enrollment date (newest first)",
   eligibility_asc: "Eligibility",
 };
-export const HOURS_SUMMARY_SORT_LABELS: Record<string, string> = {
-  learner_asc: "Learner name",
-  program_asc: "Program",
-  approved_desc: "Approved hours (most first)",
-};
-export const HOURS_ENTRY_SORT_LABELS: Record<string, string> = {
-  activity_desc: "Activity date (newest first)",
-  submitted_desc: "Submitted (newest first)",
-  learner_asc: "Learner name",
-};
 export const CERTIFICATE_SORT_LABELS: Record<string, string> = {
   issued_desc: "Issued (newest first)",
   issued_asc: "Issued (oldest first)",
@@ -141,19 +108,14 @@ export const learnerLabel = (name: string | null) => name || "Former member";
 // ------------------------------------------------------------------------------- addresses
 
 /** Which filters (and paging) each report reads, and their defaults. */
-export type ReportScreen = ReportKind | "hours-entries";
+export type ReportScreen = ReportKind;
 
 export const REPORT_DEFAULTS: Record<ReportScreen, Record<string, unknown>> = {
   completion: parseCompletionQuery({}).query,
   cohorts: parseCohortQuery({}).query,
   learners: parseLearnerQuery({}).query,
-  hours: parseHoursSummaryQuery({}).query,
-  "hours-entries": parseHoursEntryQuery({}).query,
   certificates: parseCertificateQuery({}).query,
 };
-
-export const screenOf = (kind: ReportKind, view: HoursView): ReportScreen =>
-  kind === "hours" && view === "entries" ? "hours-entries" : kind;
 
 /**
  * Address of a report screen with these values (pure). Only non-default values are written, so
@@ -166,9 +128,7 @@ export function reportHref(
   values: Record<string, unknown> = {},
 ): string {
   const params = new URLSearchParams();
-  const kind: ReportKind = screen === "hours-entries" ? "hours" : screen;
-  if (kind !== "completion") params.set("report", kind);
-  if (screen === "hours-entries") params.set("view", "entries");
+  if (screen !== "completion") params.set("report", screen);
   const defaults = REPORT_DEFAULTS[screen];
   for (const key of Object.keys(defaults)) {
     const value = values[key];
@@ -205,12 +165,7 @@ const FIELD_LABELS: Record<string, string> = {
   assessmentStatus: "Assessments",
   eligibility: "Eligibility",
   certificateStatus: "Certificate",
-  category: "Category",
   number: "Certificate number",
-  submittedFrom: "Submitted from",
-  submittedTo: "Submitted to",
-  approvedFrom: "Approved from",
-  approvedTo: "Approved to",
   issuedFrom: "Issued from",
   issuedTo: "Issued to",
   expiresFrom: "Expires from",
@@ -225,17 +180,14 @@ const VALUE_LABELS: Partial<Record<ReportScreen, Record<string, Record<string, s
     eligibility: ELIGIBILITY_LABELS,
     certificateStatus: LEARNER_CERTIFICATE_LABELS,
   },
-  hours: { category: HOUR_CATEGORY_FILTER_LABELS },
-  "hours-entries": { category: HOUR_CATEGORY_FILTER_LABELS, status: HOUR_STATUS_LABELS },
   certificates: { status: CERTIFICATE_STATUS_LABELS },
 };
 
 const NOT_FILTERS = new Set(["sort", "page", "pageSize"]);
 
-/** "status" means approval status for hour entries and certificate status for certificates. */
-function fieldLabel(screen: ReportScreen, key: string): string {
-  if (key === "status")
-    return screen === "hours-entries" ? "Approval status" : "Certificate status";
+/** "status" is the certificate status (the only report with a plain "status" filter). */
+function fieldLabel(key: string): string {
+  if (key === "status") return "Certificate status";
   return FIELD_LABELS[key] ?? key;
 }
 
@@ -269,7 +221,7 @@ export function activeFilters(
     if (key === "cohort") shown = names.cohorts?.get(raw) ?? "(not found)";
     out.push({
       key,
-      label: fieldLabel(screen, key),
+      label: fieldLabel(key),
       value: shown,
       removeHref: reportHref(slug, screen, { ...query, [key]: undefined, page: undefined }),
     });

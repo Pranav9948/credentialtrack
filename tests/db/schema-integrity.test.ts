@@ -42,6 +42,8 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "assessment_attempt_scores",
       "assessment_attempts",
       "assessment_criteria",
+      "assessment_request_questions",
+      "assessment_requests",
       "assessments",
       "audit_events",
       "certificate_documents",
@@ -56,16 +58,18 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "enrollments",
       "hour_entries",
       "invitations",
+      "material_progress",
       "materials",
       "memberships",
       "modules",
+      "notifications",
       "organizations",
       "programs",
       "report_download_attempts",
       "report_exports",
       "users",
     ]);
-    expect(catalog.foreignKeys).toHaveLength(64);
+    expect(catalog.foreignKeys).toHaveLength(74);
     expect(catalog.indexes.length).toBeGreaterThanOrEqual(28);
   });
 
@@ -87,6 +91,8 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "assessment_attempt_scores",
       "assessment_attempts",
       "assessment_criteria",
+      "assessment_request_questions",
+      "assessment_requests",
       "assessments",
       "audit_events",
       "certificate_documents",
@@ -101,9 +107,11 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "enrollments",
       "hour_entries",
       "invitations",
+      "material_progress",
       "materials",
       "memberships",
       "modules",
+      "notifications",
       "programs",
       "report_download_attempts",
       "report_exports",

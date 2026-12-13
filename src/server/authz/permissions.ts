@@ -10,7 +10,7 @@ import { MEMBER_ROLES, type MemberRole } from "@/server/db/schema";
  *
  * Stage 5 uses the org:* and members:* permissions, Stage 6.5 programs:* and cohorts:*, Stage 6.6
  * enrollments:view, learners:enroll and records:view-own; the rest are defined now so later stages
- * (hours, assessments, certificates, reports) simply use them.
+ * (assessments, certificates, reports) simply use them.
  *
  * The training permissions are ALSO enforced by row-level security (drizzle/0007, 0008).
  * tests/db/training-rls.test.ts and enrollments-rls.test.ts derive the expected database behavior
@@ -29,15 +29,10 @@ export const PERMISSIONS = [
   "programs:manage",
   "cohorts:manage",
   "learners:enroll",
-  "hours:approve",
   "assessments:conduct",
   "certificates:issue",
   "reports:view",
-  "hours:submit-own",
   "records:view-own",
-  // Stage 10.7: read the organization audit log (owners/admins - the same rule as RLS on
-  // audit_events since drizzle/0006).
-  "audit:view",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -59,7 +54,7 @@ const MANAGE_TRAINING: Permission[] = [
   "certificates:issue",
   "reports:view",
 ];
-const ASSESS: Permission[] = ["hours:approve", "assessments:conduct"];
+const ASSESS: Permission[] = ["assessments:conduct"];
 
 const MATRIX: Record<MemberRole, readonly Permission[]> = {
   owner: [
@@ -68,21 +63,15 @@ const MATRIX: Record<MemberRole, readonly Permission[]> = {
     "org:delete",
     "members:manage",
     "members:manage-owners",
-    "audit:view",
     ...MANAGE_TRAINING,
     ...ASSESS,
   ],
-  admin: [
-    ...STAFF_COMMON,
-    "org:update",
-    "members:manage",
-    "audit:view",
-    ...MANAGE_TRAINING,
-    ...ASSESS,
-  ],
+  admin: [...STAFF_COMMON, "org:update", "members:manage", ...MANAGE_TRAINING, ...ASSESS],
   coordinator: [...STAFF_COMMON, ...MANAGE_TRAINING, ...ASSESS],
   assessor: [...STAFF_COMMON, ...ASSESS],
-  learner: ["org:view", "hours:submit-own", "records:view-own"],
+  // Training hours were removed (drizzle/0042, 0043): progress comes from course materials,
+  // completions (practicals: recorded by trainers) and assessments.
+  learner: ["org:view", "records:view-own"],
 };
 
 // Private lookup sets; only hasPermission()/permissionsOf() expose them (read-only).

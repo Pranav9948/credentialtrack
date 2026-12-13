@@ -2,12 +2,24 @@ import "server-only";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { withDbContext } from "@/server/db/context";
-import { PROGRAM_STATUSES, auditEvents, programs, type ProgramStatus } from "@/server/db/schema";
-import { NotFoundError } from "@/server/errors";
+import {
+  PROGRAM_STATUSES,
+  auditEvents,
+  memberships,
+  programs,
+  users,
+  type ProgramStatus,
+} from "@/server/db/schema";
+import { NotFoundError, RuleViolationError } from "@/server/errors";
+import {
+  ensureTrainerAssessmentRequirement,
+  insertTrainerAssessmentRequirement,
+} from "./requirements";
 import {
   changedFields,
   conflictFor,
   dbContext,
+  idParam,
   nameField,
   optionalText,
   type OrgActor,
@@ -34,6 +46,8 @@ export interface Program {
   certificateTitle: string;
   /** null = certificates never expire. */
   certificateValidityMonths: number | null;
+  /** Stage 13.1: receives the program's assessment requests; null = cohort trainers / managers. */
+  assessorUserId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -46,6 +60,7 @@ const columns = {
   status: programs.status,
   certificateTitle: programs.certificateTitle,
   certificateValidityMonths: programs.certificateValidityMonths,
+  assessorUserId: programs.assessorUserId,
   createdAt: programs.createdAt,
   updatedAt: programs.updatedAt,
 };
@@ -74,9 +89,13 @@ export const certificateValidityField = z
   .max(120, { message: "Validity must be at most 120 months (10 years)." })
   .nullable();
 
+/** Stage 13.1: an assessor's user id, or null for "no assessor". */
+export const assessorField = idParam.nullable();
+
 export const programCreateSchema = z
   .object({
     name: nameField,
+    assessorUserId: assessorField.optional(),
     code: codeField.optional(),
     description: descriptionField.optional(),
     certificateTitle: certificateTitleField.optional(),
@@ -91,6 +110,7 @@ export const programUpdateSchema = z
     description: descriptionField.optional(),
     certificateTitle: certificateTitleField.optional(),
     certificateValidityMonths: certificateValidityField.optional(),
+    assessorUserId: assessorField.optional(),
     status: z.enum(PROGRAM_STATUSES, { message: "Status must be active or archived." }).optional(),
   })
   .strict()
@@ -121,6 +141,49 @@ const CONFLICTS = {
 } as const;
 
 const notFound = () => new NotFoundError("Program not found.");
+
+const NOT_AN_ASSESSOR = "Only active assessors can be chosen as the program's assessor.";
+
+type Tx = Parameters<Parameters<typeof withDbContext>[1]>[0];
+
+/** Stage 13.1: refuses anyone who is not an active assessor here (the database checks again). */
+async function checkAssessor(tx: Tx, actor: OrgActor, userId: string | null | undefined) {
+  if (userId === null || userId === undefined) return;
+  const [member] = await tx
+    .select({ role: memberships.role, status: memberships.status })
+    .from(memberships)
+    .where(and(eq(memberships.organizationId, actor.org.id), eq(memberships.userId, userId)))
+    .limit(1);
+  if (!member || member.status !== "active" || member.role !== "assessor") {
+    throw new RuleViolationError(NOT_AN_ASSESSOR, {
+      fieldErrors: { assessorUserId: NOT_AN_ASSESSOR },
+    });
+  }
+}
+
+export interface AssessorOption {
+  userId: string;
+  name: string;
+  email: string | null;
+}
+
+/** Stage 13.1: the organization's active assessors (choices for a program's assessor). */
+export async function listAssessorOptions(actor: OrgActor): Promise<AssessorOption[]> {
+  return withDbContext(dbContext(actor), (tx) =>
+    tx
+      .select({ userId: memberships.userId, name: users.name, email: users.email })
+      .from(memberships)
+      .innerJoin(users, eq(users.id, memberships.userId))
+      .where(
+        and(
+          eq(memberships.organizationId, actor.org.id),
+          eq(memberships.status, "active"),
+          eq(memberships.role, "assessor"),
+        ),
+      )
+      .orderBy(asc(users.name)),
+  );
+}
 
 // ---------------------------------------------------------------------------- reads
 
@@ -160,6 +223,7 @@ export async function getProgram(actor: OrgActor, id: string): Promise<Program> 
 export async function createProgram(actor: OrgActor, input: ProgramCreateInput): Promise<Program> {
   try {
     return await withDbContext(dbContext(actor), async (tx) => {
+      await checkAssessor(tx, actor, input.assessorUserId);
       const [row] = await tx
         .insert(programs)
         .values({
@@ -169,6 +233,7 @@ export async function createProgram(actor: OrgActor, input: ProgramCreateInput):
           description: input.description ?? null,
           ...(input.certificateTitle !== undefined && { certificateTitle: input.certificateTitle }),
           certificateValidityMonths: input.certificateValidityMonths ?? null,
+          assessorUserId: input.assessorUserId ?? null,
           createdByUserId: actor.user.id,
         })
         .returning(columns);
@@ -178,8 +243,11 @@ export async function createProgram(actor: OrgActor, input: ProgramCreateInput):
         action: "program.created",
         targetType: "program",
         targetId: row.id,
-        details: { name: row.name, code: row.code },
+        details: { name: row.name, code: row.code, assessorUserId: row.assessorUserId },
       });
+      // Stage 13: every program requires the trainer's assessment (plus its courses, which
+      // courses.ts adds as they are created).
+      await insertTrainerAssessmentRequirement(tx, actor, row.id);
       return row;
     });
   } catch (error) {
@@ -209,6 +277,7 @@ export async function updateProgram(
 
       const changed = changedFields(current, input);
       if (changed.length === 0) return current;
+      if (changed.includes("assessorUserId")) await checkAssessor(tx, actor, input.assessorUserId);
 
       const set = Object.fromEntries(changed.map((field) => [field, input[field]]));
       const [row] = await tx
@@ -229,11 +298,20 @@ export async function updateProgram(
         });
       const fields = changed.filter((f) => f !== "status");
       if (fields.length > 0) await audit("program.updated", { fields });
+      // Stage 13.1: who the assessor is now (user ids only).
+      if (changed.includes("assessorUserId")) {
+        await audit("program.assessor_changed", {
+          from: current.assessorUserId,
+          to: row.assessorUserId,
+        });
+      }
       if (changed.includes("status")) {
         await audit(row.status === "archived" ? "program.archived" : "program.unarchived", {
           from: current.status,
           to: row.status,
         });
+        // Stage 13: an unarchived program requires the trainer's assessment again.
+        if (row.status === "active") await ensureTrainerAssessmentRequirement(tx, actor, id);
       }
       return row;
     });

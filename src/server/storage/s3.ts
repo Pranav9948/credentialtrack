@@ -4,7 +4,8 @@ import { PROCESSING_TAGS, SNAPSHOT_METADATA } from "@/lib/processing-tags";
 import type { CloudFrontSigner } from "./cloudfront";
 import {
   ATTEMPT_ID_PATTERN,
-  DOWNLOAD_LINK_SECONDS,
+  linkLifetimeSeconds,
+  type LinkLifetime,
   UPLOAD_AUTHORIZATION_SECONDS,
   abortable,
   checkTypeAndSize,
@@ -326,6 +327,7 @@ export class S3FileStorage implements FileStorage {
     contentType: string;
     disposition: Disposition;
     notAfter?: Date;
+    lifetime?: LinkLifetime;
     area?: DownloadArea;
   }): Promise<DownloadLink> {
     const signer = this.options.signer;
@@ -338,7 +340,7 @@ export class S3FileStorage implements FileStorage {
     const name = objectName(area, input.key);
     const expiresAt =
       input.notAfter === undefined
-        ? new Date(this.now() + DOWNLOAD_LINK_SECONDS * 1000)
+        ? new Date(this.now() + linkLifetimeSeconds(input.lifetime) * 1000)
         : downloadLinkExpiry(this.now(), input.notAfter);
     // S3 response overrides, forwarded by CloudFront (part of the signed resource).
     const query = new URLSearchParams({

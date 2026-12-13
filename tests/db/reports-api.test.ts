@@ -9,8 +9,8 @@ import { TEST_DB, hasTestDatabase } from "./test-db";
  * Cognito session cookie, Stage 5 organization check), the Stage 12.3 loaders and the 0035
  * functions on the real test database as the restricted application role.
  *
- * Organization R: programs P1 (600-minute requirement) and P2; cohorts K1 (P1) and K2 (P2).
- *   e1 Ava/K1/active: approved 600, pending 60, revoked 90 -> eligible; certificate c1 (valid,
+ * Organization R: programs P1 (requires a course) and P2; cohorts K1 (P1) and K2 (P2).
+ *   e1 Ava/K1/active: course completed; approved 600, pending 60, revoked 90 -> eligible; certificate c1 (valid,
  *      expires in 20 days); e2 Ben/K1/completed: approved 100; certificate c2 revoked;
  *   e3 Ava/K2/active (no requirements); 30 bulk learners in K2 (paging).
  * Organization B: its own coordinator and learner (the other tenant).
@@ -47,7 +47,7 @@ describe.skipIf(!hasTestDatabase)("report API (real database)", () => {
   const H: Record<string, string> = {};
   const C: Record<string, { id: string; code: string }> = {};
   const STAFF = ["owner", "admin", "coord"] as const;
-  const STAFF_ROUTES = ["completion", "cohorts", "learners", "hours", "certificates"] as const;
+  const STAFF_ROUTES = ["completion", "cohorts", "learners", "certificates"] as const;
 
   async function replica(fn: () => Promise<unknown>) {
     await q("BEGIN");
@@ -123,7 +123,6 @@ describe.skipIf(!hasTestDatabase)("report API (real database)", () => {
       completion: (await import("@/app/api/v1/orgs/[slug]/reports/completion/route")).GET,
       cohorts: (await import("@/app/api/v1/orgs/[slug]/reports/cohorts/route")).GET,
       learners: (await import("@/app/api/v1/orgs/[slug]/reports/learners/route")).GET,
-      hours: (await import("@/app/api/v1/orgs/[slug]/reports/hours/route")).GET,
       certificates: (await import("@/app/api/v1/orgs/[slug]/reports/certificates/route")).GET,
       myReport: (await import("@/app/api/v1/orgs/[slug]/my/report/route")).GET,
     } as Record<string, Handler>;
@@ -184,10 +183,23 @@ describe.skipIf(!hasTestDatabase)("report API (real database)", () => {
       await en(e2, R, K1, "l2", "completed", "2026-02-02T10:00:00Z");
       await en(e3, R, K2, "l1", "active", "2025-03-02T10:00:00Z");
       await en(eB, B, KB, "lB", "active", "2026-02-01T10:00:00Z");
+      // Stage 12.12: a course requirement (hours requirements are retired); e1 completed it.
+      const course = randomUUID();
       await q(
-        `INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes, status)
-         VALUES ($1,$2,'min_hours',600,'active')`,
-        [R.id, P1],
+        `INSERT INTO courses (id, organization_id, program_id, name, position, status, is_practical)
+         VALUES ($1,$2,$3,'Foundations',0,'active',true)`,
+        [course, R.id, P1],
+      );
+      await q(
+        `INSERT INTO credential_requirements (organization_id, program_id, kind, course_id, status)
+         VALUES ($1,$2,'course',$3,'active')`,
+        [R.id, P1, course],
+      );
+      await q(
+        `INSERT INTO completions (organization_id, enrollment_id, learner_user_id, kind, course_id,
+                                  recorded_by_user_id)
+         VALUES ($1,$2,$3,'course',$4,$5)`,
+        [R.id, e1, people.l1.id, course, people.coord.id],
       );
       const hour = async (
         key: string,
@@ -464,8 +476,6 @@ describe.skipIf(!hasTestDatabase)("report API (real database)", () => {
       expect(r.body.data[0]).toMatchObject({
         enrollmentId: e1,
         eligibilityStatus: "eligible",
-        approvedMinutes: 600,
-        pendingMinutes: 60,
         enrolledOn: "2026-02-01", // created 00:30 UTC: the same UTC day, no shift
         certificateStatus: "valid",
       });
@@ -524,29 +534,11 @@ describe.skipIf(!hasTestDatabase)("report API (real database)", () => {
       expect((await call("learners", { as: "coord", query: "?pageSize=101" })).status).toBe(400);
     });
 
-    it("training hours: summary (default) and entries; ledger rules kept", async () => {
-      const sum = await call("hours", { as: "coord", query: "?learner=Ava" });
-      expect(sum.body.meta.view).toBe("summary");
-      const row = sum.body.data.find((x: Json) => x.enrollmentId === e1);
-      expect(row).toMatchObject({ approvedMinutes: 600, pendingMinutes: 60, revokedMinutes: 90 });
-      const expected = await reports.getHoursSummaryReport(actor("coord"), {
-        ...reports.parseHoursSummaryQuery({}).query,
-        learner: "Ava",
-      });
-      expect(sum.body.data).toEqual(asJson(expected.items));
-
-      const pending = await call("hours", { as: "coord", query: "?view=entries&status=submitted" });
-      expect(pending.body.meta).toMatchObject({ view: "entries", total: 1 });
-      expect(pending.body.data.map((x: Json) => [x.hourEntryId, x.status])).toEqual([
-        [H.p, "submitted"],
-      ]);
-      const day = await call("hours", {
-        as: "coord",
-        query: "?view=entries&approvedFrom=2026-03-05&approvedTo=2026-03-05",
-      });
-      expect(day.body.data.map((x: Json) => [x.hourEntryId, x.activityDate])).toEqual([
-        [H.a, "2026-03-01"],
-      ]);
+    it("training hours: the hours report route is gone (Stage 12.12)", async () => {
+      const fs = await import("node:fs");
+      const path = await import("node:path");
+      const dir = path.join(process.cwd(), "src/app/api/v1/orgs/[slug]/reports/hours");
+      expect(fs.existsSync(dir)).toBe(false);
     });
 
     it("certificates: statuses from the database", async () => {
@@ -566,7 +558,6 @@ describe.skipIf(!hasTestDatabase)("report API (real database)", () => {
     it("nothing private in any response", async () => {
       const texts = await Promise.all([
         ...STAFF_ROUTES.map((r) => call(r, { as: "owner", query: "" }).then((x) => x.text)),
-        call("hours", { as: "owner", query: "?view=entries&pageSize=100" }).then((x) => x.text),
         call("myReport", { as: "l1" }).then((x) => x.text),
       ]);
       for (const text of texts) {
@@ -591,11 +582,6 @@ describe.skipIf(!hasTestDatabase)("report API (real database)", () => {
       ["learners", "?page=0", "page"],
       ["learners", "?page=-1", "page"],
       ["learners", "?pageSize=101", "pageSize"],
-      ["hours", "?view=daily", "view"],
-      ["hours", "?view=entries&status=pending", "status"],
-      ["hours", "?view=entries&submittedFrom=2026-13-01", "submittedFrom"],
-      ["hours", "?view=entries&submittedFrom=2026-05-02&submittedTo=2026-05-01", "submittedTo"],
-      ["hours", "?view=entries&approvedFrom=2010-01-01&approvedTo=2026-01-01", "approvedTo"],
       ["certificates", "?issuedTo=2026-02-29", "issuedTo"],
       ["certificates", "?expiresFrom=2016-03-15&expiresTo=2026-03-16", "expiresTo"],
       ["certificates", "?sort=holder_desc", "sort"],
@@ -608,8 +594,6 @@ describe.skipIf(!hasTestDatabase)("report API (real database)", () => {
 
     it("invalid combinations: a filter the report or view does not have", async () => {
       for (const [route, query] of [
-        ["hours", "?status=approved"], // summary view has no status
-        ["hours", "?approvedFrom=2026-01-01"], // summary view has no dates
         ["certificates", `?cohort=${K1}`], // certificates have no cohort filter
         ["completion", "?page=2"], // completion is not paged
         ["cohorts", "?learner=Ava"], // cohorts have no learner search
@@ -621,12 +605,6 @@ describe.skipIf(!hasTestDatabase)("report API (real database)", () => {
     });
 
     it("exactly 10 years is accepted", async () => {
-      const entries = await call("hours", {
-        as: "coord",
-        query: "?view=entries&approvedFrom=2016-03-05&approvedTo=2026-03-05",
-      });
-      expect(entries.status).toBe(200);
-      expect(entries.body.data.map((x: Json) => x.hourEntryId).sort()).toEqual([H.a, H.b].sort());
       const certs = await call("certificates", {
         as: "coord",
         query: "?issuedFrom=2016-11-01&issuedTo=2026-11-01",

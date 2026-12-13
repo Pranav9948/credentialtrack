@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   ATTEMPT_ID_PATTERN,
-  DOWNLOAD_LINK_SECONDS,
+  linkLifetimeSeconds,
+  type LinkLifetime,
   UPLOAD_AUTHORIZATION_SECONDS,
   abortable,
   checkTypeAndSize,
@@ -278,6 +279,7 @@ export class LocalFileStorage implements FileStorage {
     contentType: string;
     disposition: Disposition;
     notAfter?: Date;
+    lifetime?: LinkLifetime;
     area?: DownloadArea;
   }): Promise<DownloadLink> {
     assertStorageKey(input.key);
@@ -285,7 +287,7 @@ export class LocalFileStorage implements FileStorage {
     assertDownloadArea(area);
     const exp =
       input.notAfter === undefined
-        ? this.nowSeconds() + DOWNLOAD_LINK_SECONDS
+        ? this.nowSeconds() + linkLifetimeSeconds(input.lifetime)
         : downloadLinkExpiry(this.now(), input.notAfter).getTime() / 1000;
     const token = this.codec.seal({
       purpose: "download",

@@ -28,8 +28,6 @@ export type LiveSummary = Pick<
   | "requirementsConfigured"
   | "averagePercent"
   | "allRequirementsMet"
-  | "approvedMinutes"
-  | "pendingMinutes"
 >;
 
 export interface LiveSnapshot {
@@ -75,8 +73,6 @@ export function pickSummary(s: LiveSummary): LiveSummary {
     requirementsConfigured: s.requirementsConfigured,
     averagePercent: s.averagePercent,
     allRequirementsMet: s.allRequirementsMet,
-    approvedMinutes: s.approvedMinutes,
-    pendingMinutes: s.pendingMinutes,
   };
 }
 
@@ -105,9 +101,7 @@ export function parseSnapshot(data: string, cohortId: string): LiveSnapshot | nu
     !count(s.withdrawnLearners) ||
     typeof s.requirementsConfigured !== "boolean" ||
     !countOrNull(s.averagePercent) ||
-    !countOrNull(s.allRequirementsMet) ||
-    !count(s.approvedMinutes) ||
-    !count(s.pendingMinutes)
+    !countOrNull(s.allRequirementsMet)
   ) {
     return null;
   }

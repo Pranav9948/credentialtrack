@@ -17,17 +17,12 @@ export const TRAINING_PAGE_PERMISSIONS = {
   learnerProgress: "enrollments:view",
   myProgress: "records:view-own",
   course: "programs:view",
-  hoursReview: "hours:approve",
   myTraining: "records:view-own",
-  // Stage 10.6: approved-hours ledger (the loaders check the same permissions again).
-  hoursLedger: "enrollments:view",
-  myApprovedHours: "records:view-own",
-  // Stage 10.7: hours audit history (the loaders and database functions check again).
-  hoursHistory: "enrollments:view",
-  myHoursHistory: "records:view-own",
-  hoursAudit: "audit:view",
-  // Stage 11.2: an assessment and its criteria (staff; learners see theirs on My progress).
-  assessment: "programs:view",
+  // Stage 13: trainer-written assessments (staff list + one request; the learner's own
+  // assessment) and the member's own notifications.
+  assessmentRequests: "assessments:conduct",
+  myAssessment: "records:view-own",
+  notifications: "org:view",
   // Stage 11.8: certificate expiry lists (managers; the database checks the role again).
   certificateExpiry: "certificates:issue",
   // Stage 11.10: the certificate register (the same page, extended) and one certificate's
@@ -56,7 +51,6 @@ export const TRAINING_ACTION_PERMISSIONS = {
   updateModule: "programs:manage",
   setModuleStatus: "programs:manage",
   moveModule: "programs:manage",
-  setMinimumHours: "programs:manage",
   addCourseRequirement: "programs:manage",
   addModuleRequirement: "programs:manage",
   removeRequirement: "programs:manage",
@@ -72,28 +66,19 @@ export const TRAINING_ACTION_PERMISSIONS = {
   enrollLearner: "learners:enroll",
   withdrawEnrollment: "learners:enroll",
   completeEnrollment: "learners:enroll",
-  approveHours: "hours:approve",
-  rejectHours: "hours:approve",
-  logHours: "hours:submit-own",
-  editHours: "hours:submit-own",
-  withdrawHours: "hours:submit-own",
-  // Stage 10.4: coordinators and above (re)assign reviewers (enforced again by the database).
-  assignReviewer: "cohorts:manage",
-  // Stage 10.5: owner/admin/coordinator take back an approval (enforced again by the database).
-  revokeApproval: "cohorts:manage",
-  // Stage 11.2: assessments (owner/admin/coordinator; the database checks again).
-  createAssessment: "programs:manage",
-  updateAssessment: "programs:manage",
-  replaceAssessmentCriteria: "programs:manage",
-  setAssessmentStatus: "programs:manage",
-  // Stage 11.3: assessors only as active cohort trainers (checked by the database).
-  recordAssessmentAttempt: "assessments:conduct",
-  voidAssessmentAttempt: "cohorts:manage",
-  // Stage 11.4: new requirement kinds and certificate settings (owner/admin/coordinator).
-  setMinimumDuration: "programs:manage",
-  setCategoryHours: "programs:manage",
-  addAssessmentRequirement: "programs:manage",
+  // Stage 13: trainer-written assessments. Learners ask and answer (their own only); staff
+  // with assessments:conduct send questions and mark (assessors only for cohorts they actively
+  // train - checked by the database). The trainer's assessment requirement: managers.
+  requestAssessment: "records:view-own",
+  submitAssessmentAnswers: "records:view-own",
+  sendAssessmentQuestions: "assessments:conduct",
+  markAssessmentAnswers: "assessments:conduct",
+  addTrainerAssessmentRequirement: "programs:manage",
+  // Every member: their own in-app notifications.
+  markNotificationsRead: "org:view",
+  // Stage 11.4: certificate settings (owner/admin/coordinator).
   updateCertificateSettings: "programs:manage",
+  setProgramAssessor: "programs:manage",
   // Stage 11.6: issue a certificate (owner/admin/coordinator; app.issue_certificate checks again
   // and re-evaluates eligibility in the same transaction).
   issueCertificate: "certificates:issue",

@@ -291,8 +291,9 @@ describe.skipIf(!hasTestDatabase)("programs and cohorts: RLS and rules (app role
       };
       expect(await privileges("programs")).toEqual({
         table: ["SELECT", "INSERT"],
-        // Stage 11.4 (0028): the two certificate settings.
+        // Stage 11.4 (0028): the two certificate settings; Stage 13.1 (0047): the assessor.
         updatableColumns: [
+          "assessor_user_id",
           "certificate_title",
           "certificate_validity_months",
           "code",

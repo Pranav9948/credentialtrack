@@ -264,7 +264,8 @@ describe("My exports screen", () => {
 
   it("dark mode pairs and a horizontally scrollable table on small screens", () => {
     const out = render([item()]);
-    expect(out).toContain("dark:text-zinc-400");
+    // Muted text uses the theme variable, which has a light and a dark value.
+    expect(out).toContain("text-[var(--ui-text-muted)]");
     expect(out).toMatch(/overflow-x-auto/);
   });
 

@@ -262,6 +262,7 @@ describe.skipIf(!hasTestDatabase)("programs and cohorts API (real database)", ()
       const p = res.body.data;
       expect(Object.keys(p).sort()).toEqual(
         [
+          "assessorUserId", // Stage 13.1
           "certificateTitle", // Stage 11.4
           "certificateValidityMonths", // Stage 11.4
           "code",
@@ -283,7 +284,7 @@ describe.skipIf(!hasTestDatabase)("programs and cohorts API (real database)", ()
         {
           action: "program.created",
           actor_user_id: U.coordinator.id,
-          details: { name: "Individual Support", code: "CHC33021" },
+          details: { name: "Individual Support", code: "CHC33021", assessorUserId: null },
         },
       ]);
     });
@@ -370,7 +371,7 @@ describe.skipIf(!hasTestDatabase)("programs and cohorts API (real database)", ()
       });
       expect(noop.status).toBe(200);
       expect((await audit(p.id)).map((e) => [e.action, e.details])).toEqual([
-        ["program.created", { name: `Audit ${run}`, code: null }],
+        ["program.created", { name: `Audit ${run}`, code: null, assessorUserId: null }],
         ["program.updated", { fields: ["name", "code"] }],
         ["program.archived", { from: "active", to: "archived" }],
         ["program.unarchived", { from: "archived", to: "active" }],

@@ -15,6 +15,9 @@ import { openMaterial } from "@/server/training/material-access";
  *
  * Refusals are deliberately alike: 404 for "no such organization / not a member / no such
  * material / another organization's material / not open to you"; 401 when signed out.
+ *
+ * ?mode=watch (MP4 videos only): the same checks, then a 2-hour link the browser may play in the
+ * page (used by the video player's src). Anything else is a normal download.
  */
 const NO_STORE = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
 const refuse = (status: number, message: string) =>
@@ -42,9 +45,12 @@ export async function GET(
   if (!idParam.safeParse(materialId).success) return refuse(404, "Not found.");
 
   try {
+    const mode = request.nextUrl.searchParams.get("mode") === "watch" ? "watch" : "download";
     const result = await openMaterial(
       { user: access.user, org: access.org, role: access.role },
       materialId,
+      undefined,
+      { mode },
     );
     if (!result.ok) return refuse(404, "Not found.");
     const response = NextResponse.redirect(new URL(result.link.url, request.url), 302);

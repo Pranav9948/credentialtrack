@@ -8,68 +8,56 @@ import { calculateProgress, summarizeCohort } from "@/server/training/progress-c
 const inputs: CohortProgressInputs = {
   revision: 7,
   requirements: [
-    { id: "r-hours", kind: "min_hours", minMinutes: 600, courseId: null, moduleId: null },
-    { id: "r-course", kind: "course", minMinutes: null, courseId: "c1", moduleId: null },
+    { id: "r-course", kind: "course", courseId: "c1", moduleId: null },
+    { id: "r-module", kind: "module", courseId: "c2", moduleId: "m1" },
   ],
   enrollments: [
-    { id: "e1", status: "active", approvedMinutes: 300, pendingMinutes: 60 },
-    { id: "e2", status: "active", approvedMinutes: 600, pendingMinutes: 0 },
-    { id: "e3", status: "withdrawn", approvedMinutes: 600, pendingMinutes: 0 },
+    { id: "e1", status: "active" },
+    { id: "e2", status: "active" },
+    { id: "e3", status: "withdrawn" },
   ],
   completions: [
     { enrollmentId: "e1", kind: "course", courseId: "c1", moduleId: null, status: "revoked" },
+    { enrollmentId: "e1", kind: "module", courseId: "c2", moduleId: "m1", status: "active" },
     { enrollmentId: "e2", kind: "course", courseId: "c1", moduleId: null, status: "active" },
+    { enrollmentId: "e2", kind: "module", courseId: "c2", moduleId: "m1", status: "active" },
   ],
 };
 
 describe("buildCohortSnapshot", () => {
   const snap = buildCohortSnapshot("org-1", "cohort-1", inputs, new Date("2026-12-01T10:00:00Z"));
 
-  it("contains exactly the approved fields - no names, e-mails, notes or user ids", () => {
+  it("contains exactly the approved fields - no names, e-mails, notes, user ids or hours", () => {
     expect(Object.keys(snap).sort()).toEqual(
       ["cohortId", "computedAt", "learners", "orgId", "revision", "summary"].sort(),
     );
     for (const l of snap.learners) {
       expect(Object.keys(l).sort()).toEqual(
-        [
-          "approvedMinutes",
-          "complete",
-          "enrollmentId",
-          "metCount",
-          "pendingMinutes",
-          "percent",
-          "status",
-          "totalCount",
-        ].sort(),
+        ["complete", "enrollmentId", "metCount", "percent", "status", "totalCount"].sort(),
       );
     }
+    expect(Object.keys(snap.summary)).not.toContain("approvedMinutes");
+    expect(Object.keys(snap.summary)).not.toContain("pendingMinutes");
     expect(snap).toMatchObject({ orgId: "org-1", cohortId: "cohort-1", revision: 7 });
     expect(snap.computedAt).toBe("2026-12-01T10:00:00.000Z");
   });
 
   it("uses the existing calculator: same percents and summary", () => {
     const reqs = [
-      { id: "r-hours", kind: "min_hours" as const, minMinutes: 600, course: null, module: null },
-      {
-        id: "r-course",
-        kind: "course" as const,
-        minMinutes: null,
-        course: { id: "c1" },
-        module: null,
-      },
+      { id: "r-course", kind: "course" as const, course: { id: "c1" }, module: null },
+      { id: "r-module", kind: "module" as const, course: { id: "c2" }, module: { id: "m1" } },
     ];
-    const e1 = calculateProgress(reqs, 300, [
+    const e1 = calculateProgress(reqs, [
       { kind: "course", courseId: "c1", moduleId: null, status: "revoked" },
+      { kind: "module", courseId: "c2", moduleId: "m1", status: "active" },
     ]);
     expect(snap.learners.find((l) => l.enrollmentId === "e1")).toMatchObject({
-      percent: e1.percent, // 25: half the hours, course revoked
+      percent: e1.percent, // 50: module done, course revoked
       complete: false,
-      metCount: 0,
+      metCount: 1,
       totalCount: 2,
-      approvedMinutes: 300,
-      pendingMinutes: 60,
     });
-    expect(e1.percent).toBe(25);
+    expect(e1.percent).toBe(50);
     expect(snap.learners.find((l) => l.enrollmentId === "e2")).toMatchObject({
       percent: 100,
       complete: true,
@@ -77,10 +65,8 @@ describe("buildCohortSnapshot", () => {
     const rows = snap.learners.map((l) => ({
       enrollmentId: l.enrollmentId,
       status: l.status,
-      hours: { approvedMinutes: l.approvedMinutes, pendingMinutes: l.pendingMinutes },
       progress: calculateProgress(
         reqs,
-        l.approvedMinutes,
         inputs.completions.filter((c) => c.enrollmentId === l.enrollmentId),
       ),
     }));
@@ -88,7 +74,7 @@ describe("buildCohortSnapshot", () => {
     expect(snap.summary).toMatchObject({
       activeLearners: 2,
       withdrawnLearners: 1,
-      averagePercent: 62,
+      averagePercent: 75,
     });
   });
 

@@ -12,7 +12,7 @@ import { TEST_DB, acquireExportJobLock, hasTestDatabase } from "./test-db";
  * existing local file storage in a temporary folder:
  *   - migration 0037: the database itself refuses a PDF above 10 MiB (function AND table CHECK),
  *     CSV keeps 25 MiB;
- *   - each of the six PDFs: organization, title, generation date, headings, the dashboard's
+ *   - each of the four PDFs: organization, title, generation date, headings, the dashboard's
  *     values; a multi-page learner report with every row; no ids, codes or private text;
  *   - the existing worker: request (always background) -> claim -> build -> store -> ready;
  *     size failures (too_large, nothing stored, never ready), storage failures (retried);
@@ -249,10 +249,23 @@ describe.skipIf(!hasTestDatabase)("PDF exports (real database)", () => {
           WHERE u.cognito_sub LIKE 't127-${run}-bulk-%'`,
         [R.id, K1],
       );
+      // Stage 12.12: a course requirement (hours requirements are retired); l1 completed it.
+      const course = randomUUID();
       await q(
-        `INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes, status)
-         VALUES ($1,$2,'min_hours',600,'active')`,
-        [R.id, P1],
+        `INSERT INTO courses (id, organization_id, program_id, name, position, status, is_practical)
+         VALUES ($1,$2,$3,'Foundations',0,'active',true)`,
+        [course, R.id, P1],
+      );
+      await q(
+        `INSERT INTO credential_requirements (organization_id, program_id, kind, course_id, status)
+         VALUES ($1,$2,'course',$3,'active')`,
+        [R.id, P1, course],
+      );
+      await q(
+        `INSERT INTO completions (organization_id, enrollment_id, learner_user_id, kind, course_id,
+                                  recorded_by_user_id)
+         VALUES ($1,$2,$3,'course',$4,$5)`,
+        [R.id, e1, people.l1.id, course, people.coord.id],
       );
       await q(
         `INSERT INTO hour_entries (organization_id, enrollment_id, learner_user_id, activity_date,
@@ -422,13 +435,13 @@ describe.skipIf(!hasTestDatabase)("PDF exports (real database)", () => {
         expect(p.strings.at(-1)).toBe(`Page ${i + 1} of ${pages.length}`);
       });
       const text = pages.map((p) => p.text).join("\n");
-      expect(text).toContain("10h 30m"); // 630 approved minutes, as the dashboard writes it
+      expect(text).not.toMatch(/\bhours?\b/i); // Stage 12.12: no training-hours columns
       expect(text).toContain("Eligible");
       expect(text).toContain(certificateNumber);
       expectNothingPrivate(text);
     });
 
-    it("all six reports: title, organization, headings and values; empty filters handled", async () => {
+    it("all four reports: title, organization, headings and values; empty filters handled", async () => {
       const a = actor("coord");
       const expect6: Record<string, { title: string; values: string[] }> = {
         completion: {
@@ -437,14 +450,6 @@ describe.skipIf(!hasTestDatabase)("PDF exports (real database)", () => {
         },
         cohorts: { title: "Cohort report", values: ["Spring 2026", "2026-01-01", "Active"] },
         learners: { title: "Learner progress report", values: ["Zoë Ünïcode"] },
-        hours_summary: {
-          title: "Training hours report - summary by learner and category",
-          values: ["Classroom", "10h 30m"],
-        },
-        hours_entries: {
-          title: "Training hours report - individual entries",
-          values: ["Approved", "2026-03-01", "T127 coord"],
-        },
         certificates: {
           title: "Certificate report",
           values: [certificateNumber, "Valid", "2026-04-01"],

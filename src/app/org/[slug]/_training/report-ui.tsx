@@ -2,15 +2,29 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import type { ReportKind } from "@/server/training/reports";
 import { type ActiveFilter, REPORT_TABS, tabHref } from "./report-format";
-import { inputClass } from "./ui";
-import { filterLabelClass } from "./ui-classes";
+import { OrgSectionIcon } from "@/components/org-section-icons";
 
 /**
- * Reporting dashboard building blocks (Stage 12.3), server-rendered. Colors always come in
- * light/dark pairs (the project's zinc palette), never as fixed values.
+ * Reporting dashboard building blocks (Stage 12.3), server-rendered. Colours come from the
+ * design-system variables (--ui-*) and brand tokens, which have light and dark values.
  */
 
-const tabBase = "rounded-t-md border-b-2 px-3 py-2 text-sm whitespace-nowrap";
+const reportInput = "ui-input py-1.5";
+const labelClass = "flex flex-col gap-1.5 text-xs font-medium text-[var(--ui-text-subtle)]";
+
+/** One line per report under its tab name (display only). */
+const TAB_DESCRIPTIONS: Record<ReportKind, string> = {
+  completion: "Enrollments and completion across programs and cohorts.",
+  cohorts: "Figures for each cohort.",
+  learners: "Each learner's progress toward the program requirements.",
+  certificates: "Issued certificates with their status and expiry.",
+};
+const TAB_ICONS: Record<ReportKind, string> = {
+  completion: "my-progress",
+  cohorts: "cohorts",
+  learners: "members",
+  certificates: "certificates",
+};
 
 /**
  * The report tabs. Each tab is a link to its own address (so it can be bookmarked and the back
@@ -27,55 +41,41 @@ export function ReportTabs({
   shared: { program?: string; cohort?: string };
 }) {
   return (
-    <nav aria-label="Reports" className="border-b border-zinc-200 dark:border-zinc-800">
-      <ul className="-mb-px flex flex-wrap gap-1">
+    <nav aria-label="Reports">
+      {/* Cards on wide screens; a sideways-scrolling row on phones. */}
+      <ul className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-4">
         {REPORT_TABS.map((t) => {
           const current = t.kind === active;
           return (
-            <li key={t.kind}>
+            <li key={t.kind} className="w-56 shrink-0 sm:w-auto">
               <Link
                 href={tabHref(slug, t.kind, shared)}
                 aria-current={current ? "page" : undefined}
-                className={`${tabBase} block ${
+                className={`flex h-full flex-col gap-2 rounded-card border p-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ui-focus)] ${
                   current
-                    ? "border-zinc-900 font-semibold text-zinc-900 dark:border-zinc-100 dark:text-zinc-100"
-                    : "border-transparent text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-100"
+                    ? "border-brand-500 bg-brand-50 shadow-card ring-1 ring-brand-500 dark:border-brand-400 dark:bg-brand-950 dark:ring-brand-400"
+                    : "border-[var(--ui-border)] bg-[var(--ui-surface)] hover:border-[var(--ui-border-strong)] hover:bg-[var(--ui-surface-muted)]"
                 }`}
               >
-                {t.label}
+                <span className="flex items-center gap-2">
+                  <OrgSectionIcon
+                    name={TAB_ICONS[t.kind]}
+                    className={`size-4 shrink-0 ${current ? "text-brand-700 dark:text-brand-300" : "text-[var(--ui-text-subtle)]"}`}
+                  />
+                  <span
+                    className={`text-sm font-semibold ${current ? "text-brand-800 dark:text-brand-200" : "text-[var(--ui-text)]"}`}
+                  >
+                    {t.label}
+                  </span>
+                </span>
+                <span className="text-xs leading-relaxed text-[var(--ui-text-muted)]">
+                  {TAB_DESCRIPTIONS[t.kind]}
+                </span>
               </Link>
             </li>
           );
         })}
       </ul>
-    </nav>
-  );
-}
-
-/** Two-way switch (e.g. hours summary / entries), as links. */
-export function ViewSwitch({
-  label,
-  options,
-}: {
-  label: string;
-  options: readonly { key: string; label: string; href: string; current: boolean }[];
-}) {
-  return (
-    <nav aria-label={label} className="flex flex-wrap gap-2 text-sm">
-      {options.map((o) => (
-        <Link
-          key={o.key}
-          href={o.href}
-          aria-current={o.current ? "page" : undefined}
-          className={`rounded-full border px-3 py-1 ${
-            o.current
-              ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900"
-              : "border-zinc-300 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-900"
-          }`}
-        >
-          {o.label}
-        </Link>
-      ))}
     </nav>
   );
 }
@@ -90,15 +90,14 @@ export interface SummaryItem {
 export function SummaryCards({ title, items }: { title: string; items: readonly SummaryItem[] }) {
   return (
     <section aria-label={title}>
-      <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
         {items.map((i) => (
-          <div
-            key={i.label}
-            className="rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950"
-          >
-            <dt className="text-xs text-zinc-600 dark:text-zinc-400">{i.label}</dt>
-            <dd className="text-xl font-semibold tabular-nums">{i.value}</dd>
-            {i.hint && <dd className="text-xs text-zinc-500">{i.hint}</dd>}
+          <div key={i.label} className="ui-card px-4 py-3.5">
+            <dt className="text-xs font-medium text-[var(--ui-text-subtle)]">{i.label}</dt>
+            <dd className="mt-1 text-2xl font-semibold text-[var(--ui-text)] tabular-nums">
+              {i.value}
+            </dd>
+            {i.hint && <dd className="text-xs text-[var(--ui-text-subtle)]">{i.hint}</dd>}
           </div>
         ))}
       </dl>
@@ -132,29 +131,29 @@ export function ReportTable<T>({
 }) {
   return (
     <div>
-      <div className="hidden overflow-x-auto rounded-lg border border-zinc-200 md:block dark:border-zinc-800">
+      <div className="hidden overflow-x-auto rounded-card border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-card md:block">
         <table className="w-full text-left text-sm">
           <caption className="sr-only">{caption}</caption>
-          <thead className="bg-zinc-50 text-xs text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400">
+          <thead className="border-b border-[var(--ui-border)] bg-[var(--ui-surface-muted)] text-xs text-[var(--ui-text-subtle)]">
             <tr>
               {columns.map((c) => (
                 <th
                   key={c.key}
                   scope="col"
-                  className={`px-3 py-2 font-medium ${c.numeric ? "text-right" : ""}`}
+                  className={`px-4 py-3 font-medium whitespace-nowrap ${c.numeric ? "text-right" : ""}`}
                 >
                   {c.header}
                 </th>
               ))}
             </tr>
           </thead>
-          <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+          <tbody className="divide-y divide-[var(--ui-border)]">
             {rows.map((r) => (
-              <tr key={rowKey(r)} className="align-top">
+              <tr key={rowKey(r)} className="align-top hover:bg-[var(--ui-surface-muted)]">
                 {columns.map((c) => (
                   <td
                     key={c.key}
-                    className={`px-3 py-2 ${c.numeric ? "text-right tabular-nums" : "break-words"}`}
+                    className={`px-4 py-3 ${c.numeric ? "text-right tabular-nums" : "break-words"}`}
                   >
                     {c.cell(r)}
                   </td>
@@ -166,14 +165,14 @@ export function ReportTable<T>({
       </div>
       <ul
         aria-label={caption}
-        className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 md:hidden dark:divide-zinc-800 dark:border-zinc-800"
+        className="ui-card divide-y divide-[var(--ui-border)] overflow-hidden md:hidden"
       >
         {rows.map((r) => (
-          <li key={rowKey(r)} className="p-3 text-sm">
-            <dl className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1">
+          <li key={rowKey(r)} className="p-4 text-sm">
+            <dl className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5">
               {columns.map((c) => (
                 <div key={c.key} className="contents">
-                  <dt className="text-xs text-zinc-600 dark:text-zinc-400">{c.header}</dt>
+                  <dt className="text-xs text-[var(--ui-text-subtle)]">{c.header}</dt>
                   <dd className="min-w-0 break-words">{c.cell(r)}</dd>
                 </div>
               ))}
@@ -186,31 +185,24 @@ export function ReportTable<T>({
 }
 
 const TONES = {
-  good: "bg-green-100 text-green-900 dark:bg-green-950 dark:text-green-100",
-  warn: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-100",
-  bad: "bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-100",
-  neutral: "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
+  good: "bg-emerald-50 text-emerald-800 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:ring-emerald-900",
+  warn: "bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:ring-amber-900",
+  bad: "bg-red-50 text-red-800 ring-red-200 dark:bg-red-950/60 dark:text-red-200 dark:ring-red-900",
+  neutral:
+    "bg-slate-100 text-slate-700 ring-slate-200 dark:bg-slate-800/70 dark:text-slate-200 dark:ring-slate-700",
 } as const;
 export type Tone = keyof typeof TONES;
 
 export function Pill({ tone, children }: { tone: Tone; children: ReactNode }) {
   return (
     <span
-      className={`inline-block rounded px-1.5 py-0.5 text-xs font-medium whitespace-nowrap ${TONES[tone]}`}
+      className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ring-1 ring-inset ${TONES[tone]}`}
     >
       {children}
     </span>
   );
 }
 
-/** Pending/rejected/withdrawn/revoked hours never get the "approved" (green) tone. */
-export const HOUR_STATUS_TONES: Record<string, Tone> = {
-  submitted: "warn",
-  approved: "good",
-  rejected: "bad",
-  withdrawn: "neutral",
-  revoked: "bad",
-};
 export const ELIGIBILITY_TONES: Record<string, Tone> = {
   eligible: "good",
   requirements_not_met: "warn",
@@ -227,7 +219,11 @@ export function ActiveFilters({
   clearHref: string;
 }) {
   if (filters.length === 0) {
-    return <p className="text-xs text-zinc-500">No filters applied - showing everything.</p>;
+    return (
+      <p className="text-xs text-[var(--ui-text-subtle)]">
+        No filters applied - showing everything.
+      </p>
+    );
   }
   return (
     <div
@@ -235,19 +231,19 @@ export function ActiveFilters({
       aria-label="Active filters"
       className="flex flex-wrap items-center gap-2 text-xs"
     >
-      <span className="font-medium text-zinc-700 dark:text-zinc-300">Active filters:</span>
+      <span className="font-medium text-[var(--ui-text-muted)]">Active filters:</span>
       {filters.map((f) => (
         <Link
           key={f.key}
           href={f.removeHref}
-          className="rounded-full border border-zinc-300 px-2 py-0.5 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-900"
+          className="inline-flex min-h-7 items-center gap-1 rounded-full border border-brand-200 bg-brand-50 px-2.5 text-brand-900 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950 dark:text-brand-100 dark:hover:bg-brand-900"
         >
           {f.label}: <span className="font-medium">{f.value}</span>{" "}
           <span aria-hidden="true">×</span>
           <span className="sr-only"> (remove this filter)</span>
         </Link>
       ))}
-      <Link href={clearHref} className="font-medium underline">
+      <Link href={clearHref} className="font-medium text-brand-700 underline dark:text-brand-300">
         Clear all filters
       </Link>
     </div>
@@ -258,7 +254,10 @@ export function ActiveFilters({
 export function InvalidFilters({ messages }: { messages: readonly string[] }) {
   if (messages.length === 0) return null;
   return (
-    <div role="alert" className="text-sm text-amber-700 dark:text-amber-300">
+    <div
+      role="alert"
+      className="rounded-control border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-100"
+    >
       <p className="font-medium">
         Some filters were not valid and were NOT applied - the results below do not use them:
       </p>
@@ -270,8 +269,6 @@ export function InvalidFilters({ messages }: { messages: readonly string[] }) {
     </div>
   );
 }
-
-const labelClass = filterLabelClass;
 
 /**
  * The filter form: a plain GET form, so every view has its own address. It has no `page`
@@ -289,26 +286,20 @@ export function FilterForm({
   children: ReactNode;
 }) {
   return (
-    <form
-      method="get"
-      action={action}
-      aria-label="Report filters"
-      className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
-    >
-      {Object.entries(hidden).map(([name, value]) => (
-        <input key={name} type="hidden" name={name} value={value} />
-      ))}
-      {children}
-      <div className="flex flex-wrap items-end gap-3 sm:col-span-2 lg:col-span-4">
-        <button
-          type="submit"
-          className="rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
-        >
-          Apply filters
-        </button>
-        <Link href={clearHref} className="text-sm underline">
-          Clear filters
-        </Link>
+    <form method="get" action={action} aria-label="Report filters" className="ui-card p-4 sm:p-5">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {Object.entries(hidden).map(([name, value]) => (
+          <input key={name} type="hidden" name={name} value={value} />
+        ))}
+        {children}
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--ui-border)] pt-4 sm:col-span-2 lg:col-span-4">
+          <button type="submit" className="ui-btn ui-btn-primary min-h-10 text-sm">
+            Apply filters
+          </button>
+          <Link href={clearHref} className="ui-btn ui-btn-ghost min-h-10 text-sm">
+            Clear filters
+          </Link>
+        </div>
       </div>
     </form>
   );
@@ -328,7 +319,7 @@ export function SelectFilter({
   return (
     <label className={labelClass}>
       {label}
-      <select name={name} defaultValue={value} className={inputClass}>
+      <select name={name} defaultValue={value} className={reportInput}>
         {options.map((o) => (
           <option key={o.value} value={o.value}>
             {o.label}
@@ -362,7 +353,7 @@ export function TextFilter({
         maxLength={maxLength}
         placeholder={placeholder}
         autoComplete="off"
-        className={inputClass}
+        className={reportInput}
       />
     </label>
   );
@@ -387,24 +378,24 @@ export function Pagination({
   if (total === 0 && page === 1) return null;
   const pages = Math.max(1, Math.ceil(total / pageSize));
   return (
-    <nav aria-label="Pages" className="flex flex-wrap items-center gap-4 text-sm">
+    <nav aria-label="Pages" className="flex flex-wrap items-center gap-2 text-sm">
       {page > 1 && (
-        <Link href={href(page - 1)} className="underline">
+        <Link href={href(page - 1)} className="ui-btn ui-btn-secondary min-h-9 px-3 text-sm">
           ← Previous
         </Link>
       )}
       {total > 0 && (
-        <span className="text-zinc-500">
+        <span className="px-2 text-[var(--ui-text-subtle)] tabular-nums">
           Page {page} of {pages}
         </span>
       )}
       {page > 1 && total === 0 && (
-        <Link href={href(1)} className="underline">
+        <Link href={href(1)} className="ui-btn ui-btn-secondary min-h-9 px-3 text-sm">
           First page
         </Link>
       )}
       {hasNext && (
-        <Link href={href(page + 1)} className="underline">
+        <Link href={href(page + 1)} className="ui-btn ui-btn-secondary min-h-9 px-3 text-sm">
           Next →
         </Link>
       )}
@@ -415,7 +406,7 @@ export function Pagination({
 /** Empty state of a report. */
 export function EmptyReport({ children }: { children: ReactNode }) {
   return (
-    <p className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-600 dark:border-zinc-700 dark:text-zinc-400">
+    <p className="rounded-card border border-dashed border-[var(--ui-border-strong)] bg-[var(--ui-surface)] px-6 py-10 text-center text-sm text-[var(--ui-text-muted)]">
       {children}
     </p>
   );

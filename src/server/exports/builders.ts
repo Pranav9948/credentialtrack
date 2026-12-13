@@ -17,8 +17,8 @@ import { buildPdfExport } from "./pdf-reports";
  * The export builders, by export type (registry from Stage 12.6). A worker only claims jobs
  * whose type has a builder here.
  *
- *   Stage 12.5  CSV of the five staff reports (completion, cohorts, learners, hours summary,
- *               hours entries, certificates)  -> ./csv-reports.ts
+ *   Stage 12.5  CSV of the four staff reports (completion, cohorts, learners,
+ *               certificates)  -> ./csv-reports.ts
  *   Stage 12.7  PDF of the same reports        -> ./pdf-reports.ts
  *   Stage 12.8  evidence packs (ZIP, one enrollment; staff or the learner) -> ./evidence-pack.ts
  *

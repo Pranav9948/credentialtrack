@@ -11,6 +11,7 @@ import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { AppStack } from "../lib/app-stack";
 import { AuthStack } from "../lib/auth-stack";
+import { CORP_FUNCTION_CODE } from "../lib/file-storage";
 import { parseFilesPublicKeyPem } from "../lib/files-public-key";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -222,6 +223,24 @@ describe("files CloudFront distribution", () => {
     assert.ok(sec.StrictTransportSecurity);
     assert.ok(JSON.stringify(config.CustomHeadersConfig).includes("private, no-store"));
     assert.match(behaviour.ResponseHeadersPolicyId.Ref, /^FileStorageResponseHeaders/);
+    // CORP comes from the viewer-response function (videos may be played by the app's pages).
+    assert.ok(!JSON.stringify(config.CustomHeadersConfig).includes("Cross-Origin-Resource-Policy"));
+  });
+  it("sets Cross-Origin-Resource-Policy per file type with a viewer-response function", () => {
+    const fn = one(dev, "AWS::CloudFront::Function", "FileStorageCorpHeader");
+    assert.equal(fn.Properties.FunctionConfig.Runtime, "cloudfront-js-2.0");
+    const associations = behaviour.FunctionAssociations;
+    assert.equal(associations.length, 1);
+    assert.equal(associations[0].EventType, "viewer-response");
+    // Run the function code itself on sample responses.
+    const handler = new Function(`${CORP_FUNCTION_CODE}; return handler;`)();
+    const corp = (headers: Record<string, { value: string }>) =>
+      handler({ response: { headers } }).headers["cross-origin-resource-policy"].value;
+    assert.equal(corp({ "content-type": { value: "video/mp4" } }), "cross-origin");
+    assert.equal(corp({ "content-type": { value: "Video/MP4; codecs=avc1" } }), "cross-origin");
+    assert.equal(corp({ "content-type": { value: "application/pdf" } }), "same-origin");
+    assert.equal(corp({ "content-type": { value: "video/quicktime" } }), "same-origin");
+    assert.equal(corp({}), "same-origin");
   });
   it("trusts exactly the given public key", () => {
     const key = one(dev, "AWS::CloudFront::PublicKey", "FileStorageSigningPublicKey");
@@ -344,7 +363,7 @@ describe("export worker and file processor Lambdas", () => {
     }
     assert.deepEqual([worker.MemorySize, worker.Timeout], [1024, 300]);
     assert.deepEqual([cleanup.MemorySize, cleanup.Timeout], [512, 300]);
-    assert.deepEqual([processor.MemorySize, processor.Timeout], [1024, 120]);
+    assert.deepEqual([processor.MemorySize, processor.Timeout], [2048, 120]);
   });
 
   it("the export Lambdas run in the isolated subnets with their own security group", () => {

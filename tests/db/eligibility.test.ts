@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { insertLegacyHours } from "./legacy-hours";
 import { TEST_DB, hasTestDatabase } from "./test-db";
 
 /**
@@ -12,17 +13,12 @@ import { TEST_DB, hasTestDatabase } from "./test-db";
  * also asserted explicitly, so agreement on a wrong answer would still fail.
  */
 describe.skipIf(!hasTestDatabase)("eligibility engine (real database)", () => {
-  type Assessment = import("@/server/training/assessments").Assessment;
   type Evaluation = import("@/server/training/eligibility").EligibilityEvaluation;
   let req: typeof import("@/server/training/requirements");
-  let asm: typeof import("@/server/training/assessments");
-  let att: typeof import("@/server/training/assessment-attempts");
+  let asr: typeof import("@/server/training/assessment-requests");
   let prog: typeof import("@/server/training/progress");
-  let hours: typeof import("@/server/training/hours");
   let comp: typeof import("@/server/training/completions");
   let enr: typeof import("@/server/training/enrollments");
-  let calc: typeof import("@/server/training/progress-calc");
-  let elig: typeof import("@/server/training/eligibility");
   let client: typeof import("@/server/db/client");
   let admin: pg.Client;
   let appPool: pg.Pool;
@@ -39,7 +35,6 @@ describe.skipIf(!hasTestDatabase)("eligibility engine (real database)", () => {
   const [P, P0, PB] = [randomUUID(), randomUUID(), randomUUID()];
   const [K, K0, KB] = [randomUUID(), randomUUID(), randomUUID()];
   const [C1, C2, M1, M2] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
-  const ONE = [{ name: "Only", maxPoints: 10 }];
   const q = (text: string, params: unknown[] = []) => admin.query(text, params);
 
   const actor = (who: string) => ({
@@ -142,37 +137,41 @@ describe.skipIf(!hasTestDatabase)("eligibility engine (real database)", () => {
     }
   };
   let today: string;
-  const log = (who: string, enrollmentId: string, minutes: number, category = "other") =>
-    hours.logHours(actor(who), enrollmentId, {
-      activityDate: today,
+  /** Stage 12.12: learners no longer log hours - an approved entry from before (history). */
+  const oldApprovedHours = (who: string, enrollmentId: string, minutes: number) =>
+    insertLegacyHours(q, {
+      orgId: A.id,
+      enrollmentId,
+      learnerId: people[who].id,
       minutes,
-      description: "Ward round",
-      category: category as "other",
+      activityDate: today,
+      category: "practical",
+      status: "approved",
     });
-  const approve = (entryId: string) => hours.reviewHours(actor("coord"), entryId, "approved", null);
-  const newAssessment = (): Promise<Assessment> =>
-    asm.createAssessment(actor("coord"), P, {
-      title: `Assessment ${randomUUID().slice(0, 8)}`,
-      passMark: 70,
-      maxAttempts: 6,
-      criteria: ONE,
+  /** The trainer's assessment through the real workflow: ask, questions, answers, marks (of 10). */
+  async function assess(enrollmentId: string, who: string, marks: number) {
+    const { id } = await asr.requestAssessment(actor(who), enrollmentId);
+    await asr.sendQuestions(actor("coord"), id, {
+      questions: [{ question: "Explain the procedure.", marks: 10 }],
+      passMarks: 7,
     });
-  const record = (enrollmentId: string, a: Assessment, points: number) =>
-    att.recordAttempt(actor("coord"), enrollmentId, a.id, {
-      scores: [{ criterionId: a.criteria[0].id, points }],
+    const question = (
+      await q("SELECT id FROM assessment_request_questions WHERE request_id = $1", [id])
+    ).rows[0].id as string;
+    await asr.submitAnswers(actor(who), id, [{ id: question, answer: "Secret learner answer" }]);
+    return asr.markAnswers(actor("coord"), id, {
+      marks: [{ id: question, marks }],
+      feedback: "Secret trainer feedback",
     });
+  }
 
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_DB.app;
     req = await import("@/server/training/requirements");
-    asm = await import("@/server/training/assessments");
-    att = await import("@/server/training/assessment-attempts");
+    asr = await import("@/server/training/assessment-requests");
     prog = await import("@/server/training/progress");
-    hours = await import("@/server/training/hours");
     comp = await import("@/server/training/completions");
     enr = await import("@/server/training/enrollments");
-    calc = await import("@/server/training/progress-calc");
-    elig = await import("@/server/training/eligibility");
     client = await import("@/server/db/client");
     admin = new pg.Client({ connectionString: TEST_DB.admin });
     await admin.connect();
@@ -216,9 +215,12 @@ describe.skipIf(!hasTestDatabase)("eligibility engine (real database)", () => {
          ($3,$5,'Org B program','active')`,
       [P, P0, PB, A.id, B.id],
     );
+    // Practical courses: these tests record completions by hand (drizzle/0043: only practical
+    // courses may be completed by hand; normal ones complete from their materials).
     await q(
-      `INSERT INTO courses (id, organization_id, program_id, name, position, status) VALUES
-         ($1,$3,$4,'Clinical foundations',0,'active'), ($2,$3,$4,'Pharmacology',1,'active')`,
+      `INSERT INTO courses (id, organization_id, program_id, name, position, status, is_practical)
+       VALUES ($1,$3,$4,'Clinical foundations',0,'active',true),
+              ($2,$3,$4,'Pharmacology',1,'active',true)`,
       [C1, C2, A.id, P],
     );
     await q(
@@ -321,10 +323,8 @@ describe.skipIf(!hasTestDatabase)("eligibility engine (real database)", () => {
     it("returns ids, kinds and numbers only - no names, notes, reasons or user ids", async () => {
       await clear();
       const e = await newLearner("priv");
-      const a = await newAssessment();
-      await req.addAssessmentRequirement(actor("coord"), P, a.id);
-      const t = await record(e, a, 9);
-      await att.voidAttempt(actor("coord"), t.id, "Secret void reason");
+      await req.addTrainerAssessmentRequirement(actor("coord"), P);
+      expect(await assess(e, "priv", 9)).toMatchObject({ passed: true });
       const rows = await raw("priv", A.id, e);
       expect(Object.keys(rows[0]).sort()).toEqual(
         [
@@ -344,91 +344,55 @@ describe.skipIf(!hasTestDatabase)("eligibility engine (real database)", () => {
         ].sort(),
       );
       const text = JSON.stringify(rows);
-      expect(text).not.toContain("Secret void reason");
+      expect(text).not.toMatch(/Secret|Explain the procedure/);
       expect(text).not.toContain(people.priv.id);
-      expect(text).not.toContain(a.title);
       await clear();
     });
   });
 
   // ------------------------------------------------------------ requirement types
-  describe("minimum approved hours (min_hours)", () => {
-    it("exact boundary in whole minutes; pending, rejected, withdrawn and revoked never count", async () => {
+  describe("training hours (retired in Stage 12.12)", () => {
+    it("hours requirements cannot be set; archived ones and old approved hours are ignored", async () => {
       await clear();
       const e = await newLearner("mh");
-      const r = await req.setMinimumHours(actor("coord"), P, 2); // 120 minutes
-      const ev = async () => itemOf(await evaluate(e, "mh"), r.id);
-
-      expect(await ev()).toMatchObject({ met: false, current: 0, required: 120 });
-      const a = await log("mh", e, 119);
-      expect(await ev()).toMatchObject({ met: false, current: 0 }); // pending
-      await approve(a.id);
-      expect(await ev()).toMatchObject({ met: false, current: 119 }); // one minute below
-      const rejected = await log("mh", e, 30);
-      await hours.reviewHours(actor("coord"), rejected.id, "rejected", "Duplicate");
-      const withdrawn = await log("mh", e, 30);
-      await hours.withdrawMyHours(actor("mh"), withdrawn.id);
-      await log("mh", e, 45); // left pending
-      expect(await ev()).toMatchObject({ met: false, current: 119 });
-      const b = await log("mh", e, 1);
-      await approve(b.id);
-      const exact = await evaluate(e, "mh");
-      expect(itemOf(exact, r.id)).toMatchObject({ met: true, current: 120, required: 120 });
-      expect(exact).toMatchObject({ eligible: true, reason: "eligible", status: "active" });
-      await hours.revokeApproval(actor("coord"), b.id, "Logged twice");
-      expect(await ev()).toMatchObject({ met: false, current: 119 });
-      expect((await evaluate(e, "mh")).eligible).toBe(false);
+      expect(req).not.toHaveProperty("setMinimumHours");
+      expect(req).not.toHaveProperty("setCategoryHours");
+      // An hours requirement archived by migration 0042 (history only).
+      await q("BEGIN");
+      await q("SET LOCAL session_replication_role = replica");
+      await q(
+        "INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes, status) VALUES ($1,$2,'min_hours',60,'archived')",
+        [A.id, P],
+      );
+      await q("COMMIT");
+      await oldApprovedHours("mh", e, 600);
+      const rc = await req.addCourseRequirement(actor("coord"), P, C1);
+      const ev = await evaluate(e, "mh");
+      expect(ev.items.map((i) => i.requirementId)).toEqual([rc.id]);
+      expect(ev).toMatchObject({ eligible: false, reason: "requirements_not_met" });
+      await comp.recordCompletion(actor("coord"), e, { kind: "course", courseId: C1 });
+      expect(await evaluate(e, "mh")).toMatchObject({ eligible: true, reason: "eligible" });
       await clear();
     });
   });
 
-  describe("approved hours by category (category_hours)", () => {
-    it("only that category, approved, of this learner's enrollment", async () => {
-      await clear();
-      const e = await newLearner("ch");
-      const other = await newLearner("ch2");
-      const r = await req.setCategoryHours(actor("coord"), P, "practical", 1); // 60 minutes
-      const ev = async () => itemOf(await evaluate(e, "ch"), r.id);
-
-      await approve((await log("ch", e, 300, "classroom")).id); // another category
-      await approve((await log("ch2", other, 300, "practical")).id); // another learner
-      expect(await ev()).toMatchObject({ met: false, current: 0, required: 60 });
-      await approve((await log("ch", e, 59, "practical")).id);
-      expect(await ev()).toMatchObject({ met: false, current: 59 });
-      const last = await log("ch", e, 1, "practical");
-      expect(await ev()).toMatchObject({ met: false, current: 59 }); // pending
-      await approve(last.id);
-      expect(await ev()).toMatchObject({ met: true, current: 60 });
-      await hours.revokeApproval(actor("coord"), last.id, "Wrong category");
-      expect(await ev()).toMatchObject({ met: false, current: 59 });
-      expect(itemOf(await evaluate(other, "ch2"), r.id)).toMatchObject({ met: true, current: 300 });
-      await clear();
-    });
-  });
-
-  describe("assessment pass (pass_assessment)", () => {
-    it("none, failed, passed, voided, passed again; other learners and enrollments never count", async () => {
+  describe("the trainer's assessment (pass_assessment without an assessment)", () => {
+    it("none, failed, passed; other learners and enrollments never count", async () => {
       await clear();
       const e = await newLearner("pa");
       const other = await newLearner("pa2");
-      const a = await newAssessment();
-      const r = await req.addAssessmentRequirement(actor("coord"), P, a.id);
+      const r = await req.addTrainerAssessmentRequirement(actor("coord"), P);
       const ev = async (enrollmentId = e, who = "pa") =>
         itemOf(await evaluate(enrollmentId, who), r.id);
 
-      expect(await ev()).toMatchObject({ met: false, current: 0, required: 1, assessmentId: a.id });
-      await record(e, a, 6); // 60%: fail
+      expect(await ev()).toMatchObject({ met: false, current: 0, required: 1, assessmentId: null });
+      expect(await assess(e, "pa", 6)).toMatchObject({ passed: false });
       expect((await ev()).met).toBe(false);
-      await record(other, a, 10); // another learner passes
+      await assess(other, "pa2", 10); // another learner passes
       expect((await ev()).met).toBe(false);
       expect((await ev(other, "pa2")).met).toBe(true);
-      const pass = await record(e, a, 7); // exactly the 70% pass mark
-      expect(pass.passed).toBe(true);
+      expect(await assess(e, "pa", 7)).toMatchObject({ passed: true }); // exactly the pass marks
       expect(await ev()).toMatchObject({ met: true, current: 1 });
-      await att.voidAttempt(actor("coord"), pass.id, "Recorded in error");
-      expect((await ev()).met).toBe(false);
-      await record(e, a, 8); // a later valid pass
-      expect((await ev()).met).toBe(true);
       // The same learner's enrollment in another cohort of the same program: not met there.
       const k2 = randomUUID();
       await q(
@@ -495,101 +459,13 @@ describe.skipIf(!hasTestDatabase)("eligibility engine (real database)", () => {
     });
   });
 
-  describe("minimum programme duration (minimum_programme_duration)", () => {
-    it("loaders: below and above, from the enrollment date and the database clock", async () => {
-      await clear();
-      const e = await newLearner("du");
-      const r = await req.setMinimumDuration(actor("coord"), P, 30);
-      const backdate = async (interval: string) => {
-        await q("BEGIN");
-        await q("SET LOCAL session_replication_role = replica");
-        await q("UPDATE enrollments SET created_at = now() - $2::interval WHERE id = $1", [
-          e,
-          interval,
-        ]);
-        await q("COMMIT");
-      };
-      await backdate("29 days 23 hours 59 minutes");
-      expect(itemOf(await evaluate(e, "du"), r.id)).toMatchObject({
-        met: false,
-        required: 30 * calc.DAY_MS,
-      });
-      await backdate("30 days 1 second");
-      const met = itemOf(await evaluate(e, "du"), r.id);
-      expect(met.met).toBe(true);
-      expect(met.current).toBeGreaterThanOrEqual(30 * calc.DAY_MS + 1000);
-      await clear();
-    });
-
-    it("exact boundary: the database and the explanation agree at every offset (same transaction)", async () => {
-      await clear();
-      const e = await newLearner("db");
-      const r = await req.setMinimumDuration(actor("coord"), P, 30);
-      const results: [string, boolean, boolean][] = [];
-      for (const offset of [
-        "0",
-        "-1 second",
-        "-1 millisecond",
-        "-500 microseconds",
-        "-1 microsecond",
-        "1 microsecond",
-        "1 millisecond",
-        "1 second",
-      ]) {
-        await q("BEGIN");
-        try {
-          await q(
-            "SELECT set_config('app.user_id', $1, true), set_config('app.org_id', $2, true)",
-            [people.coord.id, A.id],
-          );
-          await q("SET LOCAL session_replication_role = replica");
-          // created_at = now() - 720 h - offset: offset 0 is EXACTLY the boundary.
-          const { rows } = await q(
-            `UPDATE enrollments SET created_at = now() - interval '720 hours' - $2::interval
-              WHERE id = $1 RETURNING created_at, now() AS now`,
-            [e, offset],
-          );
-          const db = (await q("SELECT * FROM app.evaluate_eligibility($1, $2)", [A.id, e])).rows;
-          const item = elig.toEvaluation(db)!.items.find((i) => i.requirementId === r.id)!;
-          const ts = calc.calculateProgress(
-            [
-              {
-                id: r.id,
-                kind: "minimum_programme_duration",
-                minMinutes: null,
-                course: null,
-                module: null,
-                minDays: 30,
-              },
-            ],
-            0,
-            [],
-            { enrolledAt: rows[0].created_at, now: rows[0].now },
-          ).items[0];
-          expect(ts.met, offset).toBe(item.met);
-          expect(ts.elapsedMs, offset).toBe(item.current);
-          results.push([offset, item.met, ts.met]);
-        } finally {
-          await q("ROLLBACK");
-        }
-      }
-      const met = Object.fromEntries(results.map(([o, m]) => [o, m]));
-      expect(met["0"]).toBe(true); // exactly at the boundary
-      expect(met["1 second"]).toBe(true);
-      expect(met["1 millisecond"]).toBe(true);
-      expect(met["-1 second"]).toBe(false); // one second below
-      expect(met["-1 millisecond"]).toBe(false);
-      await clear();
-    });
-  });
-
   // ------------------------------------------------------------- enrollment status
   describe("enrollment status", () => {
     it("withdrawn after every requirement is met: never eligible; completed: still eligible", async () => {
       await clear();
-      const r = await req.setMinimumHours(actor("coord"), P, 1);
+      const r = await req.addCourseRequirement(actor("coord"), P, C1);
       const w = await newLearner("wd");
-      await approve((await log("wd", w, 60)).id);
+      await comp.recordCompletion(actor("coord"), w, { kind: "course", courseId: C1 });
       expect(await evaluate(w, "wd")).toMatchObject({ eligible: true, reason: "eligible" });
       await enr.withdrawEnrollment(actor("coord"), w, {});
       const after = await evaluate(w, "wd");
@@ -597,7 +473,7 @@ describe.skipIf(!hasTestDatabase)("eligibility engine (real database)", () => {
       expect(itemOf(after, r.id).met).toBe(true); // the requirement itself is still met
 
       const c = await newLearner("cp");
-      await approve((await log("cp", c, 60)).id);
+      await comp.recordCompletion(actor("coord"), c, { kind: "course", courseId: C1 });
       await enr.completeEnrollment(actor("coord"), c);
       expect(await evaluate(c, "cp")).toMatchObject({
         status: "completed",
@@ -635,7 +511,7 @@ describe.skipIf(!hasTestDatabase)("eligibility engine (real database)", () => {
         items: [],
       });
       // Removed requirements do not count either.
-      const r = await req.setMinimumHours(actor("coord"), P0, 1);
+      const r = await req.addTrainerAssessmentRequirement(actor("coord"), P0);
       expect((await evaluate(e, "none")).items).toHaveLength(1);
       await req.removeRequirement(actor("coord"), r.id);
       expect(await evaluate(e, "none")).toMatchObject({ reason: "no_requirements" });
@@ -660,50 +536,33 @@ describe.skipIf(!hasTestDatabase)("eligibility engine (real database)", () => {
   });
 
   // ------------------------------------------------------------- combined
-  describe("all six requirement types together", () => {
-    it("eligible only when every one is met; one revoked approval makes it not eligible", async () => {
+  describe("all three requirement types together", () => {
+    it("eligible only when every one is met; one revoked completion makes it not eligible", async () => {
       await clear();
       const e = await newLearner("all");
-      const a = await newAssessment();
-      await req.setMinimumHours(actor("coord"), P, 1);
-      await req.setCategoryHours(actor("coord"), P, "practical", 0.5);
-      await req.addAssessmentRequirement(actor("coord"), P, a.id);
+      await req.addTrainerAssessmentRequirement(actor("coord"), P);
       await req.addCourseRequirement(actor("coord"), P, C1);
       await req.addModuleRequirement(actor("coord"), P, M1);
-      await req.setMinimumDuration(actor("coord"), P, 10);
-      await q("BEGIN");
-      await q("SET LOCAL session_replication_role = replica");
-      await q("UPDATE enrollments SET created_at = now() - interval '11 days' WHERE id = $1", [e]);
-      await q("COMMIT");
 
       let ev = await evaluate(e, "all");
-      expect(ev.items.map((i) => i.kind)).toEqual([
-        "min_hours",
-        "category_hours",
-        "minimum_programme_duration",
-        "course",
-        "module",
-        "pass_assessment",
-      ]);
-      expect(ev.items.map((i) => i.met)).toEqual([false, false, true, false, false, false]);
+      expect(ev.items.map((i) => i.kind)).toEqual(["course", "module", "pass_assessment"]);
+      expect(ev.items.map((i) => i.met)).toEqual([false, false, false]);
       expect(ev).toMatchObject({ eligible: false, reason: "requirements_not_met" });
 
-      const practical = await log("all", e, 30, "practical");
-      await approve(practical.id);
-      await approve((await log("all", e, 30, "classroom")).id);
-      await record(e, a, 9);
-      await comp.recordCompletion(actor("coord"), e, { kind: "course", courseId: C1 });
+      // The courses first: the learner can only ask for the assessment after them.
+      const course = await comp.recordCompletion(actor("coord"), e, {
+        kind: "course",
+        courseId: C1,
+      });
       await comp.recordCompletion(actor("coord"), e, { kind: "module", moduleId: M1 });
+      await assess(e, "all", 9);
       ev = await evaluate(e, "all");
       expect(ev.items.every((i) => i.met)).toBe(true);
       expect(ev).toMatchObject({ eligible: true, reason: "eligible" });
 
-      await hours.revokeApproval(actor("coord"), practical.id, "Not supervised");
+      await comp.revokeCompletion(actor("coord"), course.id);
       ev = await evaluate(e, "all");
-      expect(ev.items.filter((i) => !i.met).map((i) => i.kind)).toEqual([
-        "min_hours",
-        "category_hours",
-      ]);
+      expect(ev.items.filter((i) => !i.met).map((i) => i.kind)).toEqual(["course"]);
       expect(ev).toMatchObject({ eligible: false, reason: "requirements_not_met" });
       await clear();
     });

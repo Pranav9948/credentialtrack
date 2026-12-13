@@ -14,14 +14,12 @@ import {
   certificateQuerySchema,
   cohortQuerySchema,
   completionQuerySchema,
-  hoursEntryQuerySchema,
-  hoursSummaryQuerySchema,
   learnerQuerySchema,
   toCount,
 } from "@/server/training/reports";
 
 /**
- * CSV exports of the five staff reports (Stage 12.5, design §5, §10, §19).
+ * CSV exports of the four staff reports (Stage 12.5, design §5, §10, §19).
  *
  * The data comes from the SAME trusted functions and the SAME SQL as the dashboard and the API
  * (REPORT_SQL in src/server/training/reports.ts) - this module only turns rows into CSV cells.
@@ -34,14 +32,7 @@ import {
  * learner who is no longer a member is "(former member)" (as on the dashboard).
  */
 
-export const CSV_REPORT_TYPES = [
-  "completion",
-  "cohorts",
-  "learners",
-  "hours_summary",
-  "hours_entries",
-  "certificates",
-] as const;
+export const CSV_REPORT_TYPES = ["completion", "cohorts", "learners", "certificates"] as const;
 export type CsvReportType = (typeof CSV_REPORT_TYPES)[number];
 
 export function isCsvReportType(v: unknown): v is CsvReportType {
@@ -139,7 +130,6 @@ export const CSV_REPORTS: Record<CsvReportType, Definition> = {
       col("withdrawn_learners", (r) => num(r.withdrawn_learners)),
       col("requirements_total", (r) => num(r.requirements_total)),
       col("avg_requirements_met", (r) => num(r.avg_requirements_met)),
-      col("approved_minutes_total", (r) => num(r.approved_minutes_total)),
       col("assessments_required", (r) => num(r.assessments_required)),
       col("assessment_passes", (r) => num(r.assessment_passes)),
       col("eligible_learners", (r) => num(r.eligible_learners)),
@@ -164,9 +154,6 @@ export const CSV_REPORTS: Record<CsvReportType, Definition> = {
       col("completed_on", (r) => day(r.completed_on)),
       col("withdrawn_on", (r) => day(r.withdrawn_on)),
       col("withdrawal_reason", (r) => text(r.withdrawal_reason)),
-      col("required_minutes", (r) => num(r.required_minutes)),
-      col("approved_minutes", (r) => num(r.approved_minutes)),
-      col("pending_minutes", (r) => num(r.pending_minutes)),
       col("requirements_met", (r) => num(r.requirements_met)),
       col("requirements_total", (r) => num(r.requirements_total)),
       col("assessments_passed", (r) => num(r.assessments_passed)),
@@ -176,43 +163,6 @@ export const CSV_REPORTS: Record<CsvReportType, Definition> = {
       col("certificate_number", (r) => text(r.certificate_number)),
       col("certificate_status", (r) => text(r.certificate_status ?? "none")),
       col("certificate_expires_on", (r) => day(r.certificate_expires_on)),
-    ],
-  },
-  hours_summary: {
-    schema: hoursSummaryQuerySchema,
-    paged: true,
-    sql: REPORT_SQL.hoursSummary as Definition["sql"],
-    columns: [
-      ...learnerColumns,
-      col("category", (r) => text(r.category)),
-      col("submitted_minutes", (r) => num(r.submitted_minutes)),
-      col("approved_minutes", (r) => num(r.approved_minutes)),
-      col("pending_minutes", (r) => num(r.pending_minutes)),
-      col("rejected_minutes", (r) => num(r.rejected_minutes)),
-      col("revoked_minutes", (r) => num(r.revoked_minutes)),
-    ],
-  },
-  hours_entries: {
-    schema: hoursEntryQuerySchema,
-    paged: true,
-    sql: REPORT_SQL.hoursEntries as Definition["sql"],
-    columns: [
-      ...learnerColumns,
-      col("activity_date", (r) => day(r.activity_date)),
-      col("category", (r) => text(r.category)),
-      col("minutes", (r) => num(r.minutes)),
-      col("status", (r) => text(r.status)),
-      col("submitted_at", (r) => instant(r.submitted_at)),
-      col("reviewed_at", (r) => instant(r.reviewed_at)),
-      // Reviewed, but the reviewer is no longer a member -> "(former member)" (design §5D).
-      col("reviewer_name", (r) =>
-        r.reviewer_name != null
-          ? String(r.reviewer_name)
-          : r.reviewed_at != null
-            ? FORMER_MEMBER
-            : null,
-      ),
-      col("revoked_at", (r) => instant(r.revoked_at)),
     ],
   },
   certificates: {

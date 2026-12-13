@@ -6,7 +6,6 @@ import {
   COHORT_STATUS_LABELS,
   ELIGIBILITY_LABELS,
   ENROLLMENT_STATUS_LABELS,
-  HOUR_STATUS_LABELS,
   LEARNER_CERTIFICATE_LABELS,
   WITHDRAWAL_REASON_LABELS,
   activeFilters,
@@ -15,8 +14,6 @@ import {
   percentText,
   type ReportScreen,
 } from "@/app/org/[slug]/_training/report-format";
-import { formatMinutes } from "@/app/org/[slug]/_training/format";
-import { HOUR_CATEGORY_LABELS } from "@/app/org/[slug]/_training/hours-format";
 import { ExportBuildError, type BuiltFile } from "@/lib/report-exports/worker";
 import { toCount } from "@/server/training/reports";
 import {
@@ -74,10 +71,6 @@ const int: (key: string) => Show = (key) => (r) => {
   const n = numberOf(r[key]);
   return n === null ? "—" : String(n);
 };
-const minutes: (key: string) => Show = (key) => (r) => {
-  const n = numberOf(r[key]);
-  return n === null ? "—" : formatMinutes(n);
-};
 const label =
   (key: string, labels: Record<string, string>, empty = ""): Show =>
   (r) => {
@@ -111,7 +104,6 @@ const NUMBER_SAMPLE = "CT-0000-WWWW-WWWW";
 const d = (heading: string, weight: number, key: string) =>
   c(heading, weight, date(key), undefined, DATE_SAMPLE);
 const n = (heading: string, key: string, weight = 1.1) => c(heading, weight, int(key), "right");
-const m = (heading: string, key: string, weight = 1.2) => c(heading, weight, minutes(key), "right");
 
 const learnerColumns = [
   c("Learner", 2.6, person("learner_name")),
@@ -149,7 +141,7 @@ export const PDF_REPORTS: Record<CsvReportType, PdfReport> = {
   },
   cohorts: {
     title: "Cohort report",
-    // 18 columns (design §5B): their headings need more than A4 width (measured) - A3 landscape.
+    // 17 columns (design §5B): their headings need more than A4 width (measured) - A3 landscape.
     page: A3_LANDSCAPE,
     screen: "cohorts",
     columns: [
@@ -169,7 +161,6 @@ export const PDF_REPORTS: Record<CsvReportType, PdfReport> = {
         (r) => averageText(numberOf(r.avg_requirements_met)),
         "right",
       ),
-      m("Approved hours", "approved_minutes_total", 1.4),
       n("Assessments required", "assessments_required", 1.3),
       n("Assessment passes", "assessment_passes", 1.3),
       n("Eligible learners", "eligible_learners", 1.2),
@@ -180,7 +171,7 @@ export const PDF_REPORTS: Record<CsvReportType, PdfReport> = {
   },
   learners: {
     title: "Learner progress report",
-    // 21 columns (design §5C): A3 landscape keeps them readable without shrinking the text.
+    // 18 columns (design §5C): A3 landscape keeps them readable without shrinking the text.
     page: A3_LANDSCAPE,
     screen: "learners",
     columns: [
@@ -190,9 +181,6 @@ export const PDF_REPORTS: Record<CsvReportType, PdfReport> = {
       d("Completed", 1.5, "completed_on"),
       d("Withdrawn", 1.5, "withdrawn_on"),
       c("Withdrawal reason", 1.9, label("withdrawal_reason", WITHDRAWAL_REASON_LABELS)),
-      m("Required hours", "required_minutes"),
-      m("Approved hours", "approved_minutes"),
-      m("Pending review", "pending_minutes"),
       n("Requirements met", "requirements_met", 1.3),
       n("Requirements", "requirements_total", 1.4),
       n("Assessments passed", "assessments_passed", 1.3),
@@ -206,43 +194,6 @@ export const PDF_REPORTS: Record<CsvReportType, PdfReport> = {
         label("certificate_status", LEARNER_CERTIFICATE_LABELS, LEARNER_CERTIFICATE_LABELS.none),
       ),
       d("Certificate expires", 1.5, "certificate_expires_on"),
-    ],
-  },
-  hours_summary: {
-    title: "Training hours report - summary by learner and category",
-    page: A4_LANDSCAPE,
-    screen: "hours",
-    columns: [
-      ...learnerColumns,
-      c("Category", 2, label("category", HOUR_CATEGORY_LABELS)),
-      m("Submitted (not withdrawn)", "submitted_minutes", 1.5),
-      m("Approved", "approved_minutes"),
-      m("Pending review", "pending_minutes"),
-      m("Rejected", "rejected_minutes"),
-      m("Approval revoked", "revoked_minutes"),
-    ],
-  },
-  hours_entries: {
-    title: "Training hours report - individual entries",
-    page: A4_LANDSCAPE,
-    screen: "hours-entries",
-    columns: [
-      ...learnerColumns,
-      d("Activity date", 1.5, "activity_date"),
-      c("Category", 1.9, label("category", HOUR_CATEGORY_LABELS)),
-      m("Time", "minutes", 1.1),
-      c("Status", 1.5, label("status", HOUR_STATUS_LABELS)),
-      d("Submitted", 1.5, "submitted_at"),
-      d("Reviewed", 1.5, "reviewed_at"),
-      // Reviewed, but the reviewer is no longer a member -> "Former member" (design §5D).
-      c("Reviewer", 2, (r) =>
-        r.reviewer_name != null
-          ? String(r.reviewer_name)
-          : r.reviewed_at != null
-            ? learnerLabel(null)
-            : "",
-      ),
-      d("Approval revoked", 1.5, "revoked_at"),
     ],
   },
   certificates: {

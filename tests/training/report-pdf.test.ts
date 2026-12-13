@@ -62,7 +62,7 @@ const header = {
 const COLUMNS = [
   { heading: "Learner", weight: 3 },
   { heading: "Program", weight: 3 },
-  { heading: "Approved hours", weight: 1.2, align: "right" as const },
+  { heading: "Score", weight: 1.2, align: "right" as const },
 ];
 
 let helvetica: PDFFont;
@@ -102,7 +102,7 @@ const learnerRows = (count: number) =>
   Array.from({ length: count }, (_, i) => [
     `Learner ${String(i + 1).padStart(3, "0")}`,
     "Alpha",
-    "10h",
+    "80%",
   ]);
 
 // =================================================================== the document
@@ -122,8 +122,8 @@ describe("ReportPdfWriter (the table document)", () => {
       "Generated 2026-12-07 14:05 UTC",
       "Filters: Enrollment status: Active",
     ]);
-    expect(s).toEqual(expect.arrayContaining(["Learner", "Program", "Approved hours"]));
-    expect(s).toEqual(expect.arrayContaining(["Learner 001", "Learner 003", "10h"]));
+    expect(s).toEqual(expect.arrayContaining(["Learner", "Program", "Score"]));
+    expect(s).toEqual(expect.arrayContaining(["Learner 001", "Learner 003", "80%"]));
     expect(s.slice(-2)).toEqual([
       "CredentialTrack - Generated 2026-12-07 14:05 UTC",
       "Page 1 of 1",
@@ -143,7 +143,7 @@ describe("ReportPdfWriter (the table document)", () => {
     const seen: string[] = [];
     pages.forEach((p, i) => {
       // The column headings at the top of the table on every page.
-      for (const h of ["Learner", "Program", "Approved hours"]) expect(p.strings, h).toContain(h);
+      for (const h of ["Learner", "Program", "Score"]) expect(p.strings, h).toContain(h);
       expect(p.strings.at(-1)).toBe(`Page ${i + 1} of ${pages.length}`);
       expect(p.strings).toContain("CredentialTrack - Generated 2026-12-07 14:05 UTC");
       if (i > 0) {
@@ -166,7 +166,7 @@ describe("ReportPdfWriter (the table document)", () => {
     const { bytes } = await tableDoc([[long, program, "1h 30m"]]);
     const [page] = await pdfPages(bytes);
     expectInsidePage(page);
-    const body = page.items.slice(page.strings.indexOf("Approved hours") + 1, -2);
+    const body = page.items.slice(page.strings.indexOf("Score") + 1, -2);
     const learner = body.filter((i) => i.x < 60);
     expect(learner.length).toBeGreaterThan(1); // wrapped onto several lines
     // Read back in order, the lines give the whole value (only spaces/cuts differ).
@@ -333,7 +333,7 @@ describe("PDF report columns (design §5, the dashboard's wording)", () => {
     }
   });
 
-  it("display text: hours, percentages, averages, labels, dates, empty values", () => {
+  it("display text: percentages, averages, labels, dates, empty values (no hours)", () => {
     const learner = pdf.pdfValues("learners", {
       learner_name: null,
       learner_email: "x@y.test",
@@ -344,9 +344,6 @@ describe("PDF report columns (design §5, the dashboard's wording)", () => {
       completed_on: null,
       withdrawn_on: "2026-03-01",
       withdrawal_reason: "cohort_cancelled",
-      required_minutes: null,
-      approved_minutes: 90,
-      pending_minutes: 600,
       requirements_met: 1,
       requirements_total: 3,
       assessments_passed: 0,
@@ -367,9 +364,6 @@ describe("PDF report columns (design §5, the dashboard's wording)", () => {
       "",
       "2026-03-01",
       "Cohort cancelled",
-      "—",
-      "1h 30m",
-      "10h",
       "1",
       "3",
       "0",
@@ -391,29 +385,11 @@ describe("PDF report columns (design §5, the dashboard's wording)", () => {
     expect(pdf.pdfValues("completion", { completion_percent: null }).at(-1)).toBe("—");
     const cohort = pdf.pdfValues("cohorts", {
       avg_requirements_met: "1.25",
-      approved_minutes_total: 125,
     });
     expect(cohort[10]).toBe("1.3");
-    expect(cohort[11]).toBe("2h 5m");
-    const entry = pdf.pdfValues("hours_entries", {
-      learner_name: "A",
-      status: "submitted",
-      category: "supervised_placement",
-      minutes: 45,
-      submitted_at: new Date("2026-03-02T23:30:00Z"),
-      reviewed_at: "2026-03-05T12:00:00Z",
-      reviewer_name: null,
-    });
-    expect(entry.slice(4)).toEqual([
-      "",
-      "Supervised placement",
-      "45m",
-      "Pending review",
-      "2026-03-02",
-      "2026-03-05",
-      "Former member",
-      "",
-    ]);
+    for (const type of ["cohorts", "learners"] as const) {
+      expect(pdf.pdfHeadings(type).filter((h) => /hour|pending review/i.test(h))).toEqual([]);
+    }
     const cert = pdf.pdfValues("certificates", { status: "expiring_30", days_remaining: null });
     expect(cert[7]).toBe("—");
     expect(cert[8]).toBe("Expiring within 30 days");
@@ -442,7 +418,6 @@ describe("buildPdfExport (the shared page-by-page read)", () => {
     cohort_name: "Spring",
     enrollment_status: "active",
     enrolled_on: "2026-01-01",
-    approved_minutes: 600,
     eligibility_status: "eligible",
     certificate_status: "valid",
     total_count: total,
@@ -486,7 +461,7 @@ describe("buildPdfExport (the shared page-by-page read)", () => {
       expectInsidePage(p);
     }
     const text = pages.map((p) => p.text).join("\n");
-    expect(text).toContain("10h");
+    expect(text).not.toMatch(/\bhours?\b/i);
     expect(text).toContain("Eligible");
     expect(text).toContain("Valid");
     expect(text).not.toContain(USER);
@@ -540,16 +515,16 @@ describe("buildPdfExport (the shared page-by-page read)", () => {
 
   it("the filter line uses names and never the search text", async () => {
     respond = () => [];
-    const params = csv.exportParameters("hours_entries", {
+    const params = csv.exportParameters("learners", {
       program: PROGRAM,
       learner: "Zoë Private",
-      status: "approved",
+      eligibility: "eligible",
     });
     const text = await pdfText(
-      (await pdf.buildPdfExport(coord, "hours_entries", params, { now })).bytes,
+      (await pdf.buildPdfExport(coord, "learners", params, { now })).bytes,
     );
     expect(text).toContain(
-      "Filters: Program: Alpha; Learner: search applied; Approval status: Approved",
+      "Filters: Program: Alpha; Learner: search applied; Eligibility: Eligible",
     );
     expect(text).not.toContain("Zoë Private");
     expect(text).not.toContain(PROGRAM);

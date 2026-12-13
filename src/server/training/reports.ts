@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { OrgAccess } from "@/server/authz/org-access";
 import { hasPermission } from "@/server/authz/permissions";
 import { withDbContext } from "@/server/db/context";
-import { COHORT_STATUSES, HOUR_CATEGORIES } from "@/server/db/schema";
+import { COHORT_STATUSES } from "@/server/db/schema";
 import {
   AppError,
   ForbiddenError,
@@ -24,13 +24,13 @@ import { dbContext, idParam, type OrgActor } from "./common";
 import { dateRangeError } from "@/lib/date-range";
 
 /**
- * Reporting dashboard (Stage 12.3): the five staff reports and the learner's own report.
+ * Reporting dashboard (Stage 12.3): the four staff reports and the learner's own report.
  *
  * PostgreSQL does ALL the work (drizzle/0035_report_functions.sql): it checks the role and the
  * organization again, filters, sorts, counts, pages and decides eligibility. This module only
  * validates the input (Zod - strict for a future API, lenient for the pages), calls ONE function
  * per request and maps the rows. It never reads the underlying tables for report data and never
- * calculates eligibility, hours or certificate states itself.
+ * calculates eligibility or certificate states itself.
  *
  * Calendar dates (DATE columns) are selected as text (`::text`): the pg driver would otherwise
  * turn them into a local-time JavaScript Date and shift the day in timezones west of UTC (or
@@ -40,11 +40,8 @@ type Actor = OrgActor & { role: OrgAccess["role"] };
 
 // ------------------------------------------------------------------------------- constants
 
-export const REPORT_KINDS = ["completion", "cohorts", "learners", "hours", "certificates"] as const;
+export const REPORT_KINDS = ["completion", "cohorts", "learners", "certificates"] as const;
 export type ReportKind = (typeof REPORT_KINDS)[number];
-
-export const HOURS_VIEWS = ["summary", "entries"] as const;
-export type HoursView = (typeof HOURS_VIEWS)[number];
 
 export const COHORT_STATUS_FILTERS = ["all", ...COHORT_STATUSES] as const;
 export const COHORT_SORTS = ["start_desc", "name_asc", "program_asc"] as const;
@@ -69,17 +66,6 @@ export const LEARNER_SORTS = [
   "enrolled_desc",
   "eligibility_asc",
 ] as const;
-export const HOUR_CATEGORY_FILTERS = ["all", ...HOUR_CATEGORIES] as const;
-export const HOURS_SUMMARY_SORTS = ["learner_asc", "program_asc", "approved_desc"] as const;
-export const HOUR_STATUS_FILTERS = [
-  "all",
-  "submitted",
-  "approved",
-  "rejected",
-  "withdrawn",
-  "revoked",
-] as const;
-export const HOURS_ENTRY_SORTS = ["activity_desc", "submitted_desc", "learner_asc"] as const;
 export const CERTIFICATE_STATUS_FILTERS = REGISTER_STATUSES;
 export const CERTIFICATE_SORTS = REGISTER_SORTS;
 
@@ -155,33 +141,6 @@ export const learnerFields = {
   pageSize,
 };
 
-/** Report D, summary view: minutes per enrollment and category. */
-export const hoursSummaryFields = {
-  program: optionalId,
-  cohort: optionalId,
-  learner,
-  category: choice(HOUR_CATEGORY_FILTERS, "Unknown category."),
-  sort: choice(HOURS_SUMMARY_SORTS, "Unknown sort order."),
-  page,
-  pageSize,
-};
-
-/** Report D, entries view: one row per hour entry. */
-export const hoursEntryFields = {
-  program: optionalId,
-  cohort: optionalId,
-  learner,
-  category: choice(HOUR_CATEGORY_FILTERS, "Unknown category."),
-  status: choice(HOUR_STATUS_FILTERS, "Unknown approval status."),
-  submittedFrom: optionalDate,
-  submittedTo: optionalDate,
-  approvedFrom: optionalDate,
-  approvedTo: optionalDate,
-  sort: choice(HOURS_ENTRY_SORTS, "Unknown sort order."),
-  page,
-  pageSize,
-};
-
 /** Report E: certificates (the Stage 11.10 register's filters). */
 export const certificateFields = {
   status: choice(CERTIFICATE_STATUS_FILTERS, "Unknown status."),
@@ -198,14 +157,10 @@ export const certificateFields = {
 };
 
 /**
- * The report date ranges covered by the 10-year limit (design §6): hour entries (submitted,
- * approved) and certificates (issued, expires). The rule itself is in src/lib/date-range.ts.
+ * The report date ranges covered by the 10-year limit (design §6): certificates (issued,
+ * expires). The rule itself is in src/lib/date-range.ts.
  */
 type Ranges = readonly (readonly [from: string, to: string, name: string])[];
-export const ENTRY_RANGES: Ranges = [
-  ["submittedFrom", "submittedTo", "submission"],
-  ["approvedFrom", "approvedTo", "approval"],
-];
 export const CERTIFICATE_RANGES: Ranges = [
   ["issuedFrom", "issuedTo", "issue"],
   ["expiresFrom", "expiresTo", "expiry"],
@@ -237,15 +192,11 @@ function strictSchema<F extends Fields>(fields: F, ranges: Ranges = []) {
 export const completionQuerySchema = strictSchema(completionFields);
 export const cohortQuerySchema = strictSchema(cohortFields);
 export const learnerQuerySchema = strictSchema(learnerFields);
-export const hoursSummaryQuerySchema = strictSchema(hoursSummaryFields);
-export const hoursEntryQuerySchema = strictSchema(hoursEntryFields, ENTRY_RANGES);
 export const certificateQuerySchema = strictSchema(certificateFields, CERTIFICATE_RANGES);
 
 export type CompletionQuery = z.output<typeof completionQuerySchema>;
 export type CohortQuery = z.output<typeof cohortQuerySchema>;
 export type LearnerQuery = z.output<typeof learnerQuerySchema>;
-export type HoursSummaryQuery = z.output<typeof hoursSummaryQuerySchema>;
-export type HoursEntryQuery = z.output<typeof hoursEntryQuerySchema>;
 export type CertificateQuery = z.output<typeof certificateQuerySchema>;
 
 export interface Parsed<Q> {
@@ -302,10 +253,6 @@ export const parseCompletionQuery = (raw: Raw): Parsed<CompletionQuery> =>
 export const parseCohortQuery = (raw: Raw): Parsed<CohortQuery> => parseLenient(cohortFields, raw);
 export const parseLearnerQuery = (raw: Raw): Parsed<LearnerQuery> =>
   parseLenient(learnerFields, raw);
-export const parseHoursSummaryQuery = (raw: Raw): Parsed<HoursSummaryQuery> =>
-  parseLenient(hoursSummaryFields, raw);
-export const parseHoursEntryQuery = (raw: Raw): Parsed<HoursEntryQuery> =>
-  parseLenient(hoursEntryFields, raw, ENTRY_RANGES);
 export const parseCertificateQuery = (raw: Raw): Parsed<CertificateQuery> =>
   parseLenient(certificateFields, raw, CERTIFICATE_RANGES);
 
@@ -314,48 +261,6 @@ export function parseReportKind(v: unknown): ReportKind {
   const s = Array.isArray(v) ? v[0] : v;
   return (REPORT_KINDS as readonly unknown[]).includes(s) ? (s as ReportKind) : "completion";
 }
-
-/** Which hours view a page address asks for (unknown -> summary). */
-export function parseHoursView(v: unknown): HoursView {
-  const s = Array.isArray(v) ? v[0] : v;
-  return (HOURS_VIEWS as readonly unknown[]).includes(s) ? (s as HoursView) : "summary";
-}
-
-/**
- * Stage 12.4 - the training hours API query: `view` (summary | entries; default summary) plus the
- * STRICT filters of that view (the same schemas the loaders use). An unknown view, a filter the
- * view does not have (e.g. `status` with the summary view) or any invalid value is refused.
- */
-export const hoursQuerySchema = z
-  .looseObject({
-    view: z.preprocess(
-      blankToUndefined,
-      z.enum(HOURS_VIEWS, { message: "Unknown view. Use summary or entries." }).default("summary"),
-    ),
-  })
-  .transform((value, ctx) => {
-    const { view, ...rest } = value;
-    const result =
-      view === "entries"
-        ? hoursEntryQuerySchema.safeParse(rest)
-        : hoursSummaryQuerySchema.safeParse(rest);
-    if (!result.success) {
-      for (const issue of result.error.issues) {
-        ctx.addIssue({
-          code: "custom",
-          path: issue.path,
-          message:
-            issue.code === "unrecognized_keys" ? "Unknown fields are not allowed." : issue.message,
-        });
-      }
-      return z.NEVER;
-    }
-    return view === "entries"
-      ? { view, query: result.data as HoursEntryQuery }
-      : { view, query: result.data as HoursSummaryQuery };
-  });
-export type HoursApiQuery =
-  { view: "summary"; query: HoursSummaryQuery } | { view: "entries"; query: HoursEntryQuery };
 
 // ------------------------------------------------------------------------------- results
 
@@ -411,7 +316,6 @@ export interface CohortReportItem {
   requirementsTotal: number;
   /** Average requirements met per learner (database value, e.g. 1.5). */
   avgRequirementsMet: number | null;
-  approvedMinutesTotal: number;
   assessmentsRequired: number;
   assessmentPasses: number;
   eligibleLearners: number;
@@ -435,9 +339,6 @@ export interface LearnerReportItem {
   withdrawnOn: string | null;
   /** staff / membership_removed / cohort_cancelled (never a free-text note). */
   withdrawalReason: string | null;
-  requiredMinutes: number;
-  approvedMinutes: number;
-  pendingMinutes: number;
   requirementsMet: number;
   requirementsTotal: number;
   assessmentsPassed: number;
@@ -447,43 +348,6 @@ export interface LearnerReportItem {
   certificateNumber: string | null;
   certificateStatus: string;
   certificateExpiresOn: string | null;
-}
-
-export interface HoursSummaryItem {
-  enrollmentId: string;
-  learnerName: string | null;
-  learnerEmail: string | null;
-  programId: string;
-  programName: string;
-  cohortId: string;
-  cohortName: string;
-  category: string;
-  submittedMinutes: number;
-  approvedMinutes: number;
-  pendingMinutes: number;
-  rejectedMinutes: number;
-  withdrawnMinutes: number;
-  revokedMinutes: number;
-}
-
-export interface HoursEntryItem {
-  hourEntryId: string;
-  enrollmentId: string;
-  learnerName: string | null;
-  learnerEmail: string | null;
-  programId: string;
-  programName: string;
-  cohortId: string;
-  cohortName: string;
-  activityDate: string;
-  category: string;
-  minutes: number;
-  /** submitted (= pending review) / approved / rejected / withdrawn / revoked. */
-  status: string;
-  submittedAt: Date | null;
-  reviewedAt: Date | null;
-  reviewerName: string | null;
-  revokedAt: Date | null;
 }
 
 export interface CertificateReportItem {
@@ -512,9 +376,6 @@ export interface MyReportItem {
   enrolledOn: string | null;
   completedOn: string | null;
   withdrawnOn: string | null;
-  requiredMinutes: number;
-  approvedMinutes: number;
-  pendingMinutes: number;
   requirementsMet: number;
   requirementsTotal: number;
   assessmentsPassed: number;
@@ -599,7 +460,6 @@ export function toCohortItem(r: Row): CohortReportItem {
     withdrawnLearners: toCount(r.withdrawn_learners),
     requirementsTotal: toCount(r.requirements_total),
     avgRequirementsMet: toNullableNumber(r.avg_requirements_met),
-    approvedMinutesTotal: toCount(r.approved_minutes_total),
     assessmentsRequired: toCount(r.assessments_required),
     assessmentPasses: toCount(r.assessment_passes),
     eligibleLearners: toCount(r.eligible_learners),
@@ -623,9 +483,6 @@ export function toLearnerItem(r: Row): LearnerReportItem {
     completedOn: toDateText(r.completed_on),
     withdrawnOn: toDateText(r.withdrawn_on),
     withdrawalReason: str(r.withdrawal_reason),
-    requiredMinutes: toCount(r.required_minutes),
-    approvedMinutes: toCount(r.approved_minutes),
-    pendingMinutes: toCount(r.pending_minutes),
     requirementsMet: toCount(r.requirements_met),
     requirementsTotal: toCount(r.requirements_total),
     assessmentsPassed: toCount(r.assessments_passed),
@@ -635,46 +492,6 @@ export function toLearnerItem(r: Row): LearnerReportItem {
     certificateNumber: str(r.certificate_number),
     certificateStatus: String(r.certificate_status ?? "none"),
     certificateExpiresOn: toDateText(r.certificate_expires_on),
-  };
-}
-
-export function toHoursSummaryItem(r: Row): HoursSummaryItem {
-  return {
-    enrollmentId: String(r.enrollment_id),
-    learnerName: str(r.learner_name),
-    learnerEmail: str(r.learner_email),
-    programId: String(r.program_id),
-    programName: String(r.program_name),
-    cohortId: String(r.cohort_id),
-    cohortName: String(r.cohort_name),
-    category: String(r.category),
-    submittedMinutes: toCount(r.submitted_minutes),
-    approvedMinutes: toCount(r.approved_minutes),
-    pendingMinutes: toCount(r.pending_minutes),
-    rejectedMinutes: toCount(r.rejected_minutes),
-    withdrawnMinutes: toCount(r.withdrawn_minutes),
-    revokedMinutes: toCount(r.revoked_minutes),
-  };
-}
-
-export function toHoursEntryItem(r: Row): HoursEntryItem {
-  return {
-    hourEntryId: String(r.hour_entry_id),
-    enrollmentId: String(r.enrollment_id),
-    learnerName: str(r.learner_name),
-    learnerEmail: str(r.learner_email),
-    programId: String(r.program_id),
-    programName: String(r.program_name),
-    cohortId: String(r.cohort_id),
-    cohortName: String(r.cohort_name),
-    activityDate: toDateText(r.activity_date) ?? "",
-    category: String(r.category),
-    minutes: toCount(r.minutes),
-    status: String(r.status),
-    submittedAt: toInstant(r.submitted_at),
-    reviewedAt: toInstant(r.reviewed_at),
-    reviewerName: str(r.reviewer_name),
-    revokedAt: toInstant(r.revoked_at),
   };
 }
 
@@ -705,9 +522,6 @@ export function toMyReportItem(r: Row): MyReportItem {
     enrolledOn: toDateText(r.enrolled_on),
     completedOn: toDateText(r.completed_on),
     withdrawnOn: toDateText(r.withdrawn_on),
-    requiredMinutes: toCount(r.required_minutes),
-    approvedMinutes: toCount(r.approved_minutes),
-    pendingMinutes: toCount(r.pending_minutes),
     requirementsMet: toCount(r.requirements_met),
     requirementsTotal: toCount(r.requirements_total),
     assessmentsPassed: toCount(r.assessments_passed),
@@ -816,8 +630,7 @@ export const REPORT_SQL = {
     sql`SELECT r.cohort_id, r.cohort_name, r.cohort_status, r.start_date::text AS start_date,
                r.end_date::text AS end_date, r.program_id, r.program_name, r.total_learners,
                r.active_learners, r.completed_learners, r.withdrawn_learners,
-               r.requirements_total, r.avg_requirements_met, r.approved_minutes_total,
-               r.assessments_required, r.assessment_passes, r.eligible_learners,
+               r.requirements_total, r.avg_requirements_met, r.assessments_required, r.assessment_passes, r.eligible_learners,
                r.certificates_valid, r.certificates_expired, r.certificates_revoked,
                r.total_count
           FROM app.report_cohorts(${orgId}::uuid, ${q.program ?? null}::uuid,
@@ -827,8 +640,7 @@ export const REPORT_SQL = {
     sql`SELECT r.enrollment_id, r.learner_name, r.learner_email, r.program_id, r.program_name,
                r.cohort_id, r.cohort_name, r.enrollment_status,
                r.enrolled_on::text AS enrolled_on, r.completed_on::text AS completed_on,
-               r.withdrawn_on::text AS withdrawn_on, r.withdrawal_reason, r.required_minutes,
-               r.approved_minutes, r.pending_minutes, r.requirements_met,
+               r.withdrawn_on::text AS withdrawn_on, r.withdrawal_reason, r.requirements_met,
                r.requirements_total, r.assessments_passed, r.assessments_required,
                r.assessment_status, r.eligibility_status, r.certificate_number,
                r.certificate_status, r.certificate_expires_on::text AS certificate_expires_on,
@@ -838,22 +650,6 @@ export const REPORT_SQL = {
                  ${q.enrollmentStatus}::text, ${q.assessmentStatus}::text,
                  ${q.eligibility}::text, ${q.certificateStatus}::text, ${q.sort}::text,
                  ${q.pageSize}::integer, ${offsetOf(q)}::integer) r`,
-  hoursSummary: (orgId: string, q: HoursSummaryQuery) =>
-    sql`SELECT * FROM app.report_hours_summary(${orgId}::uuid,
-          ${q.program ?? null}::uuid, ${q.cohort ?? null}::uuid, ${q.learner ?? null}::text,
-          ${q.category}::text, ${q.sort}::text, ${q.pageSize}::integer,
-          ${offsetOf(q)}::integer)`,
-  hoursEntries: (orgId: string, q: HoursEntryQuery) =>
-    sql`SELECT r.hour_entry_id, r.enrollment_id, r.learner_name, r.learner_email, r.program_id,
-               r.program_name, r.cohort_id, r.cohort_name,
-               r.activity_date::text AS activity_date, r.category, r.minutes, r.status,
-               r.submitted_at, r.reviewed_at, r.reviewer_name, r.revoked_at, r.total_count
-          FROM app.report_hours_entries(${orgId}::uuid, ${q.program ?? null}::uuid,
-                 ${q.cohort ?? null}::uuid, ${q.learner ?? null}::text, ${q.category}::text,
-                 ${q.status}::text, ${q.submittedFrom ?? null}::date,
-                 ${q.submittedTo ?? null}::date, ${q.approvedFrom ?? null}::date,
-                 ${q.approvedTo ?? null}::date, ${q.sort}::text, ${q.pageSize}::integer,
-                 ${offsetOf(q)}::integer) r`,
   certificates: (orgId: string, q: CertificateQuery) =>
     sql`SELECT r.certificate_id, r.enrollment_id, r.certificate_number, r.learner_name,
                r.learner_email, r.program_id, r.program_name, r.certificate_title,
@@ -903,30 +699,6 @@ export async function getLearnerReport(
   );
 }
 
-/** Report D (summary view): minutes per enrollment and category, by ledger status. */
-export async function getHoursSummaryReport(
-  actor: Actor,
-  query: HoursSummaryQuery,
-): Promise<ReportPage<HoursSummaryItem, HoursSummaryQuery>> {
-  requireStaff(actor);
-  const q = validated(hoursSummaryQuerySchema, query);
-  return read(actor, async (run) =>
-    paged(await run(REPORT_SQL.hoursSummary(actor.org.id, q)), toHoursSummaryItem, q),
-  );
-}
-
-/** Report D (entries view): one row per hour entry with its own status. */
-export async function getHoursEntryReport(
-  actor: Actor,
-  query: HoursEntryQuery,
-): Promise<ReportPage<HoursEntryItem, HoursEntryQuery>> {
-  requireStaff(actor);
-  const q = validated(hoursEntryQuerySchema, query);
-  return read(actor, async (run) =>
-    paged(await run(REPORT_SQL.hoursEntries(actor.org.id, q)), toHoursEntryItem, q),
-  );
-}
-
 /** Report E: one page of certificates (states computed by the database's clock). */
 export async function getCertificateReport(
   actor: Actor,
@@ -951,8 +723,7 @@ export async function getMyReport(actor: Actor): Promise<MyReportItem[]> {
         sql`SELECT r.enrollment_id, r.program_id, r.program_name, r.cohort_id, r.cohort_name,
                    r.enrollment_status, r.enrolled_on::text AS enrolled_on,
                    r.completed_on::text AS completed_on, r.withdrawn_on::text AS withdrawn_on,
-                   r.required_minutes, r.approved_minutes, r.pending_minutes, r.requirements_met,
-                   r.requirements_total, r.assessments_passed, r.assessments_required,
+                   r.requirements_met, r.requirements_total, r.assessments_passed, r.assessments_required,
                    r.assessment_status, r.eligibility_status, r.certificate_number,
                    r.certificate_status, r.certificate_expires_on::text AS certificate_expires_on
               FROM app.my_report(${actor.org.id}::uuid) r`,

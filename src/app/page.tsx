@@ -1,47 +1,50 @@
-import Link from "next/link";
-import { Suspense } from "react";
-import { env } from "@/lib/env";
-import { getCurrentUser } from "@/server/auth/current-user";
+import type { Metadata } from "next";
+import { BRAND } from "./_landing/brand";
+import { LandingHeader } from "./_landing/landing-header";
+import {
+  Capabilities,
+  FinalCta,
+  Hero,
+  HowItWorks,
+  LandingFooter,
+  Roles,
+  Security,
+} from "./_landing/sections";
 
+export const metadata: Metadata = {
+  title: { absolute: `${BRAND.name} — ${BRAND.tagline}` },
+  description: BRAND.description,
+  openGraph: {
+    title: `${BRAND.name} — ${BRAND.tagline}`,
+    description: BRAND.description,
+    siteName: BRAND.name,
+    type: "website",
+  },
+};
+
+/**
+ * Public home page. It has its own header and footer; the shared SiteHeader from the root
+ * layout is hidden here by the `[data-landing]` rule in globals.css (signed-in pages keep it).
+ */
 export default function HomePage() {
   return (
-    <main className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
-      <h1 className="text-3xl font-semibold tracking-tight">{env.NEXT_PUBLIC_APP_NAME}</h1>
-      <p className="max-w-md text-zinc-600 dark:text-zinc-400">
-        Training, assessment and certification management for training providers.
-      </p>
-      <Suspense fallback={<div className="h-10" />}>
-        <HomeActions />
-      </Suspense>
-    </main>
-  );
-}
-
-const primary =
-  "rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300";
-const secondary =
-  "rounded-md border border-zinc-300 px-4 py-2 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-900";
-
-async function HomeActions() {
-  const user = await getCurrentUser();
-
-  if (user) {
-    return (
-      <Link href="/dashboard" className={primary}>
-        Go to dashboard
-      </Link>
-    );
-  }
-
-  // Plain <a>: these are route handlers that redirect to Cognito Managed Login.
-  return (
-    <div className="flex gap-3">
-      <a href="/auth/login" className={primary}>
-        Sign in
+    <div data-landing className="flex flex-1 flex-col">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-control focus:bg-white focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:shadow-elevated"
+      >
+        Skip to content
       </a>
-      <a href="/auth/login?screen=signup" className={secondary}>
-        Create account
-      </a>
+      <LandingHeader />
+      <main id="main" className="flex-1">
+        <Hero />
+        <Capabilities />
+        <HowItWorks />
+        <Roles />
+        <Security />
+        <FinalCta />
+      </main>
+      <LandingFooter />
     </div>
   );
 }

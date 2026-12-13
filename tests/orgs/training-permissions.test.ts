@@ -1,3 +1,5 @@
+import { readdirSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { navItemsFor } from "@/components/org-nav";
 import { MEMBER_ROLES, hasPermission, type MemberRole } from "@/server/authz/permissions";
@@ -19,14 +21,12 @@ const PAGES: Record<keyof typeof TRAINING_PAGE_PERMISSIONS, MemberRole[]> = {
   learnerProgress: ["owner", "admin", "coordinator", "assessor"],
   myProgress: ["learner"],
   course: ["owner", "admin", "coordinator", "assessor"],
-  hoursReview: ["owner", "admin", "coordinator", "assessor"],
   myTraining: ["learner"],
-  hoursLedger: ["owner", "admin", "coordinator", "assessor"],
-  myApprovedHours: ["learner"],
-  hoursHistory: ["owner", "admin", "coordinator", "assessor"],
-  myHoursHistory: ["learner"],
-  hoursAudit: ["owner", "admin"],
-  assessment: ["owner", "admin", "coordinator", "assessor"],
+  // Stage 13: trainer-written assessments (staff list), the learner's own assessment, and every
+  // member's own notifications.
+  assessmentRequests: ["owner", "admin", "coordinator", "assessor"],
+  myAssessment: ["learner"],
+  notifications: ["owner", "admin", "coordinator", "assessor", "learner"],
   // Stage 11.8: certificate expiry lists - managers only (NOT assessors).
   certificateExpiry: ["owner", "admin", "coordinator"],
   // Stage 11.10: the register and a certificate's detail - managers only; a learner's own list.
@@ -44,6 +44,7 @@ const MANAGERS: MemberRole[] = ["owner", "admin", "coordinator"];
 const ACTIONS: Record<keyof typeof TRAINING_ACTION_PERMISSIONS, MemberRole[]> = {
   createProgram: MANAGERS,
   updateProgram: MANAGERS,
+  setProgramAssessor: MANAGERS,
   setProgramStatus: MANAGERS,
   createCourse: MANAGERS,
   updateCourse: MANAGERS,
@@ -53,14 +54,11 @@ const ACTIONS: Record<keyof typeof TRAINING_ACTION_PERMISSIONS, MemberRole[]> = 
   updateModule: MANAGERS,
   setModuleStatus: MANAGERS,
   moveModule: MANAGERS,
-  setMinimumHours: MANAGERS,
   addCourseRequirement: MANAGERS,
   addModuleRequirement: MANAGERS,
   removeRequirement: MANAGERS,
   // Stage 11.4
-  setMinimumDuration: MANAGERS,
-  setCategoryHours: MANAGERS,
-  addAssessmentRequirement: MANAGERS,
+  addTrainerAssessmentRequirement: MANAGERS,
   updateCertificateSettings: MANAGERS,
   issueCertificate: MANAGERS,
   // Stage 11.9
@@ -75,19 +73,12 @@ const ACTIONS: Record<keyof typeof TRAINING_ACTION_PERMISSIONS, MemberRole[]> = 
   enrollLearner: MANAGERS,
   withdrawEnrollment: MANAGERS,
   completeEnrollment: MANAGERS,
-  approveHours: ["owner", "admin", "coordinator", "assessor"],
-  rejectHours: ["owner", "admin", "coordinator", "assessor"],
-  logHours: ["learner"],
-  editHours: ["learner"],
-  withdrawHours: ["learner"],
-  assignReviewer: MANAGERS,
-  revokeApproval: MANAGERS,
-  createAssessment: MANAGERS,
-  updateAssessment: MANAGERS,
-  replaceAssessmentCriteria: MANAGERS,
-  setAssessmentStatus: MANAGERS,
-  recordAssessmentAttempt: ["owner", "admin", "coordinator", "assessor"],
-  voidAssessmentAttempt: MANAGERS,
+  // Stage 13: learners ask and answer; staff who assess send questions and mark.
+  requestAssessment: ["learner"],
+  submitAssessmentAnswers: ["learner"],
+  sendAssessmentQuestions: ["owner", "admin", "coordinator", "assessor"],
+  markAssessmentAnswers: ["owner", "admin", "coordinator", "assessor"],
+  markNotificationsRead: ["owner", "admin", "coordinator", "assessor", "learner"],
   updateMaterial: MANAGERS,
   archiveMaterial: MANAGERS,
 };
@@ -110,9 +101,31 @@ describe("training action permissions", () => {
     }
   });
 
-  it("learners can never review hours (their own or anyone's)", () => {
-    expect(hasPermission("learner", TRAINING_ACTION_PERMISSIONS.approveHours)).toBe(false);
-    expect(hasPermission("learner", TRAINING_ACTION_PERMISSIONS.rejectHours)).toBe(false);
+  it("no training-hours pages or actions exist any more (drizzle/0043)", () => {
+    const names = [
+      ...Object.keys(TRAINING_PAGE_PERMISSIONS),
+      ...Object.keys(TRAINING_ACTION_PERMISSIONS),
+    ];
+    expect(names.filter((n) => /hour|reviewer|revokeApproval/i.test(n))).toEqual([]);
+  });
+
+  it("no page or API route for training hours exists (a request is a plain 404)", () => {
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else files.push(path.relative(process.cwd(), p).split(path.sep).join("/"));
+      }
+    };
+    walk(path.join(process.cwd(), "src/app"));
+    expect(files.filter((f) => /\/(hours|my-hours|audit)(\/|$)/.test(f))).toEqual([]);
+    expect(files.length).toBeGreaterThan(50); // the walk really read the app folder
+  });
+
+  it("learners can never record or revoke completions (practicals are staff-only)", () => {
+    expect(hasPermission("learner", TRAINING_ACTION_PERMISSIONS.recordCompletion)).toBe(false);
+    expect(hasPermission("learner", TRAINING_ACTION_PERMISSIONS.revokeCompletion)).toBe(false);
   });
 });
 

@@ -1,7 +1,7 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import type { withDbContext } from "@/server/db/context";
-import type { EnrollmentStatus, HourCategory, RequirementKind } from "@/server/db/schema";
+import type { EnrollmentStatus, RequirementKind } from "@/server/db/schema";
 import { logger } from "@/server/log/logger";
 import { DAY_MS, type ProgressResult } from "./progress-calc";
 
@@ -30,14 +30,10 @@ export interface EligibilityItem {
   requirementId: string;
   kind: RequirementKind;
   met: boolean;
-  /**
-   * min_hours / category_hours: approved minutes; pass_assessment / course / module: 1 or 0;
-   * minimum_programme_duration: elapsed milliseconds.
-   */
+  /** pass_assessment / course / module: 1 or 0; minimum_programme_duration: elapsed ms. */
   current: number;
-  /** Minutes; 1; or required milliseconds (days x 86 400 000). */
+  /** 1, or required milliseconds (days x 86 400 000). */
   required: number;
-  hourCategory: HourCategory | null;
   courseId: string | null;
   moduleId: string | null;
   assessmentId: string | null;
@@ -71,7 +67,6 @@ interface Row extends Record<string, unknown> {
   met: boolean | null;
   current_value: string | number | null;
   required_value: string | number | null;
-  hour_category: HourCategory | null;
   course_id: string | null;
   module_id: string | null;
   assessment_id: string | null;
@@ -99,7 +94,6 @@ export function toEvaluation(rows: readonly Row[]): EligibilityEvaluation | null
       met: r.met === true,
       current: whole(r.current_value, "current value"),
       required: whole(r.required_value, "required value"),
-      hourCategory: r.hour_category,
       courseId: r.course_id,
       moduleId: r.module_id,
       assessmentId: r.assessment_id,
@@ -157,14 +151,6 @@ export function checkEligibilityConsistency(
       );
     }
     switch (d.kind) {
-      case "min_hours":
-      case "category_hours":
-        if (t.approvedMinutes !== d.current || t.requiredMinutes !== d.required) {
-          problems.push(
-            `${d.requirementId} (${d.kind}): database ${d.current}/${d.required} min, explanation ${t.approvedMinutes}/${t.requiredMinutes} min`,
-          );
-        }
-        break;
       case "minimum_programme_duration":
         if (t.elapsedMs !== d.current || (t.requiredDays ?? 0) * DAY_MS !== d.required) {
           problems.push(

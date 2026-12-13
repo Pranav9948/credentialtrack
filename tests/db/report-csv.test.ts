@@ -17,8 +17,9 @@ import { TEST_DB, acquireExportJobLock, hasTestDatabase } from "./test-db";
  *   - downloads: the requester only; audits contain no report data.
  *
  * Organization R:
- *   P1 `Alpha, "Clinical"` (min 600 approved minutes), K1 `=Cohort+1` (2026)
- *   l1 `=HYPERLINK("http://evil.test","click")` - approved 600 classroom (by coord), certificate
+ *   P1 `Alpha, "Clinical"` (requires course "Foundations"), K1 `=Cohort+1` (2026)
+ *   l1 `=HYPERLINK("http://evil.test","click")` - approved 600 classroom (by coord), course
+ *      completed, certificate
  *   l2 `Zoë Ünïcode` - pending 60, rejected 30 (reviewed by a former member)
  *   l3 former member (no membership) - enrolled
  *   230 bulk learners in K1 (paging: 3 pages of 100)
@@ -249,10 +250,23 @@ describe.skipIf(!hasTestDatabase)("CSV exports (real database)", () => {
           WHERE u.cognito_sub LIKE 't125-${run}-bulk-%'`,
         [R.id, K1],
       );
+      // Stage 12.12: a course requirement (hours requirements are retired); l1 completed it.
+      const course = randomUUID();
       await q(
-        `INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes, status)
-         VALUES ($1,$2,'min_hours',600,'active')`,
-        [R.id, P1],
+        `INSERT INTO courses (id, organization_id, program_id, name, position, status, is_practical)
+         VALUES ($1,$2,$3,'Foundations',0,'active',true)`,
+        [course, R.id, P1],
+      );
+      await q(
+        `INSERT INTO credential_requirements (organization_id, program_id, kind, course_id, status)
+         VALUES ($1,$2,'course',$3,'active')`,
+        [R.id, P1, course],
+      );
+      await q(
+        `INSERT INTO completions (organization_id, enrollment_id, learner_user_id, kind, course_id,
+                                  recorded_by_user_id)
+         VALUES ($1,$2,$3,'course',$4,$5)`,
+        [R.id, e1, people.l1.id, course, people.coord.id],
       );
       const hour = (
         enrollment: string,
@@ -339,7 +353,7 @@ describe.skipIf(!hasTestDatabase)("CSV exports (real database)", () => {
       expect(column(rows, "cohort_name")[0]).toBe("'=Cohort+1");
       expect(column(rows, "program_name")[0]).toBe('Alpha, "Clinical"');
       const ava = rows.find((r) => r[0] === `'${INJECTION}`)!;
-      expect(ava[rows[0].indexOf("approved_minutes")]).toBe("600");
+      expect(rows[0].some((h) => h.includes("minutes"))).toBe(false); // no hours columns
       expect(ava[rows[0].indexOf("eligibility_status")]).toBe("eligible");
       expect(ava[rows[0].indexOf("certificate_status")]).toBe("valid");
       expect(ava[rows[0].indexOf("enrolled_on")]).toBe("2026-02-01");
@@ -350,7 +364,7 @@ describe.skipIf(!hasTestDatabase)("CSV exports (real database)", () => {
       expectNothingPrivate(text);
     });
 
-    it("cohorts, completion, hours (both views) and certificates match the dashboard", async () => {
+    it("cohorts, completion and certificates match the dashboard (no hours CSVs)", async () => {
       const a = actor("coord");
       const completion = parseCsv((await csv.buildCsvExport(a, "completion", {})).bytes);
       const dash = await reports.getCompletionReport(a, {});
@@ -373,22 +387,9 @@ describe.skipIf(!hasTestDatabase)("CSV exports (real database)", () => {
         String(k.totalLearners),
       ]);
 
-      const summary = parseCsv((await csv.buildCsvExport(a, "hours_summary", {})).bytes);
-      const summaryDash = await reports.getHoursSummaryReport(
-        a,
-        reports.parseHoursSummaryQuery({}).query,
-      );
-      expect(summary.length - 1).toBe(summaryDash.total);
-      const zoe = summary.find((r) => r[0] === "Zoë Ünïcode")!;
-      expect(zoe.slice(4)).toEqual(["classroom", "90", "0", "60", "30", "0"]);
-
-      const entries = parseCsv((await csv.buildCsvExport(a, "hours_entries", {})).bytes);
-      expect(entries.length - 1).toBe(3);
-      const rejected = entries.find((r) => r[7] === "rejected")!;
-      expect(rejected[10]).toBe("(former member)"); // the reviewer left
-      expect(rejected[8]).toBe("2026-03-02T09:00:00.000Z");
-      const approved = entries.find((r) => r[7] === "approved")!;
-      expect(approved[10]).toBe("T125 coord");
+      // Stage 12.12: the training-hours CSVs are gone; a request for one is refused.
+      expect(csv.CSV_REPORT_TYPES).not.toContain("hours_summary");
+      expect(csv.CSV_REPORT_TYPES).not.toContain("hours_entries");
 
       const certs = parseCsv((await csv.buildCsvExport(a, "certificates", {})).bytes);
       const certDash = (
@@ -604,19 +605,16 @@ describe.skipIf(!hasTestDatabase)("CSV exports (real database)", () => {
     it("free-text filters are stored for the export but never in the audit", async () => {
       const r = await requests.requestCsvExport(
         actor("coord"),
-        "hours_entries",
-        { learner: "Zoë", category: "classroom" },
+        "learners",
+        { learner: "Zoë" },
         deps(),
       );
       const requested = (await audits(r.exportId)).find(
         (e) => e.action === "report.export_requested",
       )!;
-      expect(requested.details.filters).toMatchObject({
-        learnerFilter: true,
-        category: "classroom",
-      });
+      expect(requested.details.filters).toMatchObject({ learnerFilter: true });
       expect(JSON.stringify(requested)).not.toContain("Zoë");
-      expect((await exportRow(r.exportId)).row_count).toBe(2);
+      expect((await exportRow(r.exportId)).row_count).toBe(1);
     });
 
     it("database limits: a third active export of the same user is refused with a clear message", async () => {

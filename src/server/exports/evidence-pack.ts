@@ -1,7 +1,5 @@
 import "server-only";
 import { sql } from "drizzle-orm";
-import { formatMinutes } from "@/app/org/[slug]/_training/format";
-import { HOUR_CATEGORY_LABELS } from "@/app/org/[slug]/_training/hours-format";
 import {
   ASSESSMENT_STATUS_LABELS,
   ELIGIBILITY_LABELS,
@@ -23,18 +21,16 @@ import { auditEvents, type MemberRole } from "@/server/db/schema";
 import { AppError, ForbiddenError, NotFoundError } from "@/server/errors";
 import type { FileStorage } from "@/server/storage/file-storage";
 import { isStorageKey } from "@/server/storage/keys";
-import { listEnrollmentAssessments, listMyAttempts } from "@/server/training/assessment-attempts";
+import {
+  listAssessmentResults,
+  type AssessmentResult,
+} from "@/server/training/assessment-requests";
 import {
   listEnrollmentCertificates,
   listMyCertificates,
   type CertificateView,
 } from "@/server/training/certificates";
 import { dbContext, idParam } from "@/server/training/common";
-import {
-  getEnrollmentHourLedger,
-  getMyHourLedgers,
-  type LedgerTotals,
-} from "@/server/training/ledger";
 import {
   getEnrollmentProgress,
   getMyProgress,
@@ -61,10 +57,9 @@ import {
  * checked, stored, retried and expired exactly like CSV/PDF exports).
  *
  *   evidence-pack/learner-summary.pdf          the 12.7 PDF writer: learner, program, cohort,
- *                                              status, hours, requirements, assessments,
+ *                                              status, requirements, assessments,
  *                                              eligibility (PostgreSQL's decision), certificate
- *   evidence-pack/approved-training-hours.csv  APPROVED hours only, with the activity description
- *   evidence-pack/assessment-attempts.csv      every attempt; voided ones marked "voided"
+ *   evidence-pack/assessment-attempts.csv      every MARKED trainer assessment (pass or fail)
  *   evidence-pack/course-completions.csv       every completion; revoked ones marked "revoked"
  *   evidence-pack/certificate.pdf              the stored certificate document, when the
  *                                              enrollment has a certificate that is NOT revoked
@@ -73,9 +68,9 @@ import {
  *   evidence-pack/manifest.json                what is in the pack (see buildManifest)
  *
  * DATA: only the existing loaders, as the requester - staff (owner/admin/coordinator, scope
- * "organization"): the staff progress, ledger, assessment and certificate loaders and the
+ * "organization"): the staff progress, assessment and certificate loaders and the
  * learner-progress report row; the learner (scope "own"): their own loaders (app.my_report,
- * own ledger, app.my_assessment_attempts, own certificates). RLS and the trusted functions decide
+ * their own trainer assessments, own certificates). RLS and the trusted functions decide
  * again on every read; nothing is calculated here (eligibility, totals and states come from the
  * database or the shared calculators). Never in any file: emails, internal ids, assessor or
  * review notes, void or revocation reasons, recorder/reviewer identities, verification codes,
@@ -89,7 +84,6 @@ import {
 
 export const EVIDENCE_FILES = {
   summary: "evidence-pack/learner-summary.pdf",
-  hours: "evidence-pack/approved-training-hours.csv",
   attempts: "evidence-pack/assessment-attempts.csv",
   completions: "evidence-pack/course-completions.csv",
   certificate: "evidence-pack/certificate.pdf",
@@ -108,9 +102,6 @@ export interface EvidenceSummary {
   enrolledOn: string | null;
   completedOn: string | null;
   withdrawnOn: string | null;
-  requiredMinutes: number;
-  approvedMinutes: number;
-  pendingMinutes: number;
   requirementsMet: number;
   requirementsTotal: number;
   assessmentsPassed: number;
@@ -120,14 +111,6 @@ export interface EvidenceSummary {
   certificateNumber: string | null;
   certificateStatus: string;
   certificateExpiresOn: string | null;
-}
-
-export interface EvidenceHour {
-  activityDate: string;
-  category: string;
-  minutes: number;
-  description: string;
-  approvedAt: Date | null;
 }
 
 export interface EvidenceAttempt {
@@ -140,6 +123,19 @@ export interface EvidenceAttempt {
   passed: boolean;
   status: string;
 }
+
+/** Stage 13: the trainer's marked assessments as evidence rows. */
+const toAttempts = (results: AssessmentResult[]): EvidenceAttempt[] =>
+  results.map((r) => ({
+    assessmentTitle: "Trainer assessment",
+    attemptNumber: r.attemptNumber,
+    recordedAt: r.markedAt,
+    totalPoints: r.awardedMarks,
+    possiblePoints: r.totalMarks,
+    scorePercent: Math.floor((r.awardedMarks * 100) / r.totalMarks),
+    passed: r.passed,
+    status: "recorded",
+  }));
 
 export interface EvidenceCompletion {
   item: string;
@@ -156,8 +152,6 @@ export interface EvidenceData {
   programName: string;
   cohortName: string;
   summary: EvidenceSummary;
-  hours: EvidenceHour[];
-  hourTotals: LedgerTotals;
   attempts: EvidenceAttempt[];
   completions: EvidenceCompletion[];
   /** The certificate for the pack: newest NOT revoked; else newest (revoked) for the manifest. */
@@ -217,9 +211,6 @@ const summaryOf = (r: MyReportItem): EvidenceSummary => ({
   enrolledOn: r.enrolledOn,
   completedOn: r.completedOn,
   withdrawnOn: r.withdrawnOn,
-  requiredMinutes: r.requiredMinutes,
-  approvedMinutes: r.approvedMinutes,
-  pendingMinutes: r.pendingMinutes,
   requirementsMet: r.requirementsMet,
   requirementsTotal: r.requirementsTotal,
   assessmentsPassed: r.assessmentsPassed,
@@ -248,12 +239,12 @@ async function loadForStaff(
   enrollmentId: string,
   signal: AbortSignal,
 ): Promise<EvidenceData> {
-  const ledger = await getEnrollmentHourLedger(actor, enrollmentId);
+  const progress = await getEnrollmentProgress(actor, enrollmentId);
   let reportRow: ReturnType<typeof toLearnerItem> | null = null;
   await readReportRows(
     actor,
     "learners",
-    { program: ledger.program.id, cohort: ledger.cohort.id },
+    { program: progress.cohort.programId, cohort: progress.cohort.id },
     {
       row: (r) => {
         if (r.enrollment_id === enrollmentId) reportRow = toLearnerItem(r);
@@ -263,8 +254,7 @@ async function loadForStaff(
   );
   const summaryRow = reportRow as ReturnType<typeof toLearnerItem> | null;
   if (!summaryRow) throw new ExportBuildError("permission_lost");
-  const assessments = await listEnrollmentAssessments(actor, enrollmentId);
-  const progress = await getEnrollmentProgress(actor, enrollmentId);
+  const results = await listAssessmentResults(actor, enrollmentId);
   const certificates = await listEnrollmentCertificates(actor, enrollmentId);
   return {
     organizationName: await organizationName(actor),
@@ -272,26 +262,7 @@ async function loadForStaff(
     programName: summaryRow.programName,
     cohortName: summaryRow.cohortName,
     summary: summaryOf(summaryRow),
-    hours: ledger.entries.map((e) => ({
-      activityDate: e.activityDate,
-      category: e.category,
-      minutes: e.minutes,
-      description: e.description,
-      approvedAt: e.reviewedAt,
-    })),
-    hourTotals: ledger.totals,
-    attempts: assessments.flatMap((a) =>
-      a.attempts.map((t) => ({
-        assessmentTitle: a.title,
-        attemptNumber: t.attemptNumber,
-        recordedAt: t.recordedAt,
-        totalPoints: t.totalPoints,
-        possiblePoints: t.possiblePoints,
-        scorePercent: t.scorePercent,
-        passed: t.passed,
-        status: t.status,
-      })),
-    ),
+    attempts: toAttempts(results),
     completions: toCompletions(progress.completions, progress.requirements),
     certificate: packCertificate(certificates),
   };
@@ -300,14 +271,13 @@ async function loadForStaff(
 /** The learner (scope "own"): their OWN enrollment, through the learner-only loaders. */
 async function loadForLearner(actor: OrgAccess, enrollmentId: string): Promise<EvidenceData> {
   const report = (await getMyReport(actor)).find((r) => r.enrollmentId === enrollmentId);
-  const ledger = (await getMyHourLedgers(actor)).find((l) => l.enrollmentId === enrollmentId);
   const progress = (await getMyProgress(actor)).enrollments.find(
     (e) => e.enrollmentId === enrollmentId,
   );
-  if (!report || !ledger?.available || !progress?.available) {
+  if (!report || !progress?.available) {
     throw new ExportBuildError("permission_lost");
   }
-  const attempts = await listMyAttempts(actor, enrollmentId);
+  const results = await listAssessmentResults(actor, enrollmentId);
   const certificates = await listMyCertificates(actor, enrollmentId);
   const self = await withDbContext(dbContext(actor), (tx) =>
     tx.execute<{ name: string | null }>(
@@ -320,24 +290,7 @@ async function loadForLearner(actor: OrgAccess, enrollmentId: string): Promise<E
     programName: report.programName,
     cohortName: report.cohortName,
     summary: summaryOf(report),
-    hours: ledger.entries.map((e) => ({
-      activityDate: e.activityDate,
-      category: e.category,
-      minutes: e.minutes,
-      description: e.description,
-      approvedAt: e.reviewedAt,
-    })),
-    hourTotals: ledger.totals,
-    attempts: attempts.map((t) => ({
-      assessmentTitle: t.assessmentTitle,
-      attemptNumber: t.attemptNumber,
-      recordedAt: t.recordedAt,
-      totalPoints: t.totalPoints,
-      possiblePoints: t.possiblePoints,
-      scorePercent: t.scorePercent,
-      passed: t.passed,
-      status: t.status,
-    })),
+    attempts: toAttempts(results),
     completions: toCompletions(progress.completions, progress.requirements),
     certificate: packCertificate(certificates),
   };
@@ -376,7 +329,7 @@ export async function loadEvidenceData(
   const actor = loaderActor(job, role);
   try {
     // ONE read-only REPEATABLE READ transaction as the requester: every loader below sees the
-    // same snapshot (summary, hours, attempts, completions and certificate agree).
+    // same snapshot (summary, attempts, completions and certificate agree).
     const enrollmentId = job.enrollmentId;
     const data = await withDbSnapshot(dbContext(actor), () =>
       staff ? loadForStaff(actor, enrollmentId, signal) : loadForLearner(actor, enrollmentId),
@@ -474,14 +427,6 @@ const isMissingFile = (e: unknown) =>
 const dateText = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : "");
 const label = (labels: Record<string, string>, v: string) => labels[v] ?? v;
 
-export const HOURS_HEADINGS = [
-  "Activity date",
-  "Category",
-  "Minutes",
-  "Hours",
-  "Description",
-  "Approved on",
-];
 export const ATTEMPT_HEADINGS = [
   "Assessment",
   "Attempt number",
@@ -504,19 +449,6 @@ function csvFile(headings: readonly string[], rows: readonly (readonly CsvValue[
   for (const r of rows) csv.addRow(r);
   return csv.toBytes();
 }
-
-export const hoursCsv = (hours: readonly EvidenceHour[]) =>
-  csvFile(
-    HOURS_HEADINGS,
-    hours.map((h) => [
-      h.activityDate,
-      label(HOUR_CATEGORY_LABELS, h.category),
-      h.minutes,
-      Math.round((h.minutes / 60) * 100) / 100,
-      h.description,
-      dateText(h.approvedAt),
-    ]),
-  );
 
 export const attemptsCsv = (attempts: readonly EvidenceAttempt[]) =>
   csvFile(
@@ -588,27 +520,10 @@ export async function summaryPdf(
   w.section("Progress and eligibility");
   table([
     ["Requirements met", `${s.requirementsMet} of ${s.requirementsTotal}`],
-    ["Required hours", formatMinutes(s.requiredMinutes)],
-    ["Approved hours", formatMinutes(s.approvedMinutes)],
-    ["Pending review (not counted)", formatMinutes(s.pendingMinutes)],
     ["Assessments passed", `${s.assessmentsPassed} of ${s.assessmentsRequired}`],
     ["Assessment status", label(ASSESSMENT_STATUS_LABELS, s.assessmentStatus)],
     ["Eligibility", label(ELIGIBILITY_LABELS, s.eligibilityStatus)],
   ]);
-
-  w.section("Approved training hours by category");
-  w.startTable([
-    { heading: "Category", weight: 2 },
-    { heading: "Approved hours", weight: 1, align: "right" },
-  ]);
-  for (const c of data.hourTotals.byCategory) {
-    w.addRow([label(HOUR_CATEGORY_LABELS, c.category), formatMinutes(c.approvedMinutes)]);
-  }
-  w.addRow(["Total", formatMinutes(data.hourTotals.approvedMinutes)]);
-  w.endTable();
-  w.note(
-    `${data.hours.length} approved ${data.hours.length === 1 ? "entry" : "entries"} - listed in approved-training-hours.csv. Only approved hours count toward requirements.`,
-  );
 
   w.section("Course completions");
   if (data.completions.length === 0) w.note("No completions recorded.");
@@ -650,7 +565,7 @@ export async function summaryPdf(
         `${a.totalPoints} / ${a.possiblePoints}`,
         `${a.scorePercent}%`,
         a.passed ? "Pass" : "Fail",
-        a.status === "voided" ? "Voided" : "Recorded",
+        "Marked",
       ]);
     }
     w.endTable();
@@ -721,7 +636,6 @@ export function buildManifest(
 /** What the worker's evidence-pack audit hook may record (counts only). */
 export type EvidencePackStats = {
   files: number;
-  hours: number;
   attempts: number;
   completions: number;
   certificateIncluded: boolean;
@@ -758,7 +672,6 @@ export async function buildEvidencePack(
       format: "pdf",
       bytes: await summaryPdf(data, certificate, generatedAt),
     },
-    { name: EVIDENCE_FILES.hours, format: "csv", bytes: hoursCsv(data.hours) },
     { name: EVIDENCE_FILES.attempts, format: "csv", bytes: attemptsCsv(data.attempts) },
     { name: EVIDENCE_FILES.completions, format: "csv", bytes: completionsCsv(data.completions) },
   ];
@@ -775,11 +688,10 @@ export async function buildEvidencePack(
   const bytes = zipPackFiles(files, { mtime: generatedAt, limits: options.limits, signal });
   return {
     bytes,
-    rowCount: data.hours.length + data.attempts.length + data.completions.length,
+    rowCount: data.attempts.length + data.completions.length,
     contentType: ZIP_CONTENT_TYPE,
     stats: {
       files: files.length,
-      hours: data.hours.length,
       attempts: data.attempts.length,
       completions: data.completions.length,
       certificateIncluded: certificate.included,
@@ -792,7 +704,6 @@ export async function buildEvidencePack(
 
 const STAT_KEYS = [
   "files",
-  "hours",
   "attempts",
   "completions",
   "certificateIncluded",

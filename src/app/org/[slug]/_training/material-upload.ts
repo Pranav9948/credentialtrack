@@ -76,10 +76,11 @@ export function declaredMimeType(file: FileLike): string {
   return kind ? FILE_TYPES[kind].mimeType : file.type || "application/octet-stream";
 }
 
-const PRECHECK_MESSAGES = {
+export const PRECHECK_MESSAGES = {
   empty: "The file is empty.",
-  "too-large": "The file is too large (PDF and Office files up to 25 MB, images up to 10 MB).",
-  "unsupported-type": "This file type is not allowed. Use PDF, DOCX, XLSX, PPTX, PNG or JPEG.",
+  "too-large":
+    "The file is too large (PDF and Office files up to 25 MB, images up to 10 MB, MP4 videos up to 200 MB).",
+  "unsupported-type": "This file type is not allowed. Use PDF, DOCX, XLSX, PPTX, PNG, JPEG or MP4.",
   "extension-mismatch": "The file name does not match the file type.",
 } as const;
 

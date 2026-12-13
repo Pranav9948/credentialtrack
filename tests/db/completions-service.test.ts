@@ -165,9 +165,9 @@ describe.skipIf(!hasTestDatabase)("completion service and actions (real database
       [P, A.id, P2, PB, B.id],
     );
     await q(
-      `INSERT INTO courses (id, organization_id, program_id, name, position) VALUES
-         ($1, $6, $7, 'Theory', 0), ($2, $6, $7, 'Practical', 1), ($3, $6, $7, 'Old', 2),
-         ($4, $6, $8, 'Crane', 0), ($5, $9, $10, 'Beta', 0)`,
+      `INSERT INTO courses (id, organization_id, program_id, name, position, is_practical) VALUES
+         ($1, $6, $7, 'Theory', 0, true), ($2, $6, $7, 'Practical', 1, true), ($3, $6, $7, 'Old', 2, true),
+         ($4, $6, $8, 'Crane', 0, true), ($5, $9, $10, 'Beta', 0, true)`,
       [C1, C2, CArch, CX, CB, A.id, P, P2, B.id, PB],
     );
     await q(

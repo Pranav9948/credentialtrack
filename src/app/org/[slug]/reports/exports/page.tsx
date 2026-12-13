@@ -12,6 +12,7 @@ import {
 } from "@/server/exports/service";
 import { TRAINING_PAGE_PERMISSIONS } from "@/server/training/ui-permissions";
 import { ServiceUnavailable, isServiceUnavailable } from "../../_training/certificate-ui";
+import { OrgPageSkeleton } from "../../_training/org-skeleton";
 import {
   DownloadNoticeBanner,
   ExportNotice,
@@ -33,14 +34,8 @@ export default function ExportsPage({
   searchParams,
 }: PageProps<"/org/[slug]/reports/exports">) {
   return (
-    <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6">
-      <Suspense
-        fallback={
-          <p role="status" className="text-zinc-500">
-            Loading exports…
-          </p>
-        }
-      >
+    <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 sm:py-10">
+      <Suspense fallback={<OrgPageSkeleton label="Loading exports…" />}>
         <Exports params={params} searchParams={searchParams} />
       </Suspense>
     </main>
@@ -101,12 +96,15 @@ async function Exports({
   return (
     <div className="flex flex-col gap-8">
       <OrgNav slug={s} name={access.org.name} role={access.role} current="reports" />
-      <div className="flex flex-col gap-1">
-        <Link href={`/org/${s}/reports`} className="text-sm underline">
-          ← Back to reports
+      <div className="flex flex-col gap-2">
+        <Link
+          href={`/org/${s}/reports`}
+          className="inline-flex min-h-9 items-center gap-1 self-start rounded-control text-sm font-medium text-brand-700 hover:underline dark:text-brand-300"
+        >
+          <span aria-hidden="true">←</span> Back to reports
         </Link>
-        <h2 className="text-xl font-semibold">Exports</h2>
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+        <h2 className="text-xl font-semibold tracking-tight text-[var(--ui-text)]">Exports</h2>
+        <p className="max-w-2xl text-sm text-[var(--ui-text-muted)]">
           The status of report exports. This list shows information about each export only - never
           the report data itself.
         </p>

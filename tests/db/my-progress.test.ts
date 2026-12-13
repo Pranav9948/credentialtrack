@@ -1,23 +1,25 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { insertLegacyHours } from "./legacy-hours";
 import { TEST_DB, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 8.4: a learner's own progress - app.my_progress_requirements (drizzle/0016) and
  * getMyProgress - against the real test database, as the restricted app role.
  *
- * Program P (active requirements): min 10 h (600 min), course C1, module M1 (of C1);
- * a removed requirement (course C2) must be ignored. Program P0: no requirements.
- *   E1  learner1 in K (P)   approved 300, pending 60; C1 active, M1 revoked -> 0.5+1+0 = 50%
- *   E1b learner1 in K0 (P0) approved 120 -> not applicable
- *   E2  learner2 in K (P)   approved 720; C1, M1 -> 100%
+ * Program P (active requirements): course C1, module M1 (of C1); removed requirements (course
+ * C2, and a 10 h minimum archived by Stage 12.12) must be ignored. Program P0: no requirements.
+ * Hours logged before hours were removed (old approved entries are kept in the database) are
+ * neither shown nor counted. C1 is a PRACTICAL course (completed by hand, drizzle/0043).
+ *   E1  learner1 in K (P)   old approved hours; C1 active, M1 revoked -> 1+0 = 50%
+ *   E1b learner1 in K0 (P0) old approved hours -> not applicable
+ *   E2  learner2 in K (P)   C1, M1 -> 100%
  *   E5  learnerX in K, from an EARLIER membership (removed, then re-invited) -> not available
  */
 describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () => {
   let loaders: typeof import("@/server/training/progress");
   let calc: typeof import("@/server/training/progress-calc");
-  let hours: typeof import("@/server/training/hours");
   let completionsSvc: typeof import("@/server/training/completions");
   let access: typeof import("@/server/authz/org-access");
   let client: typeof import("@/server/db/client");
@@ -90,7 +92,6 @@ describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () =
     process.env.DATABASE_URL = TEST_DB.app;
     loaders = await import("@/server/training/progress");
     calc = await import("@/server/training/progress-calc");
-    hours = await import("@/server/training/hours");
     completionsSvc = await import("@/server/training/completions");
     access = await import("@/server/authz/org-access");
     client = await import("@/server/db/client");
@@ -132,8 +133,8 @@ describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () =
       [P, A.id, P0, PB, B.id],
     );
     await q(
-      `INSERT INTO courses (id, organization_id, program_id, name, position) VALUES
-         ($1, $3, $4, 'Theory', 0), ($2, $3, $4, 'Practical', 1)`,
+      `INSERT INTO courses (id, organization_id, program_id, name, position, is_practical) VALUES
+         ($1, $3, $4, 'Theory', 0, true), ($2, $3, $4, 'Practical', 1, true)`,
       [C1, C2, A.id, P],
     );
     await q(
@@ -142,10 +143,18 @@ describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () =
     );
     await q(
       `INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes, course_id, module_id) VALUES
-         ($1, $2, 'min_hours', 600, NULL, NULL), ($1, $2, 'course', NULL, $3, NULL),
+         ($1, $2, 'course', NULL, $3, NULL),
          ($1, $2, 'module', NULL, $3, $4), ($1, $2, 'course', NULL, $5, NULL)`,
       [A.id, P, C1, M1, C2],
     );
+    // A 10 h minimum, archived by migration 0042 (Stage 12.12): it must not count.
+    await q("BEGIN");
+    await q("SET LOCAL session_replication_role = replica");
+    await q(
+      "INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes, status) VALUES ($1, $2, 'min_hours', 600, 'archived')",
+      [A.id, P],
+    );
+    await q("COMMIT");
     await q(
       "UPDATE credential_requirements SET status = 'archived' WHERE kind = 'course' AND course_id = $1",
       [C2],
@@ -170,19 +179,22 @@ describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () =
     );
 
     const staff = await actor("coord");
-    const log = async (u: Key, e: string, minutes: number) =>
-      (
-        await hours.logHours(await actor(u), e, {
-          activityDate: yesterday(),
-          minutes,
-          description: "Training",
-        })
-      ).id;
-    await hours.reviewHours(staff, await log("learner1", E1, 300), "approved", null);
+    // Hours logged before they were removed (kept in the database as history only).
+    const log = (u: Key, e: string, minutes: number, status?: "approved") =>
+      insertLegacyHours(q, {
+        orgId: A.id,
+        enrollmentId: e,
+        learnerId: U[u].id,
+        activityDate: yesterday(),
+        minutes,
+        description: "Training",
+        status,
+      });
+    await log("learner1", E1, 300, "approved");
     await log("learner1", E1, 60); // pending
-    await hours.reviewHours(staff, await log("learner1", E1b, 120), "approved", null);
-    await hours.reviewHours(staff, await log("learner2", E2, 720), "approved", null);
-    await hours.reviewHours(staff, await log("learnerX", E5, 600), "approved", null);
+    await log("learner1", E1b, 120, "approved");
+    await log("learner2", E2, 720, "approved");
+    await log("learnerX", E5, 600, "approved");
     await completionsSvc.recordCompletion(staff, E1, { kind: "course", courseId: C1 });
     const m1 = await completionsSvc.recordCompletion(staff, E1, { kind: "module", moduleId: M1 });
     await completionsSvc.revokeCompletion(staff, m1.id);
@@ -214,10 +226,9 @@ describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () =
   describe("app.my_progress_requirements", () => {
     it("the learner gets the ACTIVE requirements of their own enrollment, with names", async () => {
       const rows = await fnRows("learner1", A.id, E1);
-      expect(rows.map((r) => [r.kind, r.min_minutes, r.course_name, r.module_name])).toEqual([
-        ["min_hours", 600, null, null],
-        ["course", null, "Theory", null],
-        ["module", null, "Theory", "Safety"],
+      expect(rows.map((r) => [r.kind, r.course_name, r.module_name])).toEqual([
+        ["course", "Theory", null],
+        ["module", "Theory", "Safety"],
       ]); // the removed C2 requirement is not there
     });
 
@@ -253,6 +264,12 @@ describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () =
         for (const table of ["credential_requirements", "courses", "modules"]) {
           expect((await db.query(`SELECT id FROM ${table}`)).rowCount, table).toBe(0);
         }
+        // Training hours were removed (drizzle/0043): the app role cannot read old entries at all.
+        await db.query("SAVEPOINT h");
+        await expect(db.query("SELECT id FROM hour_entries")).rejects.toMatchObject({
+          code: "42501",
+        });
+        await db.query("ROLLBACK TO SAVEPOINT h");
       } finally {
         await db.query("ROLLBACK").catch(() => {});
         db.release();
@@ -273,13 +290,12 @@ describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () =
         available: true,
         cohort: { id: K, name: "K" },
         program: { id: P, name: "P" },
-        hours: { approvedMinutes: 300, pendingMinutes: 60 },
-        progress: { applicable: true, percent: 50, complete: false, metCount: 1, totalCount: 3 },
+        progress: { applicable: true, percent: 50, complete: false, metCount: 1, totalCount: 2 },
       });
+      expect(e1).not.toHaveProperty("hours");
       expect(
         e1.requirements.map((r) => [r.kind, r.course?.name ?? null, r.module?.name ?? null]),
       ).toEqual([
-        ["min_hours", null, null],
         ["course", "Theory", null],
         ["module", "Theory", "Safety"],
       ]);
@@ -292,7 +308,6 @@ describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () =
       expect(e1b).toMatchObject({
         available: true,
         requirements: [],
-        hours: { approvedMinutes: 120, pendingMinutes: 0 },
         progress: { applicable: false, percent: null, complete: false },
       });
     });
@@ -316,7 +331,6 @@ describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () =
         requirements: [],
         progress: null,
         completions: [],
-        hours: { approvedMinutes: 0, pendingMinutes: 0 },
       });
     });
 
@@ -345,24 +359,16 @@ describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () =
         ).rows[0].program_id;
         const reqs = (
           await q(
-            `SELECT id, kind, min_minutes, course_id, module_id FROM credential_requirements
+            `SELECT id, kind, course_id, module_id FROM credential_requirements
               WHERE program_id = $1 AND status = 'active'`,
             [program],
           )
         ).rows.map((r) => ({
           id: r.id,
           kind: r.kind,
-          minMinutes: r.min_minutes,
           course: r.course_id ? { id: r.course_id } : null,
           module: r.module_id ? { id: r.module_id } : null,
         }));
-        const approved = (
-          await q(
-            `SELECT coalesce(sum(minutes) FILTER (WHERE status = 'approved'), 0)::int AS a
-               FROM hour_entries WHERE enrollment_id = $1`,
-            [e.enrollmentId],
-          )
-        ).rows[0].a;
         const done = (
           await q(
             "SELECT kind, course_id, module_id, status FROM completions WHERE enrollment_id = $1",
@@ -379,7 +385,7 @@ describe.skipIf(!hasTestDatabase)("learner's own progress (real database)", () =
             ...p,
             items: [...p.items].sort((a, b) => a.requirementId.localeCompare(b.requirementId)),
           };
-        expect(sorted(e.progress)).toEqual(sorted(calc.calculateProgress(reqs, approved, done)));
+        expect(sorted(e.progress)).toEqual(sorted(calc.calculateProgress(reqs, done)));
       }
     });
   });

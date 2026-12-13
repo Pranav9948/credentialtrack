@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Session } from "@/server/auth/session";
+import { insertLegacyHours } from "./legacy-hours";
 import { TEST_DB, hasTestDatabase } from "./test-db";
 
 /**
@@ -33,6 +34,7 @@ vi.mock("next/navigation", () => ({
 describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
   let A_: typeof import("@/app/org/[slug]/_training/actions");
   let views: typeof import("@/server/training/views");
+  let enrollmentsSvc: typeof import("@/server/training/enrollments");
   let access: typeof import("@/server/authz/org-access");
   let client: typeof import("@/server/db/client");
   let helpers: typeof import("../helpers");
@@ -90,6 +92,7 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
     process.env.DATABASE_URL = TEST_DB.app;
     A_ = await import("@/app/org/[slug]/_training/actions");
     views = await import("@/server/training/views");
+    enrollmentsSvc = await import("@/server/training/enrollments");
     access = await import("@/server/authz/org-access");
     client = await import("@/server/db/client");
     helpers = await import("../helpers");
@@ -278,7 +281,9 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
       expect(d.cohort.name).toBe("Winter 2026");
       expect(d.canManageCohort).toBe(false);
       expect(d.canEnroll).toBe(false);
-      expect(d.canReviewHours).toBe(true);
+      // Stage 12.12: the cohort page has no hours review or old-hours link any more.
+      expect(d).not.toHaveProperty("canReviewHours");
+      expect(d).not.toHaveProperty("hasOldHours");
       as("assessor");
       expect(await A_.updateCohortAction(A.slug, cohortId, idle, fd({ name: "X" }))).toMatchObject({
         message: "You do not have permission to manage cohorts.",
@@ -356,209 +361,61 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
   });
 
   // ------------------------------------------------------------------------------ hours
-  describe("learner hours", () => {
-    it("logs hours with friendly errors for bad input and dates", async () => {
-      as("learner");
-      const future = await A_.logHoursAction(
-        A.slug,
-        enrollmentId,
-        idle,
-        fd({ activityDate: day(10), minutes: "60", description: "Practice" }),
-      );
-      expect(future.fieldErrors?.activityDate).toBe(
-        "The activity date must be within the cohort dates and not in the future.",
-      );
-      const noMinutes = await A_.logHoursAction(
-        A.slug,
-        enrollmentId,
-        idle,
-        fd({ activityDate: day(-1), minutes: "", description: "x" }),
-      );
-      expect(noMinutes.status).toBe("error");
-      for (const [minutes, text] of [
-        ["90", "Theory"],
-        ["30", "Drill"],
-        ["45", "Yard"],
+  describe("training hours (removed in Stage 12.12)", () => {
+    it("there is no Server Action or page data to log, edit, withdraw or review hours", () => {
+      for (const name of [
+        "logHoursAction",
+        "editHoursAction",
+        "withdrawHoursAction",
+        "approveHoursAction",
+        "rejectHoursAction",
+        "revokeHoursApprovalAction",
+        "assignHoursReviewerAction",
+        "setMinimumHoursAction",
+        "setCategoryHoursAction",
       ]) {
-        expect(
-          await A_.logHoursAction(
-            A.slug,
-            enrollmentId,
-            idle,
-            fd({ activityDate: day(-1), minutes, description: text }),
-          ),
-        ).toEqual({
-          status: "success",
-          message: expect.stringMatching(
-            /^Submitted \d+(h|m)( \d+m)? for review\. You can edit or withdraw it until it is reviewed\.$/,
-          ),
+        expect(A_, name).not.toHaveProperty(name);
+      }
+      expect(views).not.toHaveProperty("getHoursReviewData");
+    });
+
+    it("old entries are kept untouched in the database (history), but the app cannot read them", async () => {
+      // Entries logged before Stage 12.12.
+      for (const [minutes, text] of [
+        [120, "Theory (long)"],
+        [30, "Drill"],
+      ] as const) {
+        await insertLegacyHours(q, {
+          orgId: A.id,
+          enrollmentId,
+          learnerId: U.learner.id,
+          activityDate: day(-1),
+          minutes,
+          description: text,
         });
       }
-      expect((await entries(enrollmentId)).map((e) => e.minutes)).toEqual([90, 30, 45]);
-    });
-
-    it("edits and withdraws own submitted entries; a withdrawn entry cannot be edited", async () => {
-      as("learner");
-      const [first, second] = await entries(enrollmentId);
-      expect(
-        await A_.editHoursAction(
-          A.slug,
-          first.id,
-          idle,
-          fd({ activityDate: day(-2), minutes: "120", description: "Theory (long)" }),
-        ),
-      ).toEqual({
-        status: "success",
-        message: "Changes saved. The entry is still waiting for review.",
-      });
-      expect(await A_.withdrawHoursAction(A.slug, second.id)).toEqual({
-        status: "success",
-        message: "Entry withdrawn. It will not be reviewed and does not count.",
-      });
-      expect(
-        await A_.editHoursAction(A.slug, second.id, idle, fd({ minutes: "10" })),
-      ).toMatchObject({
-        status: "error",
-        message:
-          "This entry has already been reviewed or withdrawn, so it can no longer be changed. Refresh the page to see its current status.",
-      });
-      const rows = await entries(enrollmentId);
-      expect(rows.map((e) => [e.minutes, e.status])).toEqual([
+      expect((await entries(enrollmentId)).map((e) => [e.minutes, e.status])).toEqual([
         [120, "submitted"],
-        [30, "withdrawn"],
-        [45, "submitted"],
+        [30, "submitted"],
       ]);
-    });
-
-    it("another learner cannot log on, edit or withdraw someone else's enrollment/entries", async () => {
-      as("learner2");
-      const [first] = await entries(enrollmentId);
-      expect(
-        await A_.logHoursAction(
-          A.slug,
-          enrollmentId,
-          idle,
-          fd({ activityDate: day(-1), minutes: "60", description: "x" }),
-        ),
-      ).toMatchObject({ status: "error", message: "Enrollment not found." });
-      expect(await A_.withdrawHoursAction(A.slug, first.id)).toMatchObject({ status: "error" });
-      expect(await A_.editHoursAction(A.slug, first.id, idle, fd({ minutes: "1" }))).toMatchObject({
-        status: "error",
-      });
-      expect((await entries(enrollmentId))[0]).toMatchObject({ minutes: 120, status: "submitted" });
-    });
-
-    it("staff cannot log hours (learners only)", async () => {
-      as("coord");
-      expect(
-        await A_.logHoursAction(
-          A.slug,
-          enrollmentId,
-          idle,
-          fd({ activityDate: day(-1), minutes: "60", description: "x" }),
-        ),
-      ).toMatchObject({ message: "Only learners can log their own hours." });
-    });
-  });
-
-  describe("staff review", () => {
-    it("learners cannot review hours, not even their own", async () => {
-      as("learner");
-      const [first] = await entries(enrollmentId);
-      expect(await A_.approveHoursAction(A.slug, first.id, idle, fd())).toMatchObject({
-        message: "You do not have permission to review hours.",
-      });
-      expect((await entries(enrollmentId))[0].status).toBe("submitted");
-    });
-
-    it("the queue shows submitted entries with learner, date, minutes and description", async () => {
-      const d = await views.getHoursReviewData(await actor("assessor"), cohortId);
-      expect(d.queue.map((h) => [h.learner?.name, h.minutes, h.description])).toEqual([
-        [U.learner.name, 120, "Theory (long)"],
-        [U.learner.name, 45, "Yard"],
-      ]);
-      expect(d.cohortTotals).toEqual({ approvedMinutes: 0, pendingMinutes: 165 });
-    });
-
-    it("an assessor approves; rejecting needs a note; reviewed status and totals update", async () => {
-      as("assessor");
-      const [first, , third] = await entries(enrollmentId);
-      // Stage 10.3: not a trainer of this cohort yet -> refused with a clear message.
-      expect(await A_.approveHoursAction(A.slug, first.id, idle, fd({ note: "" }))).toEqual({
-        status: "error",
-        message: "You can only review hours for cohorts where you are an assigned trainer.",
-      });
-      expect((await entries(enrollmentId))[0].status).toBe("submitted");
-      await q(
-        "INSERT INTO cohort_trainers (organization_id, cohort_id, user_id) VALUES ($1, $2, $3)",
-        [A.id, cohortId, U.assessor.id],
+      // The application role has no privilege on the table at all (0043).
+      const { rows } = await q(
+        `SELECT p FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) p
+          WHERE has_table_privilege('credentialtrack_app', 'public.hour_entries', p)`,
       );
-      expect(await A_.approveHoursAction(A.slug, first.id, idle, fd({ note: "" }))).toEqual({
-        status: "success",
-        message: "Approved 2h for T73 learner. These hours now count toward progress.",
-      });
-      expect(await A_.rejectHoursAction(A.slug, third.id, idle, fd({ note: "" }))).toMatchObject({
-        status: "error",
-        fieldErrors: { note: "Please give a reason." },
-      });
-      expect(
-        await A_.rejectHoursAction(A.slug, third.id, idle, fd({ note: "No evidence" })),
-      ).toEqual({
-        status: "success",
-        message: "Rejected 45m for T73 learner. The learner can see your reason.",
-      });
-      expect(await A_.approveHoursAction(A.slug, first.id, idle, fd())).toMatchObject({
-        status: "error",
-      });
-
-      const d = await views.getHoursReviewData(await actor("assessor"), cohortId);
-      expect(d.queue).toEqual([]);
-      const reviewed = await views.getHoursReviewData(await actor("assessor"), cohortId, {
-        status: "all",
-      });
-      // "All statuses" (Stage 10.8) also lists the entry the learner withdrew earlier.
-      expect(reviewed.queue.map((h) => h.status).sort()).toEqual([
-        "approved",
-        "rejected",
-        "withdrawn",
-      ]);
-      expect(d.cohortTotals).toEqual({ approvedMinutes: 120, pendingMinutes: 0 });
-      expect(d.totals.find((t) => t.enrollmentId === enrollmentId)).toMatchObject({
-        approvedMinutes: 120,
-        pendingMinutes: 0,
-      });
-    });
-
-    it("another organization cannot see or review the queue", async () => {
-      await expect(
-        views.getHoursReviewData(await actor("otherOwner", B.slug), cohortId),
-      ).rejects.toThrow("Cohort not found.");
-      as("otherOwner");
-      const [first] = await entries(enrollmentId);
-      expect(await A_.rejectHoursAction(B.slug, first.id, idle, fd({ note: "x" }))).toMatchObject({
-        status: "error",
-        message: "Hour entry not found.",
-      });
+      expect(rows).toEqual([]);
     });
   });
 
   describe("My training", () => {
-    it("shows the learner's own enrollment, totals and the rejection note", async () => {
-      const [item] = await views.getMyTrainingData(await actor("learner"));
-      expect(item).toMatchObject({
-        id: enrollmentId,
+    it("lists only the learner's own enrollment", async () => {
+      const mine = await enrollmentsSvc.listMyEnrollments(await actor("learner"));
+      expect(mine.map((e) => e.id)).toEqual([enrollmentId]);
+      expect(mine[0]).toMatchObject({
         status: "active",
-        canLog: true,
         program: { name: "Forklift Safety" },
         cohort: { name: "Winter 2026", status: "active" },
       });
-      expect(item.hours?.totals).toEqual({ approvedMinutes: 120, pendingMinutes: 0 });
-      expect(item.hours?.entries.find((e) => e.status === "rejected")?.reviewNote).toBe(
-        "No evidence",
-      );
-      // Only their own: learner2's enrollment is not here.
-      const mine = await views.getMyTrainingData(await actor("learner"));
-      expect(mine.map((e) => e.id)).toEqual([enrollmentId]);
     });
   });
 
@@ -573,11 +430,11 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
         status: "error",
         message: "Completed or withdrawn enrollments cannot be changed.",
       });
-      const [item] = await views.getMyTrainingData(await actor("learner"));
-      expect(item).toMatchObject({ status: "completed", canLog: false });
+      const [item] = await enrollmentsSvc.listMyEnrollments(await actor("learner"));
+      expect(item).toMatchObject({ status: "completed" });
     });
 
-    it("withdraws an active enrollment with a note; the learner can no longer log hours", async () => {
+    it("withdraws an active enrollment with a note", async () => {
       as("coord");
       expect(
         await A_.withdrawEnrollmentAction(A.slug, enrollment2Id, idle, fd({ note: "Moved away" })),
@@ -589,15 +446,6 @@ describe.skipIf(!hasTestDatabase)("training UI actions (real database)", () => {
         await q("SELECT status, withdrawal_note FROM enrollments WHERE id = $1", [enrollment2Id])
       ).rows[0];
       expect(row).toEqual({ status: "withdrawn", withdrawal_note: "Moved away" });
-      as("learner2");
-      expect(
-        await A_.logHoursAction(
-          A.slug,
-          enrollment2Id,
-          idle,
-          fd({ activityDate: day(-1), minutes: "60", description: "x" }),
-        ),
-      ).toMatchObject({ status: "error" });
     });
   });
 });

@@ -24,8 +24,10 @@ export const snapshotSummary = v.object({
   requirementsConfigured: v.boolean(),
   averagePercent: v.union(v.number(), v.null()),
   allRequirementsMet: v.union(v.number(), v.null()),
-  approvedMinutes: v.number(),
-  pendingMinutes: v.number(),
+  // Training hours were removed (drizzle/0043): never sent any more; optional only so that
+  // snapshots stored before the change still match the schema.
+  approvedMinutes: v.optional(v.number()),
+  pendingMinutes: v.optional(v.number()),
 });
 
 export const snapshotLearner = v.object({
@@ -35,8 +37,10 @@ export const snapshotLearner = v.object({
   complete: v.boolean(),
   metCount: v.number(),
   totalCount: v.number(),
-  approvedMinutes: v.number(),
-  pendingMinutes: v.number(),
+  // Training hours were removed (drizzle/0043): never sent any more; optional only so that
+  // snapshots stored before the change still match the schema.
+  approvedMinutes: v.optional(v.number()),
+  pendingMinutes: v.optional(v.number()),
 });
 
 /** One cohort's snapshot (the Stage 8.7 ProgressSnapshot). */

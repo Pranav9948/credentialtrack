@@ -1,16 +1,23 @@
 import { Suspense } from "react";
+import { PageHeader, PageSkeleton } from "@/components/page-header";
 import { requireSession } from "@/server/auth/current-user";
-import { ProfileForm } from "./profile-form";
+import { ProfileView } from "./profile-view";
 
 export const metadata = { title: "Profile" };
 
 export default function ProfilePage() {
   return (
-    <main className="mx-auto w-full max-w-xl flex-1 px-6 py-10">
-      <h1 className="mb-6 text-2xl font-semibold">Your profile</h1>
-      <Suspense fallback={<p className="text-zinc-500">Loading…</p>}>
-        <ProfileContent />
-      </Suspense>
+    <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-8 sm:px-6 sm:py-10">
+      <div className="flex flex-col gap-8">
+        <PageHeader
+          eyebrow="Account"
+          title="Your profile"
+          description="Your personal details and sign-in information."
+        />
+        <Suspense fallback={<PageSkeleton blocks={["h-40", "h-52", "h-24"]} />}>
+          <ProfileContent />
+        </Suspense>
+      </div>
     </main>
   );
 }
@@ -18,18 +25,5 @@ export default function ProfilePage() {
 async function ProfileContent() {
   const { user } = await requireSession("/profile");
 
-  return (
-    <div className="flex flex-col gap-8">
-      <dl className="grid grid-cols-[8rem_1fr] gap-y-2 text-sm">
-        <dt className="text-zinc-500">Email</dt>
-        <dd>{user.email}</dd>
-        <dt className="text-zinc-500">User ID</dt>
-        <dd className="font-mono text-xs break-all">{user.sub}</dd>
-      </dl>
-      <ProfileForm name={user.name} />
-      <p className="text-sm text-zinc-500">
-        To change your password, sign out and use &quot;Forgot password&quot; on the sign-in page.
-      </p>
-    </div>
-  );
+  return <ProfileView name={user.name} email={user.email} userId={user.sub} />;
 }

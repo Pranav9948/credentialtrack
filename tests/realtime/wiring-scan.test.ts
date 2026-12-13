@@ -9,11 +9,6 @@ import { describe, expect, it } from "vitest";
  */
 const API = "src/app/api/v1/orgs/[slug]";
 const PROGRESS_ROUTES = [
-  "hours/[entryId]/approve",
-  "hours/[entryId]/reject",
-  "my/enrollments/[enrollmentId]/hours",
-  "my/hours/[entryId]",
-  "my/hours/[entryId]/withdraw",
   "enrollments/[enrollmentId]/complete",
   "enrollments/[enrollmentId]/withdraw",
   "cohorts/[cohortId]/enrollments",

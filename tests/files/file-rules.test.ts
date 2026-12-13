@@ -9,6 +9,7 @@ import {
   kindForMimeType,
   listZipEntries,
   matchesHead,
+  mp4Structure,
   validateFileContent,
   type FileKind,
 } from "@/lib/file-rules";
@@ -90,6 +91,25 @@ const DOCX = office("word/document.xml");
 const XLSX = office("xl/workbook.xml");
 const PPTX = office("ppt/presentation.xml");
 
+/** An MP4 box: 4-byte size + type + body (size 1 = 64-bit "large" size follows). */
+const box = (type: string, body: Uint8Array | number = 0, options: { large?: boolean } = {}) => {
+  const content = typeof body === "number" ? new Uint8Array(body) : body;
+  const header = options.large ? 16 : 8;
+  const out = new Uint8Array(header + content.length);
+  const view = new DataView(out.buffer);
+  if (options.large) {
+    view.setUint32(0, 1);
+    view.setBigUint64(8, BigInt(out.length));
+  } else {
+    view.setUint32(0, out.length);
+  }
+  out.set(enc.encode(type), 4);
+  out.set(content, header);
+  return out;
+};
+const ftyp = (brand = "isom") => box("ftyp", bytes(brand, [0, 0, 2, 0], "isomiso2avc1mp41"));
+const MP4 = bytes(ftyp(), box("moov", 40), box("free", 8), box("mdat", 100));
+
 const VALID: Record<FileKind, Uint8Array> = {
   pdf: PDF,
   docx: DOCX,
@@ -97,18 +117,29 @@ const VALID: Record<FileKind, Uint8Array> = {
   pptx: PPTX,
   png: PNG,
   jpeg: JPEG,
+  mp4: MP4,
 };
 
 describe("the rules table", () => {
-  it("accepts exactly PDF, DOCX, XLSX, PPTX, PNG and JPEG with the agreed limits", () => {
-    expect(Object.keys(FILE_TYPES).sort()).toEqual(["docx", "jpeg", "pdf", "png", "pptx", "xlsx"]);
+  it("accepts exactly PDF, DOCX, XLSX, PPTX, PNG, JPEG and MP4 with the agreed limits", () => {
+    expect(Object.keys(FILE_TYPES).sort()).toEqual([
+      "docx",
+      "jpeg",
+      "mp4",
+      "pdf",
+      "png",
+      "pptx",
+      "xlsx",
+    ]);
+    expect(FILE_TYPES.mp4.maxBytes).toBe(200 * MB);
+    expect(FILE_TYPES.mp4.mimeType).toBe("video/mp4");
     expect(FILE_TYPES.pdf.maxBytes).toBe(25 * MB);
     expect(FILE_TYPES.docx.maxBytes).toBe(25 * MB);
     expect(FILE_TYPES.xlsx.maxBytes).toBe(25 * MB);
     expect(FILE_TYPES.pptx.maxBytes).toBe(25 * MB);
     expect(FILE_TYPES.png.maxBytes).toBe(10 * MB);
     expect(FILE_TYPES.jpeg.maxBytes).toBe(10 * MB);
-    expect(ALLOWED_MIME_TYPES).toHaveLength(6);
+    expect(ALLOWED_MIME_TYPES).toHaveLength(7);
   });
 
   it.each([
@@ -121,7 +152,9 @@ describe("the rules table", () => {
     "application/zip",
     "application/x-7z-compressed",
     "application/gzip",
-    "video/mp4",
+    "video/quicktime",
+    "video/webm",
+    "video/x-msvideo",
     "application/vnd.ms-word.document.macroEnabled.12",
     "application/msword",
     "image/gif",
@@ -278,6 +311,95 @@ describe("validateFileContent (the bytes decide)", () => {
     const big = new Uint8Array(10 * MB + 1);
     big.set(PNG);
     expect(validateFileContent(big, "png")).toEqual({ ok: false, problem: "too-large" });
+  });
+});
+
+describe("MP4 videos (Stage 13: course videos)", () => {
+  const mp4 = (file: Uint8Array) => validateFileContent(file, "mp4");
+
+  it("accepts the declared type and extension, up to 200 MB", () => {
+    const video = (fileName: string, sizeBytes: number) =>
+      checkDeclaredFile({ fileName, mimeType: "video/mp4", sizeBytes });
+    expect(video("lesson.mp4", 200 * MB)).toEqual({ ok: true, kind: "mp4" });
+    expect(video("lesson.MP4", 1000)).toEqual({ ok: true, kind: "mp4" });
+    expect(video("lesson.mp4", 200 * MB + 1)).toEqual({ ok: false, problem: "too-large" });
+    expect(video("lesson.mov", 1000)).toEqual({ ok: false, problem: "extension-mismatch" });
+  });
+
+  it("accepts the common MP4 brands and 64-bit box sizes", () => {
+    for (const brand of ["isom", "mp42", "avc1", "M4V ", "iso6"]) {
+      expect(mp4(bytes(ftyp(brand), box("moov", 8), box("mdat", 8)))).toEqual({
+        ok: true,
+        kind: "mp4",
+      });
+    }
+    expect(mp4(bytes(ftyp(), box("mdat", 32, { large: true }), box("moov", 8)))).toEqual({
+      ok: true,
+      kind: "mp4",
+    });
+  });
+
+  it("accepts a last box that runs to the end of the file (size 0)", () => {
+    const last = box("mdat", 20);
+    new DataView(last.buffer).setUint32(0, 0);
+    expect(mp4(bytes(ftyp(), box("moov", 8), last))).toEqual({ ok: true, kind: "mp4" });
+  });
+
+  it.each<[string, Uint8Array, string]>([
+    [
+      "a QuickTime movie",
+      bytes(ftyp("qt  "), box("moov", 8), box("mdat", 8)),
+      "signature-mismatch",
+    ],
+    [
+      "an unknown brand (HEIF image)",
+      bytes(ftyp("heic"), box("moov", 8), box("mdat", 8)),
+      "signature-mismatch",
+    ],
+    ["no ftyp at the start", bytes(box("moov", 8), ftyp(), box("mdat", 8)), "signature-mismatch"],
+    [
+      "HTML renamed to .mp4",
+      bytes("<!doctype html><script>alert(1)</script>"),
+      "signature-mismatch",
+    ],
+    ["no moov (index)", bytes(ftyp(), box("mdat", 8)), "malformed"],
+    ["two moov boxes", bytes(ftyp(), box("moov", 8), box("moov", 8), box("mdat", 8)), "malformed"],
+    ["no mdat (media)", bytes(ftyp(), box("moov", 8)), "malformed"],
+    ["trailing bytes after the last box", bytes(MP4, [1, 2, 3]), "malformed"],
+    ["a cut-off (truncated) file", MP4.subarray(0, MP4.length - 10), "malformed"],
+    [
+      "a box type that is not text",
+      bytes(ftyp(), box("moov", 8), box("\u0000\u0001ab", 8), box("mdat", 8)),
+      "malformed",
+    ],
+  ])("rejects %s", (_name, file, problem) => {
+    expect(mp4(file)).toEqual({ ok: false, problem });
+  });
+
+  it("rejects a box smaller than its own header", () => {
+    const bad = box("moov", 8);
+    new DataView(bad.buffer).setUint32(0, 4);
+    expect(mp4(bytes(ftyp(), bad, box("mdat", 8)))).toEqual({ ok: false, problem: "malformed" });
+  });
+
+  it("stops at 1024 top-level boxes", () => {
+    const many = Array.from({ length: 1100 }, () => box("free"));
+    expect(mp4(bytes(ftyp(), box("moov", 8), box("mdat", 8), ...many))).toEqual({
+      ok: false,
+      problem: "malformed",
+    });
+  });
+
+  it("walks the boxes with small ranged reads (never the whole file)", () => {
+    const reads: number[] = [];
+    const walk = mp4Structure(MP4.length);
+    let step = walk.next();
+    while (!step.done) {
+      reads.push(step.value);
+      step = walk.next(MP4.subarray(step.value, step.value + 16));
+    }
+    expect(step.value).toEqual({ ok: true, kind: "mp4" });
+    expect(reads).toEqual([0, ftyp().length, ftyp().length + 48, ftyp().length + 64]);
   });
 });
 

@@ -105,7 +105,6 @@ describe.skipIf(!hasTestDatabase)("GET /api/v1/me (app role, real database)", ()
               "programs:view",
               "cohorts:view",
               "enrollments:view",
-              "hours:approve",
               "assessments:conduct",
             ],
           },
@@ -149,7 +148,6 @@ describe.skipIf(!hasTestDatabase)("GET /api/v1/me (app role, real database)", ()
         "programs:view",
         "cohorts:view",
         "enrollments:view",
-        "hours:approve",
         "assessments:conduct",
       ],
     });
@@ -206,7 +204,7 @@ describe.skipIf(!hasTestDatabase)("GET /api/v1/me (app role, real database)", ()
     const sam = await get(USERS.sam, "?org=acme");
     expect(sam.body.data.activeOrganization).toMatchObject({
       role: "learner",
-      permissions: ["org:view", "hours:submit-own", "records:view-own"],
+      permissions: ["org:view", "records:view-own"],
     });
   });
 

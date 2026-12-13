@@ -14,7 +14,7 @@ import { TEST_DB, hasTestDatabase } from "./test-db";
  * totals, and that nothing private leaks.
  *
  * Organization R:
- *   P1 "Alpha" (requirement: 600 approved minutes), P2 "Beta" (no requirements)
+ *   P1 "Alpha" (requirement: course "Foundations"; e1 completed it), P2 "Beta" (no requirements)
  *   K1 (P1, 2026-01-31..2026-12-31), K2 (P2, 2025-03-01..2025-12-31)
  *   e1 Ava/K1/active    approved 600 classroom, pending 60 online, rejected 30, withdrawn 15,
  *                       revoked 90 classroom  -> eligible; certificate c1 valid, expires in 20 days
@@ -201,8 +201,6 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
     completion: reports.parseCompletionQuery({}).query,
     cohorts: reports.parseCohortQuery({}).query,
     learners: reports.parseLearnerQuery({}).query,
-    hours: reports.parseHoursSummaryQuery({}).query,
-    entries: reports.parseHoursEntryQuery({}).query,
     certificates: reports.parseCertificateQuery({}).query,
   });
   /** Every staff loader with default filters, as `a`. */
@@ -212,8 +210,6 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
       () => reports.getCompletionReport(a, d.completion),
       () => reports.getCohortReport(a, d.cohorts),
       () => reports.getLearnerReport(a, d.learners),
-      () => reports.getHoursSummaryReport(a, d.hours),
-      () => reports.getHoursEntryReport(a, d.entries),
       () => reports.getCertificateReport(a, d.certificates),
     ];
   };
@@ -313,10 +309,23 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
       await en(e5, R, K1, "l4", "active", "2026-06-02T10:00:00Z");
       await en(eB, B, KB, "lB", "active", "2026-02-01T10:00:00Z");
 
+      // Stage 12.12: a course requirement (hours requirements are retired); e1 completed it.
+      const course = randomUUID();
       await q(
-        `INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes, status)
-         VALUES ($1,$2,'min_hours',600,'active')`,
-        [R.id, P1],
+        `INSERT INTO courses (id, organization_id, program_id, name, position, status, is_practical)
+         VALUES ($1,$2,$3,'Foundations',0,'active',true)`,
+        [course, R.id, P1],
+      );
+      await q(
+        `INSERT INTO credential_requirements (organization_id, program_id, kind, course_id, status)
+         VALUES ($1,$2,'course',$3,'active')`,
+        [R.id, P1, course],
+      );
+      await q(
+        `INSERT INTO completions (organization_id, enrollment_id, learner_user_id, kind, course_id,
+                                  recorded_by_user_id)
+         VALUES ($1,$2,$3,'course',$4,$5)`,
+        [R.id, e1, people.l1.id, course, people.coord.id],
       );
 
       await hour("approved", {
@@ -638,9 +647,6 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
       const byId = Object.fromEntries(r.items.map((x) => [x.enrollmentId, x]));
       expect(byId[e1]).toMatchObject({
         eligibilityStatus: "eligible",
-        approvedMinutes: 600,
-        pendingMinutes: 60,
-        requiredMinutes: 600,
         enrolledOn: "2026-02-01",
         certificateStatus: "valid",
         certificateNumber: C.c1.number,
@@ -722,71 +728,15 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
       ).rejects.toBeInstanceOf(errors.ValidationError);
     });
 
-    it("hours summary: only approved minutes are approved; the other statuses stay separate", async () => {
-      const r = await reports.getHoursSummaryReport(actor("coord"), {
-        ...DEFAULTS().hours,
-        learner: "Ava",
-      });
-      const rows = r.items.filter((x) => x.enrollmentId === e1);
-      const by = Object.fromEntries(rows.map((x) => [x.category, x]));
-      expect(by.classroom).toMatchObject({
-        approvedMinutes: 600,
-        revokedMinutes: 90,
-        pendingMinutes: 0,
-      });
-      expect(by.online).toMatchObject({ approvedMinutes: 0, pendingMinutes: 60 });
-      expect(by.other).toMatchObject({
-        approvedMinutes: 0,
-        rejectedMinutes: 30,
-        withdrawnMinutes: 15,
-      });
-      expect(rows.reduce((n, x) => n + x.approvedMinutes, 0)).toBe(600);
-      const online = await reports.getHoursSummaryReport(actor("coord"), {
-        ...DEFAULTS().hours,
-        category: "online",
-      });
-      expect(online.items.map((x) => x.category)).toEqual(["online"]);
-      expect(online.total).toBe(1);
-    });
-
-    it("hours entries: status, category and date filters; activity dates as exact text", async () => {
-      const d = DEFAULTS().entries;
-      const all = await reports.getHoursEntryReport(actor("coord"), { ...d, program: P1 });
-      expect(all.total).toBe(6);
-      const pending = await reports.getHoursEntryReport(actor("coord"), {
-        ...d,
-        status: "submitted",
-      });
-      expect(pending.items.map((x) => [x.hourEntryId, x.status])).toEqual([
-        [H.pending, "submitted"],
-      ]);
-      const approvedDay = await reports.getHoursEntryReport(actor("coord"), {
-        ...d,
-        approvedFrom: "2026-03-05",
-        approvedTo: "2026-03-05",
-      });
-      expect(approvedDay.items.map((x) => x.hourEntryId)).toEqual([H.approved]);
-      expect(approvedDay.items[0].activityDate).toBe("2026-03-01");
-      expect(approvedDay.items[0].reviewedAt).toBeInstanceOf(Date);
-      // The approval filter never returns entries that are not (or no longer) approved.
-      const april = await reports.getHoursEntryReport(actor("coord"), {
-        ...d,
-        approvedFrom: "2026-04-01",
-        approvedTo: "2026-04-30",
-      });
-      expect(april.items).toEqual([]);
-      const submittedJune = await reports.getHoursEntryReport(actor("coord"), {
-        ...d,
-        submittedFrom: "2026-06-01",
-        submittedTo: "2026-06-01",
-      });
-      expect(submittedJune.items.map((x) => x.hourEntryId)).toEqual([H.pending]);
-      const revoked = await reports.getHoursEntryReport(actor("coord"), {
-        ...d,
-        status: "revoked",
-      });
-      expect(revoked.items[0]).toMatchObject({ hourEntryId: H.revoked, status: "revoked" });
-      expect(revoked.items[0].revokedAt).toBeInstanceOf(Date);
+    it("Stage 12.12: there are no training-hours loaders any more", () => {
+      for (const name of [
+        "getHoursSummaryReport",
+        "getHoursEntryReport",
+        "parseHoursSummaryQuery",
+        "parseHoursEntryQuery",
+      ]) {
+        expect(reports, name).not.toHaveProperty(name);
+      }
     });
 
     it("certificates: statuses match the database; issue dates are exact UTC days", async () => {
@@ -828,8 +778,6 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
       expect(by[e1]).toMatchObject({
         programName: "Alpha Program",
         enrolledOn: "2026-02-01",
-        approvedMinutes: 600,
-        pendingMinutes: 60,
         eligibilityStatus: "eligible",
         certificateStatus: "valid",
       });
@@ -839,10 +787,6 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
     it("nothing private is ever returned (notes, reasons, verification codes)", async () => {
       const everything = JSON.stringify([
         ...(await Promise.all(allStaffLoaders(actor("owner")).map((load) => load()))),
-        await reports.getHoursEntryReport(actor("owner"), {
-          ...DEFAULTS().entries,
-          pageSize: 100,
-        }),
         await reports.getMyReport(actor("l1")),
         await reports.getMyReport(actor("l2")),
       ]);
@@ -859,25 +803,8 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
     });
 
     it("10-year date ranges: exactly 10 years works end to end; more is refused", async () => {
-      const e = DEFAULTS().entries;
       const c = DEFAULTS().certificates;
       // Exactly 10 years (inclusive) - real results from the database.
-      const entries = await reports.getHoursEntryReport(actor("coord"), {
-        ...e,
-        approvedFrom: "2016-03-05",
-        approvedTo: "2026-03-05",
-      });
-      // Both entries approved in the range (on 2026-03-04 and 2026-03-05).
-      expect(entries.items.map((x) => x.hourEntryId).sort()).toEqual(
-        [H.approved, H.e2approved].sort(),
-      );
-      const submitted = await reports.getHoursEntryReport(actor("coord"), {
-        ...e,
-        submittedFrom: "2016-06-01",
-        submittedTo: "2026-06-01",
-        status: "submitted",
-      });
-      expect(submitted.items.map((x) => x.hourEntryId)).toEqual([H.pending]);
       const issued = await reports.getCertificateReport(actor("coord"), {
         ...c,
         issuedFrom: "2016-11-01",
@@ -888,14 +815,6 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
       );
       // One day more than 10 years: refused, for every range.
       for (const [load, q] of [
-        [
-          reports.getHoursEntryReport,
-          { ...e, submittedFrom: "2016-06-01", submittedTo: "2026-06-02" },
-        ],
-        [
-          reports.getHoursEntryReport,
-          { ...e, approvedFrom: "2016-03-05", approvedTo: "2026-03-06" },
-        ],
         [reports.getCertificateReport, { ...c, issuedFrom: "2016-11-01", issuedTo: "2026-11-02" }],
         [
           reports.getCertificateReport,
@@ -913,13 +832,6 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
         reports.getCohortReport(actor("coord"), {
           ...DEFAULTS().cohorts,
           cohortStatus: "bogus" as never,
-        }),
-      ).rejects.toBeInstanceOf(errors.ValidationError);
-      await expect(
-        reports.getHoursEntryReport(actor("coord"), {
-          ...DEFAULTS().entries,
-          submittedFrom: "2026-05-02",
-          submittedTo: "2026-05-01",
         }),
       ).rejects.toBeInstanceOf(errors.ValidationError);
       await expect(

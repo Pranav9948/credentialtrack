@@ -281,6 +281,62 @@
       "when": 1796637585567,
       "tag": "0039_report_export_downloads",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796924021555,
+      "tag": "0040_video_materials",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797068618492,
+      "tag": "0041_material_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1797073221068,
+      "tag": "0042_retire_training_hours",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1797095434605,
+      "tag": "0043_practical_courses_remove_hours",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797098458197,
+      "tag": "0044_backfill_material_completions",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797101280110,
+      "tag": "0045_assessment_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1797101296541,
+      "tag": "0046_assessment_request_workflow",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797167671394,
+      "tag": "0047_program_assessor",
+      "breakpoints": true
     }
   ]
 }

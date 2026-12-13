@@ -14,8 +14,8 @@ import { TEST_DB, acquireExportJobLock, hasTestDatabase } from "./test-db";
  * existing local file storage in a temporary folder:
  *   - the archive: fixed entry names, valid ZIP (central directory + CRC-32 checked), the
  *     manifest's size and SHA-256 of every other entry, nothing private in any file;
- *   - contents: approved hours only (with the description), every attempt (voided marked, no
- *     reason or note), every completion (revoked marked, no note), the summary PDF;
+ *   - contents (Stage 12.12: no training-hours file any more): every marked trainer assessment
+ *     (no answers or feedback), every completion (revoked marked, no note), the summary PDF;
  *   - certificates: none, valid (first download generated through the shared path), expired
  *     (included, state expired), revoked (never included), stored PDF missing or different
  *     (left out, manifest included: false); migration 0038;
@@ -72,7 +72,6 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
   const certs: Record<string, { id: string; number: string; code: string }> = {};
   const EXPECTED = [
     "evidence-pack/learner-summary.pdf",
-    "evidence-pack/approved-training-hours.csv",
     "evidence-pack/assessment-attempts.csv",
     "evidence-pack/course-completions.csv",
   ];
@@ -290,8 +289,7 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
     builders = await import("@/server/exports/builders");
     pgStore = await import("@/lib/report-exports/pg-store");
     certDocs = await import("@/server/training/certificate-documents");
-    const asm = await import("@/server/training/assessments");
-    const att = await import("@/server/training/assessment-attempts");
+    const asr = await import("@/server/training/assessment-requests");
     const comp = await import("@/server/training/completions");
     const { LocalFileStorage } = await import("@/server/storage/local");
     const { exportFileStorage } = await import("@/server/exports/storage");
@@ -334,8 +332,8 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
       [P1, R.id, PB, B.id],
     );
     await q(
-      `INSERT INTO courses (id, organization_id, program_id, name, position, status)
-       VALUES ($1,$2,$3,'Clinical foundations',0,'active')`,
+      `INSERT INTO courses (id, organization_id, program_id, name, position, status, is_practical)
+       VALUES ($1,$2,$3,'Clinical foundations',0,'active',true)`,
       [C1, R.id, P1],
     );
     await q(
@@ -365,11 +363,7 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
           [id, org.id, cohort, people[who].id],
         );
       }
-      await q(
-        `INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes, status)
-         VALUES ($1,$2,'min_hours',600,'active')`,
-        [R.id, P1],
-      );
+      // Stage 12.12: no hours requirement (retired) - the course and the module.
       await q(
         `INSERT INTO credential_requirements (organization_id, program_id, kind, course_id, status)
          VALUES ($1,$2,'course',$3,'active')`,
@@ -397,34 +391,42 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
       await certificate("c6", R, e6, "l6", P1, null);
       await certificate("cB", B, eB, "lB", PB, null);
     });
-    // Assessments, attempts and completions through the real services.
-    const A1 = await asm.createAssessment(actor("coord"), P1, {
-      title: "Final practical",
-      passMark: 70,
-      maxAttempts: 3,
-      criteria: [{ name: "Only", maxPoints: 10 }],
-    });
-    ids.push(A1.id, A1.criteria[0].id);
-    const first = await att.recordAttempt(actor("coord"), e1, A1.id, {
-      scores: [{ criterionId: A1.criteria[0].id, points: 4 }],
-      note: "Private assessor note",
-    });
-    await att.voidAttempt(actor("coord"), first.id, "Private void reason");
-    const second = await att.recordAttempt(actor("coord"), e1, A1.id, {
-      scores: [{ criterionId: A1.criteria[0].id, points: 9 }],
-    });
-    ids.push(first.id, second.id);
-    await att.recordAttempt(actor("coord"), e2, A1.id, {
-      scores: [{ criterionId: A1.criteria[0].id, points: 2 }],
-    });
+    // Completions and trainer assessments through the real services. A learner can only ask
+    // for an assessment once the required course and module are completed, so the completions
+    // come first (e1's module completion is revoked afterwards).
     const c = await comp.recordCompletion(actor("coord"), e1, {
       kind: "module",
       moduleId: M1,
       note: "Private completion note",
     });
-    await comp.revokeCompletion(actor("coord"), c.id);
     const c2 = await comp.recordCompletion(actor("coord"), e1, { kind: "course", courseId: C1 });
     ids.push(c.id, c2.id);
+    const e2Done = [
+      await comp.recordCompletion(actor("coord"), e2, { kind: "module", moduleId: M1 }),
+      await comp.recordCompletion(actor("coord"), e2, { kind: "course", courseId: C1 }),
+    ];
+    const assess = async (enrollmentId: string, learner: string, marks: number) => {
+      const { id: requestId } = await asr.requestAssessment(actor(learner), enrollmentId);
+      await asr.sendQuestions(actor("coord"), requestId, {
+        questions: [{ question: "Describe the hand hygiene steps.", marks: 10 }],
+        passMarks: 7,
+      });
+      const question = (
+        await q("SELECT id FROM assessment_request_questions WHERE request_id = $1", [requestId])
+      ).rows[0].id as string;
+      await asr.submitAnswers(actor(learner), requestId, [
+        { id: question, answer: "Private review answer" },
+      ]);
+      await asr.markAnswers(actor("coord"), requestId, {
+        marks: [{ id: question, marks }],
+        feedback: "Private assessor feedback",
+      });
+    };
+    await assess(e1, "l1", 4);
+    await assess(e1, "l1", 9);
+    await assess(e2, "l2", 2);
+    await comp.revokeCompletion(actor("coord"), c.id);
+    for (const done of e2Done) await comp.revokeCompletion(actor("coord"), done.id);
   }, 120_000);
   afterAll(async () => {
     await q("DELETE FROM organizations WHERE id = ANY($1)", [[R.id, B.id]]);
@@ -498,7 +500,7 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
       for (const e of pack.entries) {
         expect(e.name).toMatch(/^evidence-pack\/[a-z0-9-]+\.(pdf|csv|json)$/);
       }
-      expect(pack.row.row_count).toBe(2 + 2 + 2); // approved hours + attempts + completions
+      expect(pack.row.row_count).toBe(2 + 2); // attempts + completions
     });
 
     it("the manifest describes every other entry with its exact size and SHA-256", () => {
@@ -527,20 +529,19 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
       expect(Object.keys(m.certificate).sort()).toEqual(["included", "number", "state"]);
     });
 
-    it("approved hours only, with the activity description (CSV rules: BOM, CRLF, formulas)", () => {
-      const e = entry(pack.entries, "approved-training-hours.csv");
+    it("no training-hours file; CSV rules kept (BOM, CRLF)", async () => {
+      expect(pack.entries.some((e) => /hours/.test(e.name))).toBe(false);
+      const e = entry(pack.entries, "assessment-attempts.csv");
       expect([...e.bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
-      const rows = csvRows(e);
-      expect(rows[0]).toBe("Activity date,Category,Minutes,Hours,Description,Approved on");
-      expect(rows.slice(1)).toHaveLength(2);
-      expect(rows.join("\n")).toContain(`"'=Ward rounds, ""night"" shift"`);
-      expect(rows.join("\n")).toContain("Simulation lab");
-      for (const hidden of ["Pending", "Rejected", "Withdrawn", "Revoked", "Other learner"]) {
-        expect(text(e)).not.toContain(hidden);
+      expect(text(e)).toContain("\r\n");
+      // Old hour entries (still kept in the database) never appear in any file.
+      const all = await packText(pack.entries);
+      for (const hidden of ["Ward rounds", "Simulation lab", "Approved hours"]) {
+        expect(all).not.toContain(hidden);
       }
     });
 
-    it("every attempt; the voided one marked voided, without its reason or the note", () => {
+    it("every marked trainer assessment, without the answers or the feedback", () => {
       const rows = csvRows(entry(pack.entries, "assessment-attempts.csv"));
       expect(rows[0]).toBe(
         "Assessment,Attempt number,Date,Score,Maximum score,Percentage,Result,Status",
@@ -550,8 +551,8 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
         return [...cells.slice(0, 2), ...cells.slice(3)];
       });
       expect(body).toEqual([
-        ["Final practical", "1", "4", "10", "40", "fail", "voided"],
-        ["Final practical", "2", "9", "10", "90", "pass", "recorded"],
+        ["Trainer assessment", "1", "4", "10", "40", "fail", "recorded"],
+        ["Trainer assessment", "2", "9", "10", "90", "pass", "recorded"],
       ]);
     });
 
@@ -575,10 +576,8 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
         "Zoë Learner",
         "Critical Care Programme",
         "Spring 2026",
-        "Approved hours",
-        "11h 15m",
         "Eligibility",
-        "Final practical",
+        "Trainer assessment",
         certs.c1.number,
         "Yes (certificate.pdf)",
         "Page 1 of",
@@ -632,8 +631,7 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
         exportId: pack.exportId,
         enrollmentId: e1,
         bytes: pack.bytes.length,
-        files: 6,
-        hours: 2,
+        files: 5,
         attempts: 2,
         completions: 2,
         certificateIncluded: true,
@@ -682,7 +680,6 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
       const m = manifestOf(pack.entries);
       expect(m.learner).toEqual({ name: "Zoë Learner" });
       expect(m.certificate).toEqual({ included: true, number: certs.c1.number, state: "valid" });
-      expect(csvRows(entry(pack.entries, "approved-training-hours.csv"))).toHaveLength(3);
       expect(csvRows(entry(pack.entries, "assessment-attempts.csv"))).toHaveLength(3);
       expect(csvRows(entry(pack.entries, "course-completions.csv"))).toHaveLength(3);
       expectNothingPrivate(await packText(pack.entries));
@@ -965,14 +962,7 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
   describe("the worker", () => {
     it("is registered for evidence_pack (and the CSV/PDF builders are unchanged)", () => {
       expect(typeof builders.EXPORT_BUILDERS.evidence_pack).toBe("function");
-      for (const t of [
-        "completion",
-        "cohorts",
-        "learners",
-        "hours_summary",
-        "hours_entries",
-        "certificates",
-      ] as const) {
+      for (const t of ["completion", "cohorts", "learners", "certificates"] as const) {
         expect(typeof builders.EXPORT_BUILDERS[t]).toBe("function");
       }
       expect(builders.EXPORT_BUILDERS.my_report).toBeUndefined();

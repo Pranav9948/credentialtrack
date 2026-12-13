@@ -405,8 +405,6 @@ describe.skipIf(!hasTestDatabase)("live progress stream route (real database)", 
         requirementsConfigured: false,
         averagePercent: null,
         allRequirementsMet: 0,
-        approvedMinutes: 0,
-        pendingMinutes: 0,
       },
       learners: [],
     };

@@ -1,4 +1,4 @@
-import { FILE_TYPES, kindForMimeType } from "@/lib/file-rules";
+import { FILE_TYPES, VIDEO_MIME_TYPES, kindForMimeType } from "@/lib/file-rules";
 import type { MaterialStatus } from "@/server/db/schema";
 
 /** Display helpers for learning materials (Stage 9.6). Shared by server and client components. */
@@ -14,6 +14,11 @@ export function formatBytes(bytes: number): string {
 export function fileTypeLabel(mimeType: string): string {
   const kind = kindForMimeType(mimeType);
   return kind ? FILE_TYPES[kind].label : "File";
+}
+
+/** Can this material be played in the page (an MP4 video)? */
+export function isVideoMaterial(mimeType: string): boolean {
+  return VIDEO_MIME_TYPES.includes(mimeType);
 }
 
 export const STATUS_LABELS: Record<MaterialStatus, string> = {

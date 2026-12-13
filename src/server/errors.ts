@@ -176,32 +176,6 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
     "Completed or withdrawn enrollments cannot be changed.",
   "Withdrawal details can only be set when withdrawing":
     "Withdrawal details can only be set when withdrawing.",
-  // Stage 6.7: app.hour_entries_guard() and the hours_* functions (drizzle/0009_hour_entries.sql)
-  "A new hour entry must be submitted": "A new hour entry must be submitted.",
-  "Hours can only be logged for active enrollments in active cohorts":
-    "Hours can only be logged for active enrollments in active cohorts.",
-  "The activity date must be within the cohort dates and not in the future":
-    "The activity date must be within the cohort dates and not in the future.",
-  // Stage 10.8: say what happened and what to do (e.g. reviewed in another tab meanwhile).
-  "Only submitted hour entries can be changed":
-    "This entry has already been reviewed or withdrawn, so it can no longer be changed. Refresh the page to see its current status.",
-  "A reason is required to reject hours": "Please give a reason for rejecting these hours.",
-  // Stage 10.4: reviewers (drizzle/0021_hour_reviewers.sql)
-  "The reviewer must be an active trainer of this cohort":
-    "The reviewer must be an active trainer of this cohort.",
-  "The reviewer can only be changed on its own": "The reviewer can only be changed on its own.",
-  // Stage 10.5: revoking approvals (drizzle/0022_revoke_hour_approvals.sql)
-  "Only approved hour entries can be revoked":
-    "Only approved hours can be revoked. This entry may already have been revoked - refresh the page to see its current status.",
-  "A reason is required to revoke an approval": "Please give a reason for revoking this approval.",
-  "Hour entry details cannot be changed when revoking":
-    "Hour entry details cannot be changed when revoking.",
-  "Revocation reasons can only be set when revoking":
-    "Revocation reasons can only be set when revoking.",
-  "Review notes can only be set when reviewing": "Review notes can only be set when reviewing.",
-  "Hour entry details cannot be changed when withdrawing or reviewing":
-    "Hour entry details cannot be changed when withdrawing or reviewing.",
-  "A review must approve or reject": "A review must approve or reject.",
   // Stage 7.4: app.courses_guard() / app.modules_guard() (drizzle/0011_courses_modules.sql)
   "A new course or module must be active": "A new course or module must be active.",
   "Archived programs cannot receive new or unarchived courses":
@@ -224,6 +198,9 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
   "A new trainer assignment must be active": "A new trainer assignment must be active.",
   "Only active assessors can be assigned as trainers":
     "Only active assessors can be assigned as trainers.",
+  // Stage 13.1: the program's assessor (drizzle/0047_program_assessor.sql)
+  "Only active assessors can be chosen as the program's assessor":
+    "Only active assessors can be chosen as the program's assessor.",
   "Trainers can only be assigned to planned or active cohorts":
     "Trainers can only be assigned to planned or active cohorts.",
   // Stage 8.2: app.completions_guard() (drizzle/0015_completions.sql)
@@ -234,6 +211,13 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
   "This course is not part of the cohort's program":
     "This course is not part of the cohort's program.",
   "Archived courses cannot be completed": "Archived courses cannot be completed.",
+  // Stage 12.12: app.completions_guard() (drizzle/0043): only practical courses by hand.
+  "Only practical courses can be marked complete by hand":
+    "Only practical courses can be marked complete by hand. Other courses complete automatically when the learner finishes their materials.",
+  "Practical courses are marked complete by the trainer":
+    "Practical courses are marked complete by the trainer.",
+  "Training hours reports are no longer available":
+    "Training hours reports are no longer available.",
   "Archived modules cannot be completed": "Archived modules cannot be completed.",
   "Revoked completions cannot be changed": "Revoked completions cannot be changed.",
   "Completions of completed or withdrawn enrollments cannot be changed":
@@ -245,7 +229,7 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
   "Archived courses cannot receive new materials": "Archived courses cannot receive new materials.",
   "Archived modules cannot receive new materials": "Archived modules cannot receive new materials.",
   "The organization's storage limit has been reached":
-    "Your organization's storage limit (2 GB) has been reached.",
+    "Your organization's storage limit (20 GB) has been reached.",
   "Rejected materials cannot be changed": "Rejected materials cannot be changed.",
   "This material status change is not allowed": "This material status change is not allowed.",
   // Stage 11.2: assessments (drizzle/0026_assessments.sql)
@@ -284,6 +268,9 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
     "Points must be whole numbers from 0 to the criterion maximum.",
   "This learner has used all attempts for this assessment":
     "This learner has used all attempts for this assessment.",
+  // Stage 12.12: app.assessment_attempts_ready_guard() (drizzle/0042_retire_training_hours.sql)
+  "The learner must complete the required courses before this assessment":
+    "The learner must complete the required courses before this assessment.",
   "A new attempt must be recorded": "A new attempt must be recorded.",
   "Recorded attempts cannot be changed": "Recorded attempts cannot be changed.",
   "This attempt has already been voided": "This attempt has already been voided.",

@@ -1,8 +1,4 @@
 /** Formatting shared by server and client components (no server imports). */
 
-/** 95 -> "1h 35m". */
-export function formatMinutes(minutes: number): string {
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
-}
+/** "2026-12-02 14:05 UTC" - export times are shown in UTC. */
+export const formatDateTime = (d: Date) => `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;

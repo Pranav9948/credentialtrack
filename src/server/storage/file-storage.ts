@@ -18,6 +18,16 @@ import type { DownloadArea, StorageArea } from "./keys";
 /** Uploads are authorized for 10 minutes; download links for 5 minutes. */
 export const UPLOAD_AUTHORIZATION_SECONDS = 10 * 60;
 export const DOWNLOAD_LINK_SECONDS = 5 * 60;
+/**
+ * Watch links (MP4 videos played in the page) last 2 hours: the browser keeps fetching pieces of
+ * the video with the same link while it plays, so a 5-minute link would stop longer videos.
+ */
+export const WATCH_LINK_SECONDS = 2 * 60 * 60;
+
+/** How long a link lasts: "download" (default, 5 minutes) or "watch" (2 hours, videos only). */
+export type LinkLifetime = "download" | "watch";
+export const linkLifetimeSeconds = (lifetime: LinkLifetime = "download"): number =>
+  lifetime === "watch" ? WATCH_LINK_SECONDS : DOWNLOAD_LINK_SECONDS;
 
 export interface StoredObject {
   sizeBytes: number;
@@ -176,6 +186,8 @@ export interface FileStorage {
 
   /**
    * A short-lived (5 minute) link to a file in "files" (or "exports"). The caller has checked access.
+   * `lifetime: "watch"` makes it last 2 hours instead (video playback; the caller allows it only
+   * for videos).
    * `notAfter` (optional, Stage 12.9) caps the expiry - see downloadLinkExpiry; throws
    * LinkExpiredError when the cap is less than a second away. Signing is local (no I/O).
    */
@@ -185,6 +197,7 @@ export interface FileStorage {
     contentType: string;
     disposition: Disposition;
     notAfter?: Date;
+    lifetime?: LinkLifetime;
     /** Stage 12.10: "exports" for report exports; default "files". */
     area?: DownloadArea;
   }): Promise<DownloadLink>;

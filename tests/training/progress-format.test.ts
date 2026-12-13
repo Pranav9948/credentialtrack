@@ -14,12 +14,10 @@ import type { RequirementInfo } from "@/server/training/progress";
 /** Stage 8.6: display helpers - formatting only (numbers come from the calculator). */
 
 const reqs: RequirementInfo[] = [
-  { id: "h", kind: "min_hours", minMinutes: 600, course: null, module: null },
-  { id: "c", kind: "course", minMinutes: null, course: { id: "c1", name: "Theory" }, module: null },
+  { id: "c", kind: "course", course: { id: "c1", name: "Theory" }, module: null },
   {
     id: "m",
     kind: "module",
-    minMinutes: null,
     course: { id: "c1", name: "Theory" },
     module: { id: "m1", name: "Safety" },
   },
@@ -27,13 +25,13 @@ const reqs: RequirementInfo[] = [
 
 describe("progressLabel / metLabel", () => {
   it("shows the calculator's percent, and 'complete' only when complete", () => {
-    const partial = calculateProgress(reqs, 300, [
+    const partial = calculateProgress(reqs, [
       { kind: "course", courseId: "c1", moduleId: null, status: "active" },
     ]);
     expect(progressLabel(partial)).toBe("50%");
-    expect(metLabel(partial)).toBe("1 of 3 requirements met");
+    expect(metLabel(partial)).toBe("1 of 2 requirements met");
 
-    const done = calculateProgress(reqs, 600, [
+    const done = calculateProgress(reqs, [
       { kind: "course", courseId: "c1", moduleId: null, status: "active" },
       { kind: "module", courseId: "c1", moduleId: "m1", status: "active" },
     ]);
@@ -41,7 +39,7 @@ describe("progressLabel / metLabel", () => {
   });
 
   it("no requirements -> 'No requirements configured' (never 0% or 100%)", () => {
-    const p = calculateProgress([], 6000, []);
+    const p = calculateProgress([], []);
     expect(progressLabel(p)).toBe(NO_REQUIREMENTS);
     expect(metLabel(p)).toBe("");
   });
@@ -52,17 +50,20 @@ describe("progressLabel / metLabel", () => {
   });
 
   it("singular wording for one requirement", () => {
-    expect(metLabel(calculateProgress([reqs[0]], 0, []))).toBe("0 of 1 requirement met");
+    expect(metLabel(calculateProgress([reqs[0]], []))).toBe("0 of 1 requirement met");
   });
 });
 
 describe("requirementLabel / completionTarget", () => {
   it("describes each requirement kind", () => {
     expect(reqs.map(requirementLabel)).toEqual([
-      "At least 10h of approved training",
       "Complete course: Theory",
       "Complete module: Safety (Theory)",
     ]);
+    // An old (archived) hours requirement, should one ever be shown.
+    expect(requirementLabel({ kind: "min_hours", course: null, module: null })).toBe(
+      "Training hours (no longer used)",
+    );
   });
 
   it("names a completion from the requirements, or says it is no longer required", () => {

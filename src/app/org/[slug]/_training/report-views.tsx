@@ -6,10 +6,6 @@ import type {
   CohortReportItem,
   CompletionReport,
   CompletionRow,
-  HoursEntryItem,
-  HoursEntryQuery,
-  HoursSummaryItem,
-  HoursSummaryQuery,
   LearnerQuery,
   LearnerReportItem,
   MyReportItem,
@@ -18,7 +14,6 @@ import type {
 import { REPORT_LEARNER_SEARCH_MAX, REPORT_NUMBER_SEARCH_MAX } from "@/server/training/reports";
 import { StateBadge } from "./certificate-ui";
 import { DateRangeFields } from "./date-range-fields";
-import { formatMinutes } from "./format";
 import {
   ASSESSMENT_STATUS_LABELS,
   CERTIFICATE_SORT_LABELS,
@@ -27,11 +22,6 @@ import {
   COHORT_STATUS_LABELS,
   ELIGIBILITY_LABELS,
   ENROLLMENT_STATUS_LABELS,
-  HOURS_ENTRY_SORT_LABELS,
-  HOURS_SUMMARY_SORT_LABELS,
-  HOURS_VIEW_LABELS,
-  HOUR_CATEGORY_FILTER_LABELS,
-  HOUR_STATUS_LABELS,
   LEARNER_CERTIFICATE_LABELS,
   LEARNER_SORT_LABELS,
   type ReportScreen,
@@ -53,7 +43,6 @@ import {
   ELIGIBILITY_TONES,
   EmptyReport,
   FilterForm,
-  HOUR_STATUS_TONES,
   InvalidFilters,
   PAGE_SIZE_OPTIONS,
   Pagination,
@@ -62,9 +51,8 @@ import {
   SelectFilter,
   SummaryCards,
   TextFilter,
-  ViewSwitch,
 } from "./report-ui";
-import { Section, formatDate } from "./ui";
+import { Section } from "./ui";
 
 /**
  * The report screens (Stage 12.3), server-rendered from data the page already loaded (one
@@ -403,12 +391,6 @@ const cohortColumns: readonly Column<CohortReportItem>[] = [
     cell: (r) => `${averageText(r.avgRequirementsMet)} of ${r.requirementsTotal}`,
   },
   {
-    key: "hours",
-    header: "Approved hours",
-    numeric: true,
-    cell: (r) => formatMinutes(r.approvedMinutesTotal),
-  },
-  {
     key: "assess",
     header: "Assessment passes",
     numeric: true,
@@ -473,7 +455,7 @@ export function CohortsScreen({
         rowKey={(r) => r.cohortId}
       />
       <p className="text-xs text-zinc-500">
-        Withdrawn learners are not included in the averages, hours, assessment passes or eligibility
+        Withdrawn learners are not included in the averages, assessment passes or eligibility
         figures.
       </p>
     </div>
@@ -507,23 +489,6 @@ const learnerColumns = (slug: string): readonly Column<LearnerReportItem>[] => [
             ? ` (${WITHDRAWAL_REASON_LABELS[r.withdrawalReason] ?? r.withdrawalReason})`
             : ""}
         </span>
-      </span>
-    ),
-  },
-  {
-    key: "hours",
-    header: "Approved hours",
-    cell: (r) => (
-      <span className="flex flex-col">
-        <span className="tabular-nums">
-          {formatMinutes(r.approvedMinutes)}
-          {r.requiredMinutes > 0 ? ` of ${formatMinutes(r.requiredMinutes)}` : ""}
-        </span>
-        {r.pendingMinutes > 0 && (
-          <span className="text-xs text-zinc-600 dark:text-zinc-400">
-            + {formatMinutes(r.pendingMinutes)} pending review (not counted)
-          </span>
-        )}
       </span>
     ),
   },
@@ -664,314 +629,14 @@ export function LearnersScreen({
         rowKey={(r) => r.enrollmentId}
       />
       <p className="text-xs text-zinc-500">
-        Eligibility is decided by the database with the same rules as certificate issuing. Only
-        approved hours count; pending hours are shown separately. Former members are listed without
-        a name or email.
+        Eligibility is decided by the database with the same rules as certificate issuing. Former
+        members are listed without a name or email.
       </p>
     </div>
   );
 }
 
-// ------------------------------------------------------------------------- D. hours
-
-function HoursViewSwitch({
-  slug,
-  view,
-  shared,
-}: {
-  slug: string;
-  view: "summary" | "entries";
-  shared: { program?: string; cohort?: string; learner?: string };
-}) {
-  return (
-    <ViewSwitch
-      label="Training hours view"
-      options={[
-        {
-          key: "summary",
-          label: HOURS_VIEW_LABELS.summary,
-          href: reportHref(slug, "hours", shared),
-          current: view === "summary",
-        },
-        {
-          key: "entries",
-          label: HOURS_VIEW_LABELS.entries,
-          href: reportHref(slug, "hours-entries", shared),
-          current: view === "entries",
-        },
-      ]}
-    />
-  );
-}
-
-const minutesCell = (n: number) =>
-  n === 0 ? <span className="text-zinc-400 dark:text-zinc-600">0m</span> : formatMinutes(n);
-
-const hoursSummaryColumns: readonly Column<HoursSummaryItem>[] = [
-  {
-    key: "learner",
-    header: "Learner",
-    cell: (r) => <LearnerCell name={r.learnerName} email={r.learnerEmail} />,
-  },
-  {
-    key: "program",
-    header: "Program / cohort",
-    cell: (r) => <ProgramCohortCell program={r.programName} cohort={r.cohortName} />,
-  },
-  {
-    key: "category",
-    header: "Category",
-    cell: (r) => HOUR_CATEGORY_FILTER_LABELS[r.category] ?? r.category,
-  },
-  {
-    key: "approved",
-    header: "Approved",
-    numeric: true,
-    cell: (r) => minutesCell(r.approvedMinutes),
-  },
-  {
-    key: "pending",
-    header: "Pending review",
-    numeric: true,
-    cell: (r) => minutesCell(r.pendingMinutes),
-  },
-  {
-    key: "rejected",
-    header: "Rejected",
-    numeric: true,
-    cell: (r) => minutesCell(r.rejectedMinutes),
-  },
-  {
-    key: "revoked",
-    header: "Approval revoked",
-    numeric: true,
-    cell: (r) => minutesCell(r.revokedMinutes),
-  },
-  {
-    key: "withdrawn",
-    header: "Withdrawn",
-    numeric: true,
-    cell: (r) => minutesCell(r.withdrawnMinutes),
-  },
-  {
-    key: "submitted",
-    header: "Submitted (not withdrawn)",
-    numeric: true,
-    cell: (r) => minutesCell(r.submittedMinutes),
-  },
-];
-
-export function HoursSummaryScreen({
-  slug,
-  data,
-  invalid,
-  options,
-}: ScreenProps<ReportPage<HoursSummaryItem, HoursSummaryQuery>>) {
-  const q = data.query;
-  const query = q as unknown as Record<string, unknown>;
-  return (
-    <div className="flex flex-col gap-6">
-      <HoursViewSwitch
-        slug={slug}
-        view="summary"
-        shared={{ program: q.program, cohort: q.cohort, learner: q.learner }}
-      />
-      <Section title="Filters">
-        <FilterForm
-          action={reportsAction(slug)}
-          hidden={{ report: "hours" }}
-          clearHref={clearFiltersHref(slug, "hours", query)}
-        >
-          <TextFilter
-            label="Learner (name or email)"
-            name="learner"
-            value={q.learner}
-            maxLength={REPORT_LEARNER_SEARCH_MAX}
-          />
-          <ProgramSelect value={q.program} options={options} />
-          <CohortSelect value={q.cohort} program={q.program} options={options} />
-          <SelectFilter
-            label="Category"
-            name="category"
-            value={q.category}
-            options={optionsOf(HOUR_CATEGORY_FILTER_LABELS)}
-          />
-          <SortAndSize sort={q.sort} pageSize={q.pageSize} labels={HOURS_SUMMARY_SORT_LABELS} />
-        </FilterForm>
-        <FilterStatus
-          slug={slug}
-          screen="hours"
-          query={query}
-          invalid={invalid}
-          options={options}
-        />
-      </Section>
-      <SummaryCards
-        title="Training hours summary"
-        items={[{ label: "Learner and category rows matching", value: data.total }]}
-      />
-      <PagedResult
-        slug={slug}
-        screen="hours"
-        data={data}
-        filtered={isFiltered(slug, "hours", query)}
-        noun={["row", "rows"]}
-        nothing="No training hours have been logged in this organization yet."
-        caption="Training hours by learner and category"
-        columns={hoursSummaryColumns}
-        rowKey={(r) => `${r.enrollmentId}:${r.category}`}
-      />
-      <p className="text-xs text-zinc-500">
-        Only approved minutes count toward requirements. Pending, rejected, withdrawn and revoked
-        minutes are listed separately and never as approved.
-      </p>
-    </div>
-  );
-}
-
-const hoursEntryColumns: readonly Column<HoursEntryItem>[] = [
-  { key: "date", header: "Activity date", cell: (r) => r.activityDate },
-  {
-    key: "learner",
-    header: "Learner",
-    cell: (r) => <LearnerCell name={r.learnerName} email={r.learnerEmail} />,
-  },
-  {
-    key: "program",
-    header: "Program / cohort",
-    cell: (r) => <ProgramCohortCell program={r.programName} cohort={r.cohortName} />,
-  },
-  {
-    key: "category",
-    header: "Category",
-    cell: (r) => HOUR_CATEGORY_FILTER_LABELS[r.category] ?? r.category,
-  },
-  { key: "minutes", header: "Time", numeric: true, cell: (r) => formatMinutes(r.minutes) },
-  {
-    key: "status",
-    header: "Status",
-    cell: (r) => (
-      <Pill tone={HOUR_STATUS_TONES[r.status] ?? "neutral"}>
-        {HOUR_STATUS_LABELS[r.status] ?? r.status}
-      </Pill>
-    ),
-  },
-  { key: "submitted", header: "Submitted", cell: (r) => formatDate(r.submittedAt) },
-  {
-    key: "reviewed",
-    header: "Reviewed",
-    cell: (r) =>
-      r.reviewedAt ? (
-        <span className="flex flex-col">
-          <span>{formatDate(r.reviewedAt)}</span>
-          <span className="text-xs text-zinc-600 dark:text-zinc-400">
-            {r.reviewerName ?? "Former member"}
-          </span>
-        </span>
-      ) : (
-        <span className="text-zinc-500">Not reviewed</span>
-      ),
-  },
-  {
-    key: "revoked",
-    header: "Approval revoked",
-    cell: (r) => (r.revokedAt ? formatDate(r.revokedAt) : ""),
-  },
-];
-
-export function HoursEntriesScreen({
-  slug,
-  data,
-  invalid,
-  options,
-}: ScreenProps<ReportPage<HoursEntryItem, HoursEntryQuery>>) {
-  const q = data.query;
-  const query = q as unknown as Record<string, unknown>;
-  return (
-    <div className="flex flex-col gap-6">
-      <HoursViewSwitch
-        slug={slug}
-        view="entries"
-        shared={{ program: q.program, cohort: q.cohort, learner: q.learner }}
-      />
-      <Section title="Filters">
-        <FilterForm
-          action={reportsAction(slug)}
-          hidden={{ report: "hours", view: "entries" }}
-          clearHref={clearFiltersHref(slug, "hours-entries", query)}
-        >
-          <TextFilter
-            label="Learner (name or email)"
-            name="learner"
-            value={q.learner}
-            maxLength={REPORT_LEARNER_SEARCH_MAX}
-          />
-          <ProgramSelect value={q.program} options={options} />
-          <CohortSelect value={q.cohort} program={q.program} options={options} />
-          <SelectFilter
-            label="Category"
-            name="category"
-            value={q.category}
-            options={optionsOf(HOUR_CATEGORY_FILTER_LABELS)}
-          />
-          <SelectFilter
-            label="Approval status"
-            name="status"
-            value={q.status}
-            options={optionsOf(HOUR_STATUS_LABELS)}
-          />
-          <DateRangeFields
-            name="submission"
-            fromLabel="Submitted from"
-            fromName="submittedFrom"
-            fromValue={q.submittedFrom}
-            toLabel="Submitted to"
-            toName="submittedTo"
-            toValue={q.submittedTo}
-          />
-          <DateRangeFields
-            name="approval"
-            fromLabel="Approved from"
-            fromName="approvedFrom"
-            fromValue={q.approvedFrom}
-            toLabel="Approved to"
-            toName="approvedTo"
-            toValue={q.approvedTo}
-          />
-          <SortAndSize sort={q.sort} pageSize={q.pageSize} labels={HOURS_ENTRY_SORT_LABELS} />
-        </FilterForm>
-        <p className="text-xs text-zinc-500">
-          Dates are calendar days in UTC and include both ends; a date range can be at most 10
-          years. An approval date filter shows approved entries only.
-        </p>
-        <FilterStatus
-          slug={slug}
-          screen="hours-entries"
-          query={query}
-          invalid={invalid}
-          options={options}
-        />
-      </Section>
-      <SummaryCards
-        title="Hour entries summary"
-        items={[{ label: "Entries matching the filters", value: data.total }]}
-      />
-      <PagedResult
-        slug={slug}
-        screen="hours-entries"
-        data={data}
-        filtered={isFiltered(slug, "hours-entries", query)}
-        noun={["entry", "entries"]}
-        nothing="No training hours have been logged in this organization yet."
-        caption="Training hour entries"
-        columns={hoursEntryColumns}
-        rowKey={(r) => r.hourEntryId}
-      />
-    </div>
-  );
-}
-
-// ------------------------------------------------------------------------- E. certificates
+// ------------------------------------------------------------------------- D. certificates
 
 const certificateColumns: readonly Column<CertificateReportItem>[] = [
   {
@@ -1132,7 +797,7 @@ export function MyReportScreen({ slug, items }: { slug: string; items: readonly 
     return (
       <EmptyReport>
         You are not enrolled in any program in this organization yet. When a coordinator enrolls
-        you, your progress, hours and certificates will appear here. See{" "}
+        you, your progress, assessments and certificates will appear here. See{" "}
         <Link href={`/org/${s}/my-training`} className="underline">
           My training
         </Link>
@@ -1175,16 +840,6 @@ export function MyReportScreen({ slug, items }: { slug: string; items: readonly 
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-zinc-600 dark:text-zinc-400">Approved hours</dt>
-              <dd className="tabular-nums">
-                {formatMinutes(e.approvedMinutes)}
-                {e.requiredMinutes > 0 ? ` of ${formatMinutes(e.requiredMinutes)} required` : ""}
-                {e.pendingMinutes > 0
-                  ? ` · ${formatMinutes(e.pendingMinutes)} pending review (not counted yet)`
-                  : ""}
-              </dd>
-            </div>
-            <div>
               <dt className="text-xs text-zinc-600 dark:text-zinc-400">Assessments</dt>
               <dd>
                 {ASSESSMENT_STATUS_LABELS[e.assessmentStatus] ?? e.assessmentStatus}
@@ -1218,9 +873,6 @@ export function MyReportScreen({ slug, items }: { slug: string; items: readonly 
           <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs">
             <Link href={`/org/${s}/my-progress`} className="underline">
               Full progress
-            </Link>
-            <Link href={`/org/${s}/my-hours`} className="underline">
-              My approved hours
             </Link>
             {e.certificateStatus !== "none" && (
               <Link href={`/org/${s}/my-certificates`} className="underline">

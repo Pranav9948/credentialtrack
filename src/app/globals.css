@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+/* ============================================================================================
+   Existing base (unchanged): every signed-in page depends on these.
+   ============================================================================================ */
+
 :root {
   --background: #ffffff;
   --foreground: #171717;
@@ -23,4 +27,270 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+/* ============================================================================================
+   Design tokens (additive). New Tailwind utilities only - no existing utility changes meaning:
+   bg-brand-*, text-brand-*, rounded-card / rounded-control, shadow-card / shadow-elevated,
+   max-w-landing, text-display / text-title.
+   ============================================================================================ */
+
+@theme {
+  /* Accent: deep teal. White text passes WCAG AA on brand-600 and darker. */
+  --color-brand-50: #effaf8;
+  --color-brand-100: #d6f1ec;
+  --color-brand-200: #afe2d8;
+  --color-brand-300: #7ccbbd;
+  --color-brand-400: #48ad9f;
+  --color-brand-500: #2b9184;
+  --color-brand-600: #20766c;
+  --color-brand-700: #1c5f58;
+  --color-brand-800: #1b4c47;
+  --color-brand-900: #193f3b;
+  --color-brand-950: #0a2422;
+
+  /* Radii */
+  --radius-control: 0.625rem;
+  --radius-card: 1rem;
+
+  /* Elevation */
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.04), 0 1px 3px rgb(15 23 42 / 0.04);
+  --shadow-card-hover: 0 2px 4px rgb(15 23 42 / 0.04), 0 12px 28px -8px rgb(15 23 42 / 0.14);
+  --shadow-elevated: 0 1px 2px rgb(15 23 42 / 0.05), 0 24px 48px -16px rgb(15 23 42 / 0.22);
+
+  /* Layout */
+  --container-landing: 76rem;
+
+  /* Fluid type scale for marketing headings (never clips at 320px, caps on large screens) */
+  --text-display: clamp(2.125rem, 1.5rem + 2.8vw, 3.5rem);
+  --text-display--line-height: 1.06;
+  --text-display--letter-spacing: -0.035em;
+  --text-title: clamp(1.75rem, 1.4rem + 1.5vw, 2.5rem);
+  --text-title--line-height: 1.15;
+  --text-title--letter-spacing: -0.025em;
+}
+
+/* Semantic surface/text tokens for the opt-in ui-* classes (light + dark). */
+:root {
+  --ui-surface: #ffffff;
+  --ui-surface-muted: #f8fafc;
+  --ui-border: #e2e8f0;
+  --ui-border-strong: #cbd5e1;
+  --ui-text: #0f172a;
+  --ui-text-muted: #475569;
+  --ui-text-subtle: #64748b;
+  --ui-focus: var(--color-brand-600);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ui-surface: #0f1115;
+    --ui-surface-muted: #15181e;
+    --ui-border: #262b33;
+    --ui-border-strong: #3a414c;
+    --ui-text: #f1f5f9;
+    --ui-text-muted: #a3adbb;
+    --ui-text-subtle: #8792a2;
+    --ui-focus: var(--color-brand-300);
+  }
+}
+
+/* ============================================================================================
+   Opt-in components. Nothing uses these unless it adds the class, so existing pages are
+   unaffected. Utilities still override them (components layer).
+   ============================================================================================ */
+
+@layer components {
+  .ui-btn {
+    display: inline-flex;
+    min-height: 2.75rem; /* 44px touch target */
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    padding-inline: 1.125rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.25rem;
+    white-space: nowrap;
+    transition:
+      background-color 150ms ease,
+      border-color 150ms ease,
+      color 150ms ease,
+      box-shadow 150ms ease;
+  }
+  .ui-btn:focus-visible {
+    outline: 2px solid var(--ui-focus);
+    outline-offset: 2px;
+  }
+  .ui-btn-primary {
+    background-color: var(--color-brand-700);
+    color: #ffffff;
+    box-shadow: 0 1px 2px rgb(15 23 42 / 0.12);
+  }
+  .ui-btn-primary:hover {
+    background-color: var(--color-brand-800);
+  }
+  .ui-btn-secondary {
+    border-color: var(--ui-border-strong);
+    background-color: var(--ui-surface);
+    color: var(--ui-text);
+    box-shadow: 0 1px 2px rgb(15 23 42 / 0.05);
+  }
+  .ui-btn-secondary:hover {
+    background-color: var(--ui-surface-muted);
+  }
+  .ui-btn-ghost {
+    color: var(--ui-text);
+  }
+  .ui-btn-ghost:hover {
+    background-color: var(--ui-surface-muted);
+  }
+  /* For dark/brand backgrounds */
+  .ui-btn-inverse {
+    background-color: #ffffff;
+    color: var(--color-brand-900);
+  }
+  .ui-btn-inverse:hover {
+    background-color: var(--color-brand-50);
+  }
+  .ui-btn-outline-inverse {
+    border-color: rgb(255 255 255 / 0.35);
+    color: #ffffff;
+  }
+  .ui-btn-outline-inverse:hover {
+    background-color: rgb(255 255 255 / 0.1);
+  }
+  .ui-btn-inverse:focus-visible,
+  .ui-btn-outline-inverse:focus-visible {
+    outline-color: #ffffff;
+  }
+
+  .ui-card {
+    border: 1px solid var(--ui-border);
+    border-radius: var(--radius-card);
+    background-color: var(--ui-surface);
+    box-shadow: var(--shadow-card);
+  }
+  .ui-card-interactive {
+    transition:
+      box-shadow 200ms ease,
+      border-color 200ms ease,
+      transform 200ms ease;
+  }
+  .ui-card-interactive:hover {
+    border-color: var(--ui-border-strong);
+    box-shadow: var(--shadow-card-hover);
+    transform: translateY(-2px);
+  }
+
+  .ui-input {
+    min-height: 2.75rem;
+    width: 100%;
+    border: 1px solid var(--ui-border-strong);
+    border-radius: var(--radius-control);
+    background-color: var(--ui-surface);
+    padding: 0.5rem 0.75rem;
+    color: var(--ui-text);
+    font-size: 0.9375rem;
+  }
+  .ui-input:focus-visible {
+    border-color: var(--ui-focus);
+    outline: 2px solid color-mix(in srgb, var(--ui-focus) 35%, transparent);
+    outline-offset: 0;
+  }
+}
+
+/* ============================================================================================
+   Public home page only (scoped to [data-landing], set in src/app/page.tsx).
+   ============================================================================================ */
+
+/* The home page brings its own header: hide the shared one there (signed-in pages keep it). */
+body:has([data-landing]) [data-site-header] {
+  display: none;
+}
+
+/* The home page is a light design in every system theme. */
+body:has([data-landing]) {
+  background: #ffffff;
+  color: #0f172a;
+}
+[data-landing] {
+  color-scheme: light;
+  --ui-surface: #ffffff;
+  --ui-surface-muted: #f8fafc;
+  --ui-border: #e2e8f0;
+  --ui-border-strong: #cbd5e1;
+  --ui-text: #0f172a;
+  --ui-text-muted: #475569;
+  --ui-text-subtle: #64748b;
+  --ui-focus: var(--color-brand-600);
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  overflow-x: clip;
+}
+
+[data-landing] :where(a, button):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 3px;
+}
+[data-landing] #security :where(a, button):focus-visible {
+  outline-color: #ffffff;
+}
+
+html:has([data-landing]) {
+  scroll-behavior: smooth;
+}
+
+/* Faint grid behind the hero */
+[data-landing] .landing-grid {
+  background-image:
+    linear-gradient(to right, rgb(15 23 42 / 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(15 23 42 / 0.05) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+/* "How it works": vertical line on small screens, horizontal line on large screens. */
+[data-landing] .landing-step::before {
+  content: "";
+  position: absolute;
+  top: 2.75rem;
+  bottom: 0;
+  left: calc(1.375rem - 0.5px);
+  width: 1px;
+  background: var(--ui-border-strong);
+}
+[data-landing] .landing-step:last-child::before {
+  display: none;
+}
+@media (min-width: 48rem) {
+  [data-landing] .landing-step::before {
+    display: none;
+  }
+}
+@media (min-width: 64rem) {
+  [data-landing] .landing-steps::before {
+    content: "";
+    position: absolute;
+    top: calc(1.375rem - 0.5px);
+    left: 1.375rem;
+    right: calc((100% - 5 * 1rem) / 6 - 1.375rem);
+    height: 1px;
+    background: var(--ui-border-strong);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:has([data-landing]) {
+    scroll-behavior: auto;
+  }
+  [data-landing] *,
+  [data-landing] *::before,
+  [data-landing] *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+  [data-landing] .ui-card-interactive:hover {
+    transform: none;
+  }
 }

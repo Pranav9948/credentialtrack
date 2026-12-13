@@ -13,12 +13,14 @@ import { TEST_DB, hasTestDatabase } from "./test-db";
  * learners with IDENTICAL names and 230 hour entries with identical dates, for paging (ties
  * must be broken by the id: no duplicates, no gaps). Fixture rows are written by the test
  * administrator with triggers off (the workflows themselves are covered by earlier stages),
- * except the assessment and its passing attempt, which go through the real services.
+ * except the trainer's assessment e1 passed, which goes through the real services.
  *
  * Expected values for R (worked out from the fixture):
  *   e1 Ava/K1/active     hours: approved 400 classroom + 200 practical, submitted 60 online,
- *                        rejected 30 other, withdrawn 15 other, revoked 90 classroom; passed A1
- *                        -> min 600 met, practical 200>=120 met, A1 met: ELIGIBLE 3/3
+ *                        rejected 30 other, withdrawn 15 other, revoked 90 classroom; passed the trainer's assessment;
+ *                        completed courses "Foundations" and "Practical skills"
+ *                        -> both courses met, assessment met: ELIGIBLE 3/3 (program 1 requires
+ *                        two courses and the trainer's assessment; hours no longer count)
  *                        certificate c1 valid, expires in 20 days (expiring_30)
  *   e2 Ben_/K1/completed approved 100 classroom (reviewer no longer a member) -> 0/3
  *   e3 Cara/K1/withdrawn approved 50 practical -> withdrawn, 0/3
@@ -27,10 +29,7 @@ import { TEST_DB, hasTestDatabase } from "./test-db";
  *   e5 Dan (no membership row any more)/K2/active -> 0/3, name/email hidden
  */
 describe.skipIf(!hasTestDatabase)("report data functions (real database)", () => {
-  type Assessment = import("@/server/training/assessments").Assessment;
-  let asm: typeof import("@/server/training/assessments");
-  let att: typeof import("@/server/training/assessment-attempts");
-  let ledger: typeof import("@/server/training/ledger");
+  let asr: typeof import("@/server/training/assessment-requests");
   let client: typeof import("@/server/db/client");
   let admin: pg.Client;
   let appPool: pg.Pool;
@@ -51,12 +50,6 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
     org: { id: people[who].org.id },
     role: people[who].role as Role,
   });
-  const access = (who: string) =>
-    ({
-      ...actor(who),
-      org: { ...people[who].org, name: "x", status: "active" },
-    }) as unknown as import("@/server/authz/org-access").OrgAccess;
-
   // Fixed ids.
   const [P1, P2, P3, PB, PL] = [
     randomUUID(),
@@ -74,8 +67,8 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
   ];
   const [e1, e2, e3, e4, e5, eB] = [1, 2, 3, 4, 5, 6].map(() => randomUUID());
   const H: Record<string, string> = {};
+  const COMPLETIONS: string[] = []; // e1's two course completions
   const C: Record<string, { id: string; number: string }> = {};
-  let A1: Assessment;
 
   /** A user; with a membership (3 years old) unless role is null. */
   async function addPerson(who: string, role: Role | null, org: Org, name = `T122 ${who}`) {
@@ -289,57 +282,6 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
   const learners = (who: string, f: LearnerFilters = {}, timeZone?: string) =>
     call(who, learnersSql, learnersArgs(who, f), timeZone);
 
-  const summarySql = "SELECT * FROM app.report_hours_summary($1, $2, $3, $4, $5, $6, $7, $8)";
-  type SummaryFilters = Page & {
-    program?: string;
-    cohort?: string;
-    learner?: string;
-    category?: string;
-  };
-  const summaryArgs = (who: string, f: SummaryFilters = {}) => [
-    "org" in f ? f.org : people[who].org.id,
-    f.program ?? null,
-    f.cohort ?? null,
-    f.learner ?? null,
-    f.category ?? "all",
-    f.sort ?? "learner_asc",
-    f.limit ?? 100,
-    f.offset ?? 0,
-  ];
-  const summary = (who: string, f: SummaryFilters = {}) =>
-    call(who, summarySql, summaryArgs(who, f));
-
-  const entriesSql = `SELECT * FROM app.report_hours_entries($1, $2, $3, $4, $5, $6, $7::date, $8::date,
-                                                             $9::date, $10::date, $11, $12, $13)`;
-  type EntryFilters = Page & {
-    program?: string;
-    cohort?: string;
-    learner?: string;
-    category?: string;
-    status?: string;
-    submittedFrom?: string;
-    submittedTo?: string;
-    approvedFrom?: string;
-    approvedTo?: string;
-  };
-  const entriesArgs = (who: string, f: EntryFilters = {}) => [
-    "org" in f ? f.org : people[who].org.id,
-    f.program ?? null,
-    f.cohort ?? null,
-    f.learner ?? null,
-    f.category ?? "all",
-    f.status ?? "all",
-    f.submittedFrom ?? null,
-    f.submittedTo ?? null,
-    f.approvedFrom ?? null,
-    f.approvedTo ?? null,
-    f.sort ?? "activity_desc",
-    f.limit ?? 100,
-    f.offset ?? 0,
-  ];
-  const entries = (who: string, f: EntryFilters = {}, timeZone?: string) =>
-    call(who, entriesSql, entriesArgs(who, f), timeZone);
-
   const certArgsSql = `($1, $2, $3, $4, $5, $6::date, $7::date, $8::date, $9::date, $10, $11, $12)`;
   const certsSql = `SELECT * FROM app.report_certificates${certArgsSql}`;
   type CertFilters = Page & {
@@ -380,16 +322,12 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
     ["report_completion", completionSql, (_w, org) => [org, null, null]],
     ["report_cohorts", cohortsSql, (w, org) => cohortsArgs(w, { org })],
     ["report_learners", learnersSql, (w, org) => learnersArgs(w, { org })],
-    ["report_hours_summary", summarySql, (w, org) => summaryArgs(w, { org })],
-    ["report_hours_entries", entriesSql, (w, org) => entriesArgs(w, { org })],
     ["report_certificates", certsSql, (w, org) => certsArgs(w, { org })],
   ];
 
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_DB.app;
-    asm = await import("@/server/training/assessments");
-    att = await import("@/server/training/assessment-attempts");
-    ledger = await import("@/server/training/ledger");
+    asr = await import("@/server/training/assessment-requests");
     client = await import("@/server/db/client");
     admin = new pg.Client({ connectionString: TEST_DB.admin });
     await admin.connect();
@@ -491,13 +429,31 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
       await en(e5, R, K2, "l4", "active", "2026-06-02T10:00:00Z");
       await en(eB, B, KB, "lB", "active", "2026-02-01T10:00:00Z");
 
-      // Program 1's requirements (program 2 and 3 have none).
-      await q(
-        `INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes,
-                                              hour_category, status) VALUES
-           ($1,$2,'min_hours',600,NULL,'active'), ($1,$2,'category_hours',120,'practical','active')`,
-        [R.id, P1],
-      );
+      // Program 1's requirements (program 2 and 3 have none): two courses (Stage 12.12 - hours
+      // requirements are retired); e1 completed both.
+      for (const [position, name] of [
+        [0, "Foundations"],
+        [1, "Practical skills"],
+      ] as const) {
+        const course = randomUUID();
+        await q(
+          `INSERT INTO courses (id, organization_id, program_id, name, position, status)
+           VALUES ($1,$2,$3,$4,$5,'active')`,
+          [course, R.id, P1, name, position],
+        );
+        await q(
+          `INSERT INTO credential_requirements (organization_id, program_id, kind, course_id, status)
+           VALUES ($1,$2,'course',$3,'active')`,
+          [R.id, P1, course],
+        );
+        const done = await q(
+          `INSERT INTO completions (organization_id, enrollment_id, learner_user_id, kind, course_id,
+                                    recorded_by_user_id)
+           VALUES ($1,$2,$3,'course',$4,$5) RETURNING id`,
+          [R.id, e1, people.l1.id, course, people.coord.id],
+        );
+        COMPLETIONS.push(done.rows[0].id);
+      }
 
       const T = (s: string) => `2026-${s}Z`;
       await hour("h1", {
@@ -653,23 +609,30 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
       );
     });
 
-    // The assessment and the passing attempt through the real services; then its requirement.
-    A1 = await asm.createAssessment(actor("coord"), P1, {
-      title: "Final practical",
-      passMark: 70,
-      maxAttempts: 3,
-      criteria: [{ name: "Only", maxPoints: 10 }],
-    });
-    await att.recordAttempt(actor("coord"), e1, A1.id, {
-      scores: [{ criterionId: A1.criteria[0].id, points: 9 }],
-    });
+    // The trainer's assessment requirement; e1 passes it through the real services (e1 already
+    // holds certificate c1, so no second certificate is issued).
     await replica(async () => {
       await q(
-        `INSERT INTO credential_requirements (organization_id, program_id, kind, assessment_id, status)
-         VALUES ($1,$2,'pass_assessment',$3,'active')`,
-        [R.id, P1, A1.id],
+        `INSERT INTO credential_requirements (organization_id, program_id, kind, status)
+         VALUES ($1,$2,'pass_assessment','active')`,
+        [R.id, P1],
       );
     });
+    const { id: requestId } = await asr.requestAssessment(actor("l1"), e1);
+    await asr.sendQuestions(actor("coord"), requestId, {
+      questions: [{ question: "Explain the procedure.", marks: 10 }],
+      passMarks: 7,
+    });
+    const question = (
+      await q("SELECT id FROM assessment_request_questions WHERE request_id = $1", [requestId])
+    ).rows[0].id as string;
+    await asr.submitAnswers(actor("l1"), requestId, [{ id: question, answer: "My answer" }]);
+    expect(
+      await asr.markAnswers(actor("coord"), requestId, {
+        marks: [{ id: question, marks: 9 }],
+        feedback: "",
+      }),
+    ).toMatchObject({ passed: true });
   }, 120_000);
 
   afterAll(async () => {
@@ -686,8 +649,6 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
       "report_completion",
       "report_cohorts",
       "report_learners",
-      "report_hours_summary",
-      "report_hours_entries",
       "report_certificates",
       "my_report",
     ];
@@ -718,6 +679,14 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
         expect(r.public, r.proname).toBe(false);
         expect(r.app, r.proname).toBe(REPORTS.includes(r.proname));
       }
+    });
+
+    it("Stage 12.12: the training-hours report functions are gone", async () => {
+      const { rows } = await q(
+        `SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'app' AND p.proname IN ('report_hours_summary', 'report_hours_entries')`,
+      );
+      expect(rows).toEqual([]);
     });
 
     it("the application role cannot call the unchecked helper directly", async () => {
@@ -809,8 +778,6 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
         );
         expect(await cohorts("owner", f(foreign))).toEqual([]);
         expect(await learners("owner", f(foreign))).toEqual([]);
-        expect(await summary("owner", f(foreign))).toEqual([]);
-        expect(await entries("owner", f(foreign))).toEqual([]);
       }
       expect(await certs("owner", { program: PB })).toEqual([]);
       // The foreign-filter summary is the all-zero row (not an error).
@@ -1035,7 +1002,7 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
         completed_on: null,
         withdrawn_on: null,
         withdrawal_reason: null,
-        required_minutes: 600,
+        required_minutes: null, // Stage 12.12: no hours requirement
         approved_minutes: 600, // revoked 90 never counts
         pending_minutes: 60,
         requirements_met: 3,
@@ -1144,181 +1111,7 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
     });
   });
 
-  // ==================================================================== D. hours reports
-  describe("training hours summary", () => {
-    it("one row per enrollment and category, minutes by status", async () => {
-      const rows = await summary("coord");
-      expect(
-        rows.map(
-          (r) =>
-            `${r.enrollment_id === e1 ? "e1" : r.enrollment_id === e2 ? "e2" : r.enrollment_id === e3 ? "e3" : "e4"}:${r.category}`,
-        ),
-      ).toEqual([
-        "e1:classroom",
-        "e1:online",
-        "e1:other",
-        "e1:practical",
-        "e4:other",
-        "e2:classroom",
-        "e3:practical",
-      ]);
-      const pick = (e: string, cat: string) =>
-        rows.find((r) => r.enrollment_id === e && r.category === cat)!;
-      expect(pick(e1, "classroom")).toMatchObject({
-        submitted_minutes: 490,
-        approved_minutes: 400,
-        pending_minutes: 0,
-        rejected_minutes: 0,
-        withdrawn_minutes: 0,
-        revoked_minutes: 90,
-        total_count: 7,
-      });
-      expect(pick(e1, "other")).toMatchObject({
-        submitted_minutes: 30, // withdrawn entries are not "submitted"
-        approved_minutes: 0,
-        rejected_minutes: 30,
-        withdrawn_minutes: 15,
-      });
-      expect(pick(e1, "online")).toMatchObject({ submitted_minutes: 60, pending_minutes: 60 });
-      expect(pick(e1, "practical")).toMatchObject({ approved_minutes: 200 });
-      expect(pick(e2, "classroom")).toMatchObject({
-        learner_name: "Ben_Learner",
-        approved_minutes: 100,
-      });
-    });
-
-    it("filters and sorts", async () => {
-      const practical = await summary("coord", { category: "practical" });
-      expect(practical.map((r) => r.enrollment_id)).toEqual([e1, e3]);
-      expect(practical[0].total_count).toBe(2);
-      expect((await summary("coord", { learner: "cara" })).map((r) => r.enrollment_id)).toEqual([
-        e3,
-      ]);
-      expect((await summary("coord", { program: P2 })).map((r) => r.enrollment_id)).toEqual([e4]);
-      const approved = await summary("coord", { sort: "approved_desc" });
-      expect(approved.map((r) => r.approved_minutes)).toEqual([400, 200, 120, 100, 50, 0, 0]);
-      expect((await summary("coord", { limit: 2, offset: 6 })).length).toBe(1);
-    });
-  });
-
-  describe("training hours entries", () => {
-    it("rows, columns and nothing private", async () => {
-      const rows = await entries("coord");
-      expect(rows).toHaveLength(9);
-      expect(rows[0].total_count).toBe(9);
-      // Default: newest activity first.
-      expect(col(rows, "hour_entry_id")[0]).toBe(H.h3);
-      expect(byId(rows, "hour_entry_id", H.h1)).toEqual({
-        hour_entry_id: H.h1,
-        enrollment_id: e1,
-        learner_name: "Ava Learner",
-        learner_email: `t122-${run}-l1@example.com`,
-        program_id: P1,
-        program_name: "Alpha Program",
-        cohort_id: K1,
-        cohort_name: "K1 Spring",
-        activity_date: "2026-03-01",
-        category: "classroom",
-        minutes: 400,
-        status: "approved",
-        submitted_at: new Date("2026-03-02T09:00:00Z"),
-        reviewed_at: new Date("2026-03-05T12:00:00Z"),
-        reviewer_name: "T122 coord",
-        revoked_at: null,
-        total_count: 9,
-      });
-      expect(byId(rows, "hour_entry_id", H.h7).reviewer_name).toBeNull(); // former member
-      expect(byId(rows, "hour_entry_id", H.h3).reviewer_name).toBeNull(); // not reviewed
-      expect(byId(rows, "hour_entry_id", H.h6)).toMatchObject({
-        status: "revoked",
-        revoked_at: new Date("2026-04-07T09:00:00Z"),
-      });
-      expect(JSON.stringify(rows)).not.toContain("Private");
-      expect(JSON.stringify(rows)).not.toContain(H.hB);
-    });
-
-    it("status, category, learner and program filters", async () => {
-      const ids = (f: EntryFilters) =>
-        entries("coord", f).then((r) => col(r, "hour_entry_id").sort());
-      expect(await ids({ status: "approved" })).toEqual([H.h1, H.h2, H.h7, H.h8, H.h9].sort());
-      expect(await ids({ status: "revoked" })).toEqual([H.h6]);
-      expect(await ids({ status: "withdrawn" })).toEqual([H.h5]);
-      expect(await ids({ category: "other" })).toEqual([H.h4, H.h5, H.h9].sort());
-      expect(await ids({ learner: "BEN" })).toEqual([H.h7]);
-      expect(await ids({ program: P2 })).toEqual([H.h9]);
-      expect(await ids({ cohort: K1, status: "approved", category: "practical" })).toEqual(
-        [H.h2, H.h8].sort(),
-      );
-    });
-
-    it("submission and approval date ranges are whole UTC days (boundaries exact)", async () => {
-      for (const tz of ["UTC", "Pacific/Kiritimati", "America/Adak"]) {
-        const ids = (f: EntryFilters) =>
-          entries("coord", f, tz).then((r) => col(r, "hour_entry_id").sort());
-        // h2 submitted 2026-05-31 23:59:59.999 UTC, h3 at 2026-06-01 00:00:00 UTC.
-        expect(await ids({ submittedFrom: "2026-06-01", submittedTo: "2026-06-01" }), tz).toEqual([
-          H.h3,
-        ]);
-        expect(await ids({ submittedFrom: "2026-05-31", submittedTo: "2026-05-31" }), tz).toEqual([
-          H.h2,
-        ]);
-        expect(await ids({ submittedFrom: "2026-06-02" }), tz).toEqual([]);
-        // h2 approved 2026-06-01 00:00:00, h7 approved 2026-05-31 23:59:59.999 UTC.
-        expect(await ids({ approvedFrom: "2026-06-01", approvedTo: "2026-06-01" }), tz).toEqual([
-          H.h2,
-        ]);
-        expect(await ids({ approvedFrom: "2026-05-31", approvedTo: "2026-05-31" }), tz).toEqual([
-          H.h7,
-        ]);
-      }
-      // Only APPROVED entries match an approval range: h6 (revoked, approved on 04-06) and h4
-      // (rejected on 04-02) never do.
-      const ids = (f: EntryFilters) => entries("coord", f).then((r) => col(r, "hour_entry_id"));
-      expect(await ids({ approvedFrom: "2026-04-06", approvedTo: "2026-04-06" })).toEqual([]);
-      expect(await ids({ approvedFrom: "2026-04-02", approvedTo: "2026-04-02" })).toEqual([]);
-      expect(await ids({ approvedTo: "2026-03-05" })).toEqual([H.h1, H.h8, H.h9]);
-    });
-
-    it("sorts", async () => {
-      const ids = (sort: string) => entries("coord", { sort }).then((r) => col(r, "hour_entry_id"));
-      expect(await ids("activity_desc")).toEqual([
-        H.h3,
-        H.h6,
-        H.h5,
-        H.h4,
-        H.h2,
-        H.h7,
-        H.h1,
-        H.h8,
-        H.h9,
-      ]);
-      expect(await ids("submitted_desc")).toEqual([
-        H.h3,
-        H.h2,
-        H.h6,
-        H.h5,
-        H.h4,
-        H.h7,
-        H.h1,
-        H.h8,
-        H.h9,
-      ]);
-      // Learner name, then newest submitted first.
-      expect(await ids("learner_asc")).toEqual([
-        H.h3,
-        H.h2,
-        H.h6,
-        H.h5,
-        H.h4,
-        H.h1,
-        H.h9,
-        H.h7,
-        H.h8,
-      ]);
-    });
-  });
-
-  // ===================================================================== E. certificates
+  // ===================================================================== D. certificates
   describe("certificate report", () => {
     it("the register's rows, order and total, plus email and one status", async () => {
       const report = await certs("coord");
@@ -1444,22 +1237,6 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
         learnersSql,
         learnersArgs("owner", { org: R.id, learner: "x".repeat(101) }),
       ],
-      ["summary category", summarySql, summaryArgs("owner", { org: R.id, category: "lecture" })],
-      ["summary sort", summarySql, summaryArgs("owner", { org: R.id, sort: "activity_desc" })],
-      ["summary text", summarySql, summaryArgs("owner", { org: R.id, learner: "y".repeat(101) })],
-      ["entries status", entriesSql, entriesArgs("owner", { org: R.id, status: "pending" })],
-      ["entries category", entriesSql, entriesArgs("owner", { org: R.id, category: "ALL" })],
-      ["entries sort", entriesSql, entriesArgs("owner", { org: R.id, sort: "learner_desc" })],
-      [
-        "entries submitted range",
-        entriesSql,
-        entriesArgs("owner", { org: R.id, submittedFrom: "2026-06-02", submittedTo: "2026-06-01" }),
-      ],
-      [
-        "entries approved range",
-        entriesSql,
-        entriesArgs("owner", { org: R.id, approvedFrom: "2026-06-02", approvedTo: "2026-06-01" }),
-      ],
       ["certs status", certsSql, certsArgs("owner", { org: R.id, status: "none" })],
       ["certs sort", certsSql, certsArgs("owner", { org: R.id, sort: "learner_asc" })],
       ["certs number 41", certsSql, certsArgs("owner", { org: R.id, number: "1".repeat(41) })],
@@ -1472,8 +1249,6 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
     for (const [sql, build] of [
       [cohortsSql, (p: Page) => cohortsArgs("owner", p)],
       [learnersSql, (p: Page) => learnersArgs("owner", p)],
-      [summarySql, (p: Page) => summaryArgs("owner", p)],
-      [entriesSql, (p: Page) => entriesArgs("owner", p)],
       [certsSql, (p: Page) => certsArgs("owner", p)],
     ] as const) {
       const name = sql.match(/app\.(\w+)/)![1];
@@ -1501,13 +1276,6 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
       expect(
         await outcome("owner", learnersSql, learnersArgs("owner", { learner: "x".repeat(100) })),
       ).toEqual({ rows: 0 });
-      expect(
-        await outcome(
-          "owner",
-          entriesSql,
-          entriesArgs("owner", { submittedFrom: "2026-06-01", submittedTo: "2026-06-01" }),
-        ),
-      ).toEqual({ rows: 1 });
     });
   });
 
@@ -1544,24 +1312,6 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
       }
     }, 60_000);
 
-    it("hours entries and summary page the same way", async () => {
-      for (const sort of ["activity_desc", "submitted_desc", "learner_asc"]) {
-        const { ids, sizes } = await pageAll(
-          (offset) => entries("ownerL", { sort, offset }),
-          "hour_entry_id",
-        );
-        expect(sizes, sort).toEqual([100, 100, 30]);
-        expect(new Set(ids).size, sort).toBe(230);
-        expect(ids, sort).toEqual([...ids].sort());
-      }
-      const { ids, sizes } = await pageAll(
-        (offset) => summary("ownerL", { offset }),
-        "enrollment_id",
-      );
-      expect(sizes).toEqual([100, 100, 30]);
-      expect(new Set(ids).size).toBe(230);
-    }, 60_000);
-
     it("the completion and cohort reports count all 230", async () => {
       const [s] = await completion("ownerL");
       expect(s).toMatchObject({
@@ -1577,7 +1327,7 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
 
   // ========================= agreement with the existing sources (no second calculation)
   describe("agreement with the existing sources", () => {
-    it("each learner row agrees with evaluate_eligibility, the hours ledger, the enrollment and the certificate state", async () => {
+    it("each learner row agrees with evaluate_eligibility, the enrollment and the certificate state", async () => {
       const rows = await learners("coord");
       for (const row of rows) {
         const id = row.enrollment_id as string;
@@ -1592,9 +1342,8 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
         expect(row.assessments_passed, id).toBe(
           reqs.filter((r) => r.kind === "pass_assessment" && r.met).length,
         );
-        const led = await ledger.getEnrollmentHourLedger(access("coord"), id);
-        expect(row.approved_minutes, id).toBe(led.totals.approvedMinutes);
-        expect(row.enrollment_status, id).toBe(led.enrollment.status);
+        const [enrollment] = (await q("SELECT status FROM enrollments WHERE id = $1", [id])).rows;
+        expect(row.enrollment_status, id).toBe(enrollment.status);
         const [state] = (
           await q(
             `SELECT app.certificate_state(status, expires_at) AS s, certificate_number AS n
@@ -1611,7 +1360,6 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
       const [s, ...programs] = await completion("coord");
       const rows = await learners("coord");
       const coh = await cohorts("coord");
-      const sum = await summary("coord");
       expect(s.total_enrollments).toBe(rows.length);
       expect(s.eligible_enrollments).toBe(
         rows.filter((r) => r.eligibility_status === "eligible").length,
@@ -1625,12 +1373,6 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
       expect(coh.reduce((n, c) => n + Number(c.approved_minutes_total), 0)).toBe(
         rows.reduce((n, r) => n + (r.approved_minutes as number), 0),
       );
-      expect(sum.reduce((n, r) => n + (r.approved_minutes as number), 0)).toBe(
-        rows.reduce((n, r) => n + (r.approved_minutes as number), 0),
-      );
-      expect(sum.reduce((n, r) => n + (r.pending_minutes as number), 0)).toBe(
-        rows.reduce((n, r) => n + (r.pending_minutes as number), 0),
-      );
       const reg = await certs("coord");
       expect(s.certificates_valid).toBe(
         reg.filter((r) => /^(valid|expiring_)/.test(r.status as string)).length,
@@ -1639,20 +1381,23 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
       expect(s.certificates_revoked).toBe(reg.filter((r) => r.status === "revoked").length);
     });
 
-    it("revoking an approval lowers approved minutes and eligibility in every report", async () => {
-      // Inside ONE application transaction (rolled back): revoke h2 (200 practical) through the
-      // existing trusted function, then read the reports.
+    it("revoking completions lowers eligibility; old hours never count", async () => {
+      // Inside ONE application transaction (rolled back).
       await asApp("coord", async (db) => {
-        await db.query("SELECT app.hours_revoke_approval($1, $2, $3)", [
-          R.id,
-          H.h2,
-          "Report regression check",
-        ]);
-        const row = (await db.query(learnersSql, learnersArgs("coord", { cohort: K1 }))).rows.find(
-          (r) => r.enrollment_id === e1,
-        );
-        expect(row).toMatchObject({
-          approved_minutes: 400,
+        const learnerRow = async () =>
+          (await db.query(learnersSql, learnersArgs("coord", { cohort: K1 }))).rows.find(
+            (r) => r.enrollment_id === e1,
+          );
+        // Stage 12.12: hours never decide eligibility any more.
+        expect(await learnerRow()).toMatchObject({
+          requirements_met: 3,
+          eligibility_status: "eligible",
+        });
+        // Revoking both course completions does.
+        for (const id of COMPLETIONS) {
+          await db.query("UPDATE completions SET status = 'revoked' WHERE id = $1", [id]);
+        }
+        expect(await learnerRow()).toMatchObject({
           requirements_met: 1, // only the assessment is still met
           eligibility_status: "requirements_not_met",
         });

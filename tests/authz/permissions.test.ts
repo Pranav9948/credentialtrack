@@ -29,14 +29,10 @@ const EXPECTED: Record<Permission, [boolean, boolean, boolean, boolean, boolean]
   "programs:manage": [true, true, true, false, false],
   "cohorts:manage": [true, true, true, false, false],
   "learners:enroll": [true, true, true, false, false],
-  "hours:approve": [true, true, true, true, false],
   "assessments:conduct": [true, true, true, true, false],
   "certificates:issue": [true, true, true, false, false],
   "reports:view": [true, true, true, false, false],
-  "hours:submit-own": [false, false, false, false, true],
   "records:view-own": [false, false, false, false, true],
-  // Stage 10.7: the audit log (same as RLS on audit_events).
-  "audit:view": [true, true, false, false, false],
 };
 
 const ROLE_ORDER: MemberRole[] = ["owner", "admin", "coordinator", "assessor", "learner"];
@@ -53,6 +49,13 @@ describe("permission matrix", () => {
 
   it.each(cases)("%s / %s -> %s", (role, permission, expected) => {
     expect(hasPermission(role, permission)).toBe(expected);
+  });
+
+  it("has no training-hours permissions left (hours were removed, drizzle/0043)", () => {
+    for (const p of ["hours:submit-own", "hours:approve", "audit:view"]) {
+      expect(PERMISSIONS as readonly string[]).not.toContain(p);
+      for (const role of ROLE_ORDER) expect(hasPermission(role, p)).toBe(false);
+    }
   });
 
   it("denies unknown roles and unknown permissions", () => {
@@ -77,7 +80,7 @@ describe("permission matrix", () => {
   });
 
   it("learners can view the org and their own records only", () => {
-    expect(permissionsOf("learner")).toEqual(["org:view", "hours:submit-own", "records:view-own"]);
+    expect(permissionsOf("learner")).toEqual(["org:view", "records:view-own"]);
   });
 
   it("isMemberRole accepts only the five roles", () => {

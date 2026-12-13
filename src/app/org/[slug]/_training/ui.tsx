@@ -34,6 +34,9 @@ export function Field({
   max,
   step,
   optional,
+  appearance = "default",
+  hint,
+  placeholder,
 }: {
   label: string;
   name: string;
@@ -45,7 +48,47 @@ export function Field({
   max?: number | string;
   step?: number | string;
   optional?: boolean;
+  /** "ui": the design-system look (opt-in; used by the redesigned Program page). */
+  appearance?: "default" | "ui";
+  /** Short help under the input ("ui" appearance only). */
+  hint?: string;
+  placeholder?: string;
 }) {
+  if (appearance === "ui") {
+    return (
+      <label className="flex min-w-0 flex-col gap-1.5 text-sm font-medium text-[var(--ui-text)]">
+        <span>
+          {label}{" "}
+          {optional && <span className="font-normal text-[var(--ui-text-subtle)]">(optional)</span>}
+        </span>
+        {type === "textarea" ? (
+          <textarea
+            name={name}
+            defaultValue={defaultValue ?? ""}
+            required={required}
+            maxLength={maxLength}
+            placeholder={placeholder}
+            rows={3}
+            className="ui-input font-normal"
+          />
+        ) : (
+          <input
+            name={name}
+            type={type}
+            defaultValue={defaultValue ?? ""}
+            required={required}
+            maxLength={maxLength}
+            min={min}
+            max={max}
+            step={step}
+            placeholder={placeholder}
+            className="ui-input font-normal"
+          />
+        )}
+        {hint && <span className="text-xs font-normal text-[var(--ui-text-subtle)]">{hint}</span>}
+      </label>
+    );
+  }
   return (
     <label className="flex flex-col gap-1 text-sm">
       <span className="font-medium">
@@ -93,8 +136,5 @@ export function Badge({ children }: { children: ReactNode }) {
     </span>
   );
 }
-
-/** 95 -> "1h 35m" (shared with client components). */
-export { formatMinutes } from "./format";
 
 export const formatDate = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : "");

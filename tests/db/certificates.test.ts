@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { insertLegacyHours } from "./legacy-hours";
 import { TEST_DB, hasTestDatabase } from "./test-db";
 
 /**
@@ -13,11 +14,8 @@ import { TEST_DB, hasTestDatabase } from "./test-db";
  * lock before letting the first one finish - so the interleaving is real, not timing luck.
  */
 describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => {
-  type Assessment = import("@/server/training/assessments").Assessment;
   let req: typeof import("@/server/training/requirements");
-  let asm: typeof import("@/server/training/assessments");
-  let att: typeof import("@/server/training/assessment-attempts");
-  let hours: typeof import("@/server/training/hours");
+  let asr: typeof import("@/server/training/assessment-requests");
   let comp: typeof import("@/server/training/completions");
   let enr: typeof import("@/server/training/enrollments");
   let cert: typeof import("@/server/training/certificates");
@@ -34,7 +32,6 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
   const A = { id: randomUUID(), slug: `t116-${run}-a` };
   const B = { id: randomUUID(), slug: `t116-${run}-b` };
   const people: Record<string, Person> = {};
-  const ONE = [{ name: "Only", maxPoints: 10 }];
   const NUMBER = /^CT-\d{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/;
   const CODE = /^[0-9A-F]{4}(-[0-9A-F]{4}){5}$/;
   const q = (text: string, params: unknown[] = []) => admin.query(text, params);
@@ -85,9 +82,11 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
        VALUES ($1,$2,$3,'active','Certificate of Clinical Competence',$4)`,
       [p.id, org.id, `Program ${p.id.slice(0, 8)}`, validityMonths],
     );
+    // A practical course: these tests record its completion by hand (drizzle/0043 allows that
+    // only for practical courses; normal ones complete from their materials).
     await q(
-      `INSERT INTO courses (id, organization_id, program_id, name, position, status)
-       VALUES ($1,$2,$3,'Clinical foundations',0,'active')`,
+      `INSERT INTO courses (id, organization_id, program_id, name, position, status, is_practical)
+       VALUES ($1,$2,$3,'Clinical foundations',0,'active',true)`,
       [p.course, org.id, p.id],
     );
     await q(
@@ -120,37 +119,42 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
     return [who, rows[0].id];
   }
 
-  const log = (who: string, enrollmentId: string, minutes: number, category = "other") =>
-    hours.logHours(actor(who), enrollmentId, {
-      activityDate: today,
+  /** An old APPROVED hour entry (history from before hours were removed). */
+  const approved = (who: string, enrollmentId: string, minutes: number) =>
+    insertLegacyHours(q, {
+      orgId: people[who].org.id,
+      enrollmentId,
+      learnerId: people[who].id,
       minutes,
-      description: "Ward round",
-      category: category as "other",
+      activityDate: today,
+      status: "approved",
     });
-  /** Logs and approves; returns the entry id. */
-  const approved = async (who: string, e: string, minutes: number, category = "other") => {
-    const entry = await log(who, e, minutes, category);
-    await hours.reviewHours(actor("coord"), entry.id, "approved", null);
-    return entry.id;
-  };
-  const newAssessment = (p: Program): Promise<Assessment> =>
-    asm.createAssessment(actor("coord"), p.id, {
-      title: `Assessment ${randomUUID().slice(0, 8)}`,
-      passMark: 70,
-      maxAttempts: 6,
-      criteria: ONE,
+  /** The trainer's assessment through the real workflow: ask, questions, answers, marks (of 10). */
+  async function assess(e: string, who: string, marks: number) {
+    const { id } = await asr.requestAssessment(actor(who), e);
+    await asr.sendQuestions(actor("coord"), id, {
+      questions: [{ question: "Explain the procedure.", marks: 10 }],
+      passMarks: 7,
     });
-  const record = (e: string, a: Assessment, points: number) =>
-    att.recordAttempt(actor("coord"), e, a.id, {
-      scores: [{ criterionId: a.criteria[0].id, points }],
+    const question = (
+      await q("SELECT id FROM assessment_request_questions WHERE request_id = $1", [id])
+    ).rows[0].id as string;
+    await asr.submitAnswers(actor(who), id, [{ id: question, answer: "My answer" }]);
+    return asr.markAnswers(actor("coord"), id, {
+      marks: [{ id: question, marks }],
+      feedback: "",
     });
-  /** A program requiring 1 approved hour and a learner who meets it. */
+  }
+  /** A program requiring its course, and a learner who completed it (Stage 12.12: no hours). */
   async function eligibleLearner(validityMonths: number | null = null) {
     const p = await newProgram(validityMonths);
-    await req.setMinimumHours(actor("coord"), p.id, 1);
+    await req.addCourseRequirement(actor("coord"), p.id, p.course);
     const [who, e] = await newLearner(p);
-    const entry = await approved(who, e, 60);
-    return { p, who, e, entry };
+    const completion = await comp.recordCompletion(actor("coord"), e, {
+      kind: "course",
+      courseId: p.course,
+    });
+    return { p, who, e, completion: completion.id };
   }
 
   /** One application-role transaction; always rolled back unless `commit`. */
@@ -241,9 +245,7 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_DB.app;
     req = await import("@/server/training/requirements");
-    asm = await import("@/server/training/assessments");
-    att = await import("@/server/training/assessment-attempts");
-    hours = await import("@/server/training/hours");
+    asr = await import("@/server/training/assessment-requests");
     comp = await import("@/server/training/completions");
     enr = await import("@/server/training/enrollments");
     cert = await import("@/server/training/certificates");
@@ -354,8 +356,9 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
       expect(await cols("credentialtrack_rls", "public.credential_requirements")).toEqual([
         "status",
       ]);
-      // The application role: exactly what 0007 / 0012 / 0028 already granted - unchanged.
+      // The application role: exactly what 0007 / 0012 / 0028 / 0047 granted - unchanged.
       expect(await cols("credentialtrack_app", "public.programs")).toEqual([
+        "assessor_user_id", // Stage 13.1 (0047)
         "certificate_title",
         "certificate_validity_months",
         "code",
@@ -475,44 +478,54 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
       expect(viaService).not.toHaveProperty("verificationCode");
     });
 
-    it("2. refused: minimum hours not met (exact boundary)", async () => {
+    it("2. hours requirements are retired: the service cannot set them, nor the database", async () => {
       const p = await newProgram();
-      await req.setMinimumHours(actor("coord"), p.id, 2);
+      expect(req).not.toHaveProperty("setMinimumHours");
+      expect(req).not.toHaveProperty("setCategoryHours");
+      // The database refuses an ACTIVE hours requirement too (credential_requirements_no_hours).
+      await expect(
+        q(
+          "INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes) VALUES ($1,$2,'min_hours',60)",
+          [A.id, p.id],
+        ),
+      ).rejects.toMatchObject({ code: "23514", constraint: "credential_requirements_no_hours" });
+    });
+
+    it("3. old approved hours and archived hours requirements never make anyone eligible", async () => {
+      const p = await newProgram();
+      // An archived hours requirement, as 0042 left the old ones (history only). New requirements
+      // must start active (guard), so it is written the way the migration found it.
+      await q("BEGIN");
+      await q("SET LOCAL session_replication_role = replica");
+      await q(
+        "INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes, status) VALUES ($1,$2,'min_hours',60,'archived')",
+        [A.id, p.id],
+      );
+      await q("COMMIT");
       const [who, e] = await newLearner(p);
-      await approved(who, e, 119);
-      await log(who, e, 60); // submitted, never counts
+      await approved(who, e, 600);
+      expect(await refusal("coord", e)).toMatchObject({
+        code: "23514",
+        message: "This program has no requirements, so no certificate can be issued",
+      });
+    });
+
+    it("4. refused until the trainer's assessment is passed; passing issues it automatically", async () => {
+      const p = await newProgram();
+      await req.addTrainerAssessmentRequirement(actor("coord"), p.id);
+      const [who, e] = await newLearner(p);
+      expect(await assess(e, who, 6)).toMatchObject({ passed: false, certificateId: null });
       expect(await refusal("coord", e)).toMatchObject({
         code: "23514",
         message: "Not all requirements are met",
       });
-      await approved(who, e, 1);
-      expect(await issue("coord", A.id, e)).toHaveLength(1);
-    });
-
-    it("3. refused: category hours not met (other categories never count)", async () => {
-      const p = await newProgram();
-      await req.setCategoryHours(actor("coord"), p.id, "practical", 1);
-      const [who, e] = await newLearner(p);
-      await approved(who, e, 600, "classroom");
-      expect(await refusal("coord", e)).toMatchObject({ code: "23514" });
-      await approved(who, e, 60, "practical");
-      expect(await issue("coord", A.id, e)).toHaveLength(1);
-    });
-
-    it("4. refused: assessment not passed (failed and voided passes do not count)", async () => {
-      const p = await newProgram();
-      const a = await newAssessment(p);
-      await req.addAssessmentRequirement(actor("coord"), p.id, a.id);
-      const [, e] = await newLearner(p);
-      await record(e, a, 6);
-      const pass = await record(e, a, 9);
-      await att.voidAttempt(actor("coord"), pass.id, "Recorded in error");
-      expect(await refusal("coord", e)).toMatchObject({
-        code: "23514",
-        message: "Not all requirements are met",
-      });
-      await record(e, a, 7);
-      expect(await issue("coord", A.id, e)).toHaveLength(1);
+      const passed = await assess(e, who, 7);
+      expect(passed).toMatchObject({ passed: true, certificateId: expect.any(String) });
+      const certs = await certificatesOf(e);
+      expect(certs.map((c) => [c.id, c.status])).toEqual([[passed.certificateId, "valid"]]);
+      // Issued by the trainer who marked the answers; asking again cannot issue a second one.
+      expect(certs[0].issued_by_user_id).toBe(people.coord.id);
+      expect(await refusal("coord", e)).toMatchObject({ code: "23505" });
     });
 
     it("5. refused: course not completed", async () => {
@@ -538,25 +551,6 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
       expect(await issue("coord", A.id, e)).toHaveLength(1);
     });
 
-    it("7. refused: minimum programme duration not reached", async () => {
-      const p = await newProgram();
-      await req.setMinimumDuration(actor("coord"), p.id, 30);
-      const [, e] = await newLearner(p);
-      const backdate = async (interval: string) => {
-        await q("BEGIN");
-        await q("SET LOCAL session_replication_role = replica");
-        await q("UPDATE enrollments SET created_at = now() - $2::interval WHERE id = $1", [
-          e,
-          interval,
-        ]);
-        await q("COMMIT");
-      };
-      await backdate("29 days 23 hours");
-      expect(await refusal("coord", e)).toMatchObject({ code: "23514" });
-      await backdate("30 days 1 minute");
-      expect(await issue("coord", A.id, e)).toHaveLength(1);
-    });
-
     it("8. refused: withdrawn enrollment (even with every requirement met); completed is fine", async () => {
       const { e } = await eligibleLearner();
       await enr.withdrawEnrollment(actor("coord"), e, {});
@@ -578,7 +572,7 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
         message: "This program has no requirements, so no certificate can be issued",
       });
       // ... also after its only requirement is removed.
-      const r = await req.setMinimumHours(actor("coord"), p.id, 1);
+      const r = await req.addCourseRequirement(actor("coord"), p.id, p.course);
       await req.removeRequirement(actor("coord"), r.id);
       expect(await refusal("coord", e)).toMatchObject({ code: "23514" });
       expect(await certificatesOf(e)).toEqual([]);
@@ -586,9 +580,8 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
 
     it("10. a caller cannot claim eligibility: no such parameter, no write path", async () => {
       const p = await newProgram();
-      await req.setMinimumHours(actor("coord"), p.id, 10);
+      await req.addCourseRequirement(actor("coord"), p.id, p.course);
       const [who, e] = await newLearner(p);
-      await approved(who, e, 30);
       // There is no "eligible" argument to pass.
       await expect(
         asApp("coord", (db) =>
@@ -815,29 +808,22 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
 
   // ---------------------------------------------------------------------- snapshot
   describe("requirements snapshot", () => {
-    it("17. equals app.evaluate_eligibility in the issuing transaction, every kind", async () => {
+    it("17. equals app.evaluate_eligibility, every kind", async () => {
       const p = await newProgram(24);
-      const a = await newAssessment(p);
-      const rH = await req.setMinimumHours(actor("coord"), p.id, 1);
-      const rC = await req.setCategoryHours(actor("coord"), p.id, "practical", 1);
-      await req.addAssessmentRequirement(actor("coord"), p.id, a.id);
-      await req.addCourseRequirement(actor("coord"), p.id, p.course);
+      const rA = await req.addTrainerAssessmentRequirement(actor("coord"), p.id);
+      const rCourse = await req.addCourseRequirement(actor("coord"), p.id, p.course);
       await req.addModuleRequirement(actor("coord"), p.id, p.module);
-      await req.setMinimumDuration(actor("coord"), p.id, 1);
       const [who, e] = await newLearner(p);
-      await approved(who, e, 90, "practical");
-      await record(e, a, 8);
+      // The required course and module must be completed before the learner can ask.
       await comp.recordCompletion(actor("coord"), e, { kind: "course", courseId: p.course });
       await comp.recordCompletion(actor("coord"), e, { kind: "module", moduleId: p.module });
-      await q("BEGIN");
-      await q("SET LOCAL session_replication_role = replica");
-      await q("UPDATE enrollments SET created_at = now() - interval '2 days' WHERE id = $1", [e]);
-      await q("COMMIT");
+      // Passing issues the certificate automatically; nothing here depends on the clock, so a
+      // later evaluation gives exactly the same rows.
+      expect(await assess(e, who, 8)).toMatchObject({ passed: true });
 
       const { snapshot, evaluated } = await asApp(
         "coord",
         async (db) => {
-          await db.query("SELECT * FROM app.issue_certificate($1, $2)", [A.id, e]);
           const ev = await db.query("SELECT * FROM app.evaluate_eligibility($1, $2)", [A.id, e]);
           const s = await db.query(
             "SELECT requirements_snapshot AS s FROM certificates WHERE enrollment_id = $1",
@@ -856,7 +842,7 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
         certificateTitle: "Certificate of Clinical Competence",
         validityMonths: 24,
       });
-      // Same transaction = same now(): identical to the engine's rows, in its order.
+      // Identical to the engine's rows, in its order.
       expect(snapshot.requirements).toEqual(
         evaluated.map((r) => ({
           requirementId: r.requirement_id,
@@ -870,10 +856,10 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
           assessmentId: r.assessment_id,
         })),
       );
-      expect(snapshot.requirements).toHaveLength(6);
+      expect(snapshot.requirements).toHaveLength(3);
       expect(snapshot.requirements.every((i: { met: boolean }) => i.met)).toBe(true);
       expect(snapshot.requirements.map((i: { requirementId: string }) => i.requirementId)).toEqual(
-        expect.arrayContaining([rH.id, rC.id]),
+        expect.arrayContaining([rA.id, rCourse.id]),
       );
       // No names, notes, reasons or user ids in the snapshot.
       expect(JSON.stringify(snapshot)).not.toMatch(/T116|Ward round|learnerUserId|note/i);
@@ -884,9 +870,9 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
       await issue("coord", A.id, e);
       const [before] = await certificatesOf(e);
       // Raise and then remove the requirement, add a new one: the certificate keeps its snapshot.
-      const r = await req.setMinimumHours(actor("coord"), p.id, 50);
+      const r = await req.addTrainerAssessmentRequirement(actor("coord"), p.id);
       await req.removeRequirement(actor("coord"), r.id);
-      await req.addCourseRequirement(actor("coord"), p.id, p.course);
+      await req.addModuleRequirement(actor("coord"), p.id, p.module);
       const [after] = await certificatesOf(e);
       expect(after).toEqual(before);
       // Even a superuser cannot change an issued certificate (the guard refuses every column
@@ -1218,15 +1204,14 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
     }, 30_000);
 
     it("27. eligibility falls during issuance: the issuance waits and re-evaluates", async () => {
-      // (a) An approval is being revoked (uncommitted) when issuance starts: issuance waits for
-      //     the hour entry, then sees it revoked and refuses.
+      // (a) A completion is being revoked (uncommitted) when issuance starts: issuance waits for
+      //     the enrollment, then sees the completion revoked and refuses.
       const a = await eligibleLearner();
       const revoker = await session("coord");
       const issuer = await session("admin");
       try {
-        await revoker.c.query("SELECT app.hours_revoke_approval($1, $2, 'Wrong date')", [
-          A.id,
-          a.entry,
+        await revoker.c.query("UPDATE completions SET status = 'revoked' WHERE id = $1", [
+          a.completion,
         ]);
         const pending = startIssue(issuer, A.id, a.e);
         await blockedOnLock(issuer.pid);
@@ -1241,17 +1226,17 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
       }
       expect(await certificatesOf(a.e)).toEqual([]);
 
-      // (b) Issuance holds its locks first: revoking the approval waits until the certificate is
-      //     committed (it was valid when issued), then succeeds.
+      // (b) Issuance holds its locks first: revoking the completion waits until the certificate
+      //     is committed (it was valid when issued), then succeeds.
       const b = await eligibleLearner();
       const issuer2 = await session("coord");
       const revoker2 = await session("admin");
       try {
         expect((await startIssue(issuer2, A.id, b.e)).error).toBeNull();
-        const revoking = revoker2.c.query("SELECT app.hours_revoke_approval($1, $2, 'Late')", [
-          A.id,
-          b.entry,
-        ]);
+        const revoking = revoker2.c.query(
+          "UPDATE completions SET status = 'revoked' WHERE id = $1",
+          [b.completion],
+        );
         await blockedOnLock(revoker2.pid);
         await issuer2.commit();
         await revoking;
@@ -1283,34 +1268,11 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
         await withdrawer.end();
         await issuer3.end();
       }
-
-      // (d) A passing attempt is being voided: issuance waits, then refuses.
-      const p = await newProgram();
-      const asmt = await newAssessment(p);
-      await req.addAssessmentRequirement(actor("coord"), p.id, asmt.id);
-      const [, e] = await newLearner(p);
-      const pass = await record(e, asmt, 9);
-      const voider = await session("coord");
-      const issuer4 = await session("admin");
-      try {
-        await voider.c.query("SELECT app.void_assessment_attempt($1, $2, 'Wrong learner')", [
-          A.id,
-          pass.id,
-        ]);
-        const pending = startIssue(issuer4, A.id, e);
-        await blockedOnLock(issuer4.pid);
-        await voider.commit();
-        expect((await pending).error).toMatchObject({ code: "23514" });
-      } finally {
-        await voider.end();
-        await issuer4.end();
-      }
-      expect(await certificatesOf(e)).toEqual([]);
     }, 60_000);
 
     it("requirements or certificate settings change during issuance", async () => {
-      // (a) A requirement is raised (uncommitted): issuance waits for the requirement row,
-      //     then evaluates the NEW minimum and refuses.
+      // (a) The only requirement is being removed (uncommitted): issuance waits for the
+      //     requirement row, then sees no requirements and refuses.
       const a = await eligibleLearner();
       const [r] = (
         await q(
@@ -1321,15 +1283,16 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
       const editor = await session("coord");
       const issuer = await session("admin");
       try {
-        await editor.c.query("UPDATE credential_requirements SET min_minutes = 600 WHERE id = $1", [
-          r.id,
-        ]);
+        await editor.c.query(
+          "UPDATE credential_requirements SET status = 'archived' WHERE id = $1",
+          [r.id],
+        );
         const pending = startIssue(issuer, A.id, a.e);
         await blockedOnLock(issuer.pid);
         await editor.commit();
         expect((await pending).error).toMatchObject({
           code: "23514",
-          message: "Not all requirements are met",
+          message: "This program has no requirements, so no certificate can be issued",
         });
       } finally {
         await editor.end();
@@ -1344,9 +1307,9 @@ describe.skipIf(!hasTestDatabase)("certificate issuance (real database)", () => 
       try {
         await adder.c.query(
           `INSERT INTO credential_requirements (organization_id, program_id, kind, course_id,
-                                               created_by_user_id)
-           VALUES ($1, $2, 'course', $3, $4)`,
-          [A.id, b.p.id, b.p.course, people.coord.id],
+                                               module_id, created_by_user_id)
+           VALUES ($1, $2, 'module', $3, $4, $5)`,
+          [A.id, b.p.id, b.p.course, b.p.module, people.coord.id],
         );
         const pending = startIssue(issuer2, A.id, b.e);
         await blockedOnLock(issuer2.pid);

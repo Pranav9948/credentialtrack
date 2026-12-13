@@ -172,31 +172,10 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
     expect(d.requirements).toEqual([]);
   });
 
-  it("a coordinator sets and changes the minimum approved hours", async () => {
-    as("coord");
-    expect(await actions.setMinimumHoursAction(A.slug, P, idle, fd({ hours: "40" }))).toEqual({
-      status: "success",
-      message: "Minimum set to 40 approved hours.",
-    });
-    expect(
-      await actions.setMinimumHoursAction(A.slug, P, idle, fd({ hours: "37.5" })),
-    ).toMatchObject({
-      status: "success",
-    });
-    expect(await active()).toEqual([
-      { kind: "min_hours", min_minutes: 2250, course_id: null, module_id: null },
-    ]);
-    for (const [hours, message] of [
-      ["0", "Hours must be more than 0."],
-      ["abc", "Hours must be a number."],
-      ["1.1", "Use quarter hours (e.g. 1.25)."],
-      ["20000", "Hours must be at most 10000."],
-    ]) {
-      expect(await actions.setMinimumHoursAction(A.slug, P, idle, fd({ hours }))).toMatchObject({
-        status: "error",
-        fieldErrors: { hours: message },
-      });
-    }
+  it("hours requirements are retired (Stage 12.12): no actions exist, nothing saved", async () => {
+    expect(actions).not.toHaveProperty("setMinimumHoursAction");
+    expect(actions).not.toHaveProperty("setCategoryHoursAction");
+    expect(await active()).toEqual([]);
   });
 
   it("requires a course and a module; duplicates are friendly errors", async () => {
@@ -224,12 +203,9 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
       fieldErrors: { moduleId: "This module is already required." },
     });
     const list = (await views.getProgramPageData(await actor("assessor"), P)).requirements;
-    expect(
-      list.map((r) => [r.kind, r.course?.name ?? null, r.module?.name ?? null, r.minMinutes]),
-    ).toEqual([
-      ["min_hours", null, null, 2250],
-      ["course", "Theory", null, null],
-      ["module", "Theory", "Safety", null],
+    expect(list.map((r) => [r.kind, r.course?.name ?? null, r.module?.name ?? null])).toEqual([
+      ["course", "Theory", null],
+      ["module", "Theory", "Safety"],
     ]);
   });
 
@@ -262,23 +238,47 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
     });
   });
 
-  it("a required course or module cannot be archived until the requirement is removed", async () => {
+  it("a required module cannot be archived; archiving a course removes its requirements", async () => {
     as("coord");
     expect(await actions.setModuleStatusAction(A.slug, M1, "archived")).toMatchObject({
       status: "error",
       message: "This module is used by a credential requirement. Remove the requirement first.",
     });
+    const before = (
+      await q(
+        "SELECT id FROM credential_requirements WHERE program_id = $1 AND status = 'active'",
+        [P],
+      )
+    ).rows.map((r) => r.id as string);
+    expect(before).toHaveLength(2);
+    // Stage 13: archiving the course removes (archives) its course and module requirements.
     expect(await actions.setCourseStatusAction(A.slug, C1, "archived")).toMatchObject({
-      status: "error",
-      message: "This course is used by a credential requirement. Remove the requirement first.",
+      status: "success",
     });
+    expect(await active()).toEqual([]);
+    const removed = (
+      await q(
+        `SELECT details->>'reason' AS reason FROM audit_events
+          WHERE organization_id = $1 AND action = 'requirement.removed' AND target_id = ANY($2)`,
+        [A.id, before],
+      )
+    ).rows;
+    expect(removed.map((r) => r.reason)).toEqual(["course-archived", "course-archived"]);
+    // Active again: the course is required again automatically; the module is added back.
+    expect(await actions.setCourseStatusAction(A.slug, C1, "active")).toMatchObject({
+      status: "success",
+    });
+    expect(
+      await actions.addModuleRequirementAction(A.slug, P, idle, fd({ moduleId: M1 })),
+    ).toMatchObject({ status: "success" });
+    expect(await active()).toHaveLength(2);
   });
 
   it("assessors and learners cannot change requirements", async () => {
     for (const u of ["assessor", "learner"] as const) {
       as(u);
       expect(
-        await actions.setMinimumHoursAction(A.slug, P, idle, fd({ hours: "1" })),
+        await actions.addCourseRequirementAction(A.slug, P, idle, fd({ courseId: C1 })),
       ).toMatchObject({
         message: "You do not have permission to manage credential requirements.",
       });
@@ -288,7 +288,7 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
         status: "error",
       });
     }
-    expect((await active())[0].min_minutes).toBe(2250);
+    expect(await active()).toHaveLength(2);
   });
 
   it("another organization cannot see or change them", async () => {
@@ -302,7 +302,9 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
     expect(await actions.removeRequirementAction(B.slug, req.id)).toMatchObject({
       message: "Requirement not found.",
     });
-    expect(await actions.setMinimumHoursAction(B.slug, P, idle, fd({ hours: "1" }))).toMatchObject({
+    expect(
+      await actions.addCourseRequirementAction(B.slug, P, idle, fd({ courseId: C1 })),
+    ).toMatchObject({
       message: "Program not found.",
     });
     await expect(views.getProgramPageData(await actor("otherOwner", B.slug), P)).rejects.toThrow(
@@ -318,7 +320,7 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
         [P],
       )
     ).rows;
-    for (const r of ids.filter((r) => r.kind !== "min_hours")) {
+    for (const r of ids) {
       expect(await actions.removeRequirementAction(A.slug, r.id)).toEqual({
         status: "success",
         message: "Requirement removed.",
@@ -339,7 +341,9 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
     const all = (
       await q("SELECT count(*)::int AS n FROM credential_requirements WHERE program_id = $1", [P])
     ).rows[0].n;
-    expect(all).toBe(4); // min_hours, course (removed), module (removed), course (new)
+    // The first course and module (removed when the course was archived), the course and module
+    // required again (removed above), and the new course requirement.
+    expect(all).toBe(5);
     const audit = (
       await q(
         "SELECT action FROM audit_events WHERE organization_id = $1 AND action LIKE 'requirement.%'",
@@ -349,13 +353,8 @@ describe.skipIf(!hasTestDatabase)("credential requirements (real database)", () 
       .map((r) => r.action)
       .sort();
     expect(audit).toEqual([
-      "requirement.created",
-      "requirement.created",
-      "requirement.created",
-      "requirement.created",
-      "requirement.removed",
-      "requirement.removed",
-      "requirement.updated",
+      ...Array(5).fill("requirement.created"),
+      ...Array(4).fill("requirement.removed"),
     ]);
   });
 

@@ -149,14 +149,12 @@ describe("the local worker process", () => {
           "Export clean-up finished",
           "Local export worker stopped",
         ]);
-        // Stage 12.5: the six report builders; Stage 12.8: evidence packs. The process still
-        // starts without the web app's variables (the certificate module loads only for a pack).
+        // Stage 12.5: the report builders (Stage 12.12: no hours ones); Stage 12.8: evidence packs.
+        // The process still starts without the web app's variables (the certificate module loads only for a pack).
         expect(lines[0].builders).toEqual([
           "completion",
           "cohorts",
           "learners",
-          "hours_summary",
-          "hours_entries",
           "certificates",
           "evidence_pack",
         ]);

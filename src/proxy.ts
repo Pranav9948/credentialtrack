@@ -1,8 +1,8 @@
-import { NextResponse, type NextRequest } from "next/server";
 import { refreshSession } from "@/server/auth/refresh";
 import { clearSession, needsRefresh, readSession, writeSession } from "@/server/auth/session";
 import { logger } from "@/server/log/logger";
 import { REQUEST_ID_HEADER, requestIdFrom } from "@/server/log/request-id";
+import { NextResponse, type NextRequest } from "next/server";
 
 /**
  * The "door guard": runs before every protected page (see `config.matcher`).

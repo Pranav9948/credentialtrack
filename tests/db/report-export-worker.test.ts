@@ -156,7 +156,7 @@ describe.skipIf(!hasTestDatabase)("report export worker - real database and loca
     expect(new Uint8Array(await readFile(fileOf(r.storage_key)))).toEqual(CONTENT);
   });
 
-  it("a worker without builders claims nothing; the registry has the six report types (12.5) and evidence packs (12.8)", async () => {
+  it("a worker without builders claims nothing; the registry has the four report types (12.5) and evidence packs (12.8)", async () => {
     const id = await requestExport();
     expect(await runExportWorker(deps({}))).toMatchObject({ stoppedBecause: "idle", claimed: 0 });
     expect((await row(id)).status).toBe("queued");
@@ -166,11 +166,43 @@ describe.skipIf(!hasTestDatabase)("report export worker - real database and loca
       "cohorts",
       "completion",
       "evidence_pack",
-      "hours_entries",
-      "hours_summary",
       "learners",
     ]);
     await settle();
+  });
+
+  it("Stage 12.12: the database refuses a training-hours export request (0043), nothing stored", async () => {
+    for (const type of ["hours_summary", "hours_entries"]) {
+      const c = await app.connect();
+      try {
+        await c.query("BEGIN");
+        await c.query(
+          "SELECT set_config('app.user_id', $1, true), set_config('app.org_id', $2, true)",
+          [coord, org.id],
+        );
+        await expect(
+          c.query(
+            "SELECT export_id FROM app.request_report_export($1, 'organization', $2, 'csv', '{}'::jsonb)",
+            [org.id, type],
+          ),
+          type,
+        ).rejects.toMatchObject({
+          code: "23514",
+          message: "Training hours reports are no longer available",
+        });
+      } finally {
+        await c.query("ROLLBACK");
+        c.release();
+      }
+    }
+    expect(
+      (
+        await q(
+          "SELECT count(*)::int AS n FROM report_exports WHERE organization_id = $1 AND report_type::text LIKE 'hours_%'",
+          [org.id],
+        )
+      ).rows[0].n,
+    ).toBe(0);
   });
 
   it("storage failure: nothing recorded, no file left, retried after 1 minute, then ready", async () => {

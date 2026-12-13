@@ -12,21 +12,14 @@ import {
   programCreateSchema,
   programUpdateSchema,
 } from "@/server/training/programs";
-import {
-  assessmentRequirementSchema,
-  categoryHoursSchema,
-  minDurationSchema,
-} from "@/server/training/requirements";
 
 /**
  * Stage 11.4: the calculator for the new kinds (pass_assessment, minimum_programme_duration),
  * their input schemas, certificate-setting fields and the display helpers. No database.
  */
-const ID = "4f1c1c43-55b5-4d4f-9a39-6d9b5d1c2e01";
 const pass = (id = "a1"): ProgressRequirement => ({
   id: `r-${id}`,
   kind: "pass_assessment",
-  minMinutes: null,
   course: null,
   module: null,
   assessment: { id },
@@ -34,7 +27,6 @@ const pass = (id = "a1"): ProgressRequirement => ({
 const duration = (minDays: number): ProgressRequirement => ({
   id: "r-dur",
   kind: "minimum_programme_duration",
-  minMinutes: null,
   course: null,
   module: null,
   minDays,
@@ -44,15 +36,15 @@ const at = (ms: number) => new Date(enrolledAt.getTime() + ms);
 
 describe("calculator: pass_assessment", () => {
   it("met only when the assessment is in the passed set", () => {
-    expect(calculateProgress([pass()], 0, []).items[0]).toMatchObject({
+    expect(calculateProgress([pass()], []).items[0]).toMatchObject({
       met: false,
       score: 0,
       assessmentId: "a1",
     });
-    expect(calculateProgress([pass()], 0, [], { passedAssessmentIds: ["other"] }).complete).toBe(
+    expect(calculateProgress([pass()], [], { passedAssessmentIds: ["other"] }).complete).toBe(
       false,
     );
-    const r = calculateProgress([pass()], 0, [], { passedAssessmentIds: new Set(["a1"]) });
+    const r = calculateProgress([pass()], [], { passedAssessmentIds: new Set(["a1"]) });
     expect(r).toMatchObject({ complete: true, percent: 100, metCount: 1, totalCount: 1 });
     expect(r.items[0]).toMatchObject({ met: true, score: 1 });
   });
@@ -60,7 +52,7 @@ describe("calculator: pass_assessment", () => {
 
 describe("calculator: minimum_programme_duration (exact 24-hour days from the enrollment)", () => {
   const item = (now: Date, days = 30) =>
-    calculateProgress([duration(days)], 0, [], { enrolledAt, now }).items[0];
+    calculateProgress([duration(days)], [], { enrolledAt, now }).items[0];
 
   it("one millisecond before the boundary: not met; exactly at it and after: met", () => {
     expect(item(at(30 * DAY_MS - 1))).toMatchObject({ met: false, elapsedDays: 29 });
@@ -88,52 +80,24 @@ describe("calculator: minimum_programme_duration (exact 24-hour days from the en
     for (const bad of [0, -1, 1.5, Number.NaN]) {
       expect(() => item(at(DAY_MS), bad), String(bad)).toThrow();
     }
-    expect(() => calculateProgress([duration(5)], 0, [], { now: new Date() })).toThrow();
-    expect(() => calculateProgress([duration(5)], 0, [], { enrolledAt })).toThrow();
+    expect(() => calculateProgress([duration(5)], [], { now: new Date() })).toThrow();
+    expect(() => calculateProgress([duration(5)], [], { enrolledAt })).toThrow();
   });
 });
 
-describe("calculator: category_hours (approved minutes of one category)", () => {
-  const cat: ProgressRequirement = {
-    id: "r-cat",
-    kind: "category_hours",
-    minMinutes: 120,
-    course: null,
-    module: null,
-    hourCategory: "practical",
-  };
-
-  it("counts only that category; same scoring as the minimum hours", () => {
-    const at = (byCategory: Record<string, number>) =>
-      calculateProgress([cat], 10_000, [], { approvedMinutesByCategory: byCategory }).items[0];
-    // Total approved minutes (10 000) are irrelevant: only "practical" counts.
-    expect(at({})).toMatchObject({
-      met: false,
-      score: 0,
-      approvedMinutes: 0,
-      requiredMinutes: 120,
-    });
-    expect(at({ classroom: 500 })).toMatchObject({ met: false, approvedMinutes: 0 });
-    expect(at({ practical: 60 })).toMatchObject({
-      met: false,
-      score: 0.5,
-      hourCategory: "practical",
-    });
-    expect(at({ practical: 120 })).toMatchObject({ met: true, score: 1 });
-    expect(at({ practical: 500 })).toMatchObject({ met: true, score: 1, approvedMinutes: 500 });
-    expect(at({ practical: -5 })).toMatchObject({ met: false, approvedMinutes: 0 });
-  });
-
-  it("refuses a missing category or minimum", () => {
-    expect(() => calculateProgress([{ ...cat, hourCategory: null }], 0, [])).toThrow();
-    expect(() => calculateProgress([{ ...cat, minMinutes: null }], 0, [])).toThrow();
+describe("calculator: old training-hours kinds (archived, never active)", () => {
+  it("are never met, whatever else is done", () => {
+    for (const kind of ["min_hours", "category_hours"] as const) {
+      const r = calculateProgress([{ id: "r-old", kind, course: null, module: null }], []);
+      expect(r).toMatchObject({ complete: false, percent: 0, metCount: 0, totalCount: 1 });
+      expect(r.items[0]).toEqual({ requirementId: "r-old", kind, score: 0, met: false });
+    }
   });
 });
 
 describe("calculator: several kinds together", () => {
   const reqs: ProgressRequirement[] = [
-    { id: "h", kind: "min_hours", minMinutes: 600, course: null, module: null },
-    { id: "c", kind: "course", minMinutes: null, course: { id: "c1" }, module: null },
+    { id: "c", kind: "course", course: { id: "c1" }, module: null },
     pass(),
     duration(10),
   ];
@@ -142,62 +106,29 @@ describe("calculator: several kinds together", () => {
   ];
 
   it("complete only when every requirement is met", () => {
-    const partial = calculateProgress(reqs, 600, completions, {
+    const partial = calculateProgress(reqs, completions, {
       passedAssessmentIds: ["a1"],
       enrolledAt,
       now: at(5 * DAY_MS),
     });
-    expect(partial).toMatchObject({ complete: false, metCount: 3, totalCount: 4 });
-    // (1 + 1 + 1 + 0.5) / 4 = 87.5% -> rounded down.
-    expect(partial.percent).toBe(87);
-    const done = calculateProgress(reqs, 600, completions, {
+    expect(partial).toMatchObject({ complete: false, metCount: 2, totalCount: 3 });
+    // (1 + 1 + 0.5) / 3 = 83.3% -> rounded down.
+    expect(partial.percent).toBe(83);
+    const done = calculateProgress(reqs, completions, {
       passedAssessmentIds: ["a1"],
       enrolledAt,
       now: at(10 * DAY_MS),
     });
-    expect(done).toMatchObject({ complete: true, percent: 100, metCount: 4 });
+    expect(done).toMatchObject({ complete: true, percent: 100, metCount: 3 });
   });
 
   it("existing kinds need no context (unchanged behaviour)", () => {
-    const old = calculateProgress(reqs.slice(0, 2), 300, []);
-    expect(old).toMatchObject({ complete: false, metCount: 0, percent: 25 });
+    const old = calculateProgress(reqs.slice(0, 1), completions);
+    expect(old).toMatchObject({ complete: true, metCount: 1, percent: 100 });
   });
 });
 
 describe("input schemas", () => {
-  it("minimum duration: whole days 1..3650 only", () => {
-    for (const days of [1, 30, 3650])
-      expect(minDurationSchema.safeParse({ days }).success).toBe(true);
-    for (const days of [0, -5, 3651, 1.5, "30", null]) {
-      expect(minDurationSchema.safeParse({ days }).success, String(days)).toBe(false);
-    }
-    expect(minDurationSchema.safeParse({ days: 5, extra: 1 }).success).toBe(false);
-  });
-
-  it("category hours: a known category and the minimum-hours rules (quarter hours, 0 < h <= 10000)", () => {
-    expect(categoryHoursSchema.parse({ category: "supervised_placement", hours: 37.5 })).toEqual({
-      category: "supervised_placement",
-      hours: 37.5,
-    });
-    for (const v of [
-      { category: "lecture", hours: 1 },
-      { category: "practical", hours: 0 },
-      { category: "practical", hours: 1.1 },
-      { category: "practical", hours: 10001 },
-      { hours: 1 },
-      { category: "practical", hours: 1, extra: true },
-    ]) {
-      expect(categoryHoursSchema.safeParse(v).success, JSON.stringify(v)).toBe(false);
-    }
-  });
-
-  it("assessment requirement: one id, nothing else", () => {
-    expect(assessmentRequirementSchema.safeParse({ assessmentId: ID }).success).toBe(true);
-    for (const v of [{}, { assessmentId: "x" }, { assessmentId: ID, programId: ID }]) {
-      expect(assessmentRequirementSchema.safeParse(v).success).toBe(false);
-    }
-  });
-
   it("certificate title: trimmed, 1..200 characters, no control characters", () => {
     expect(certificateTitleField.parse("  Certificate of Training  ")).toBe(
       "Certificate of Training",
@@ -229,7 +160,7 @@ describe("input schemas", () => {
 });
 
 describe("display helpers", () => {
-  const base = { minMinutes: null, course: null, module: null };
+  const base = { id: "r", course: null, module: null };
   const asm = { ...base, kind: "pass_assessment" as const, assessment: { id: "a", title: "OSCE" } };
   const dur = { ...base, kind: "minimum_programme_duration" as const, minDays: 30 };
   const durItem = (elapsedDays: number, met: boolean) => ({
@@ -240,26 +171,6 @@ describe("display helpers", () => {
     elapsedDays,
     requiredDays: 30,
     metAt: new Date("2026-01-31T09:30:00Z"),
-  });
-
-  it("category hours: label and status", () => {
-    const r = {
-      ...base,
-      kind: "category_hours" as const,
-      minMinutes: 90,
-      hourCategory: "practical" as const,
-    };
-    expect(requirementLabel(r)).toBe("At least 1h 30m of approved Practical / on-the-job training");
-    const item = {
-      requirementId: "r",
-      kind: "category_hours" as const,
-      score: 0.5,
-      met: false,
-      approvedMinutes: 45,
-      requiredMinutes: 90,
-    };
-    expect(requirementStatus(r, item)).toBe("45m of 1h 30m");
-    expect(requirementHint(r, item)).toBe("Only approved hours logged in this category count.");
   });
 
   it("labels", () => {
@@ -285,6 +196,6 @@ describe("display helpers", () => {
     expect(requirementHint(dur, durItem(31, true))).toBe("");
     expect(
       requirementHint(asm, { requirementId: "r", kind: "pass_assessment", score: 0, met: false }),
-    ).toMatch(/not been voided/);
+    ).toMatch(/Ask for your assessment/);
   });
 });

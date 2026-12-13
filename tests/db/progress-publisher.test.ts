@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Session } from "@/server/auth/session";
+import { insertLegacyHours } from "./legacy-hours";
 import { TEST_DB, attempt, hasTestDatabase } from "./test-db";
 
 /**
@@ -39,7 +40,6 @@ vi.mock("next/server", async (orig) => ({
 describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real database)", () => {
   let publisher: typeof import("@/server/realtime/publisher");
   let transportMod: typeof import("@/server/realtime/transport");
-  let hours: typeof import("@/server/training/hours");
   let completionsSvc: typeof import("@/server/training/completions");
   let enrollmentsSvc: typeof import("@/server/training/enrollments");
   let cohortsSvc: typeof import("@/server/training/cohorts");
@@ -78,6 +78,8 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
   const A = { id: id(), slug: `t87-${run}-a` };
   const B = { id: id(), slug: `t87-${run}-b` };
   const [P, Q, PB, C1, K1, K2, KQ, KB] = Array.from({ length: 8 }, id);
+  let trainerRequirement = "";
+  const C2 = id(); // a second practical course of P (not required) for the action tests
   const [E1, E2, E3, E4, E5, E6, EQ2, EQ] = Array.from({ length: 8 }, id);
   const q = (text: string, params: unknown[] = []) => admin.query(text, params);
   const SECRET_NOTE = "secret note about the learner";
@@ -119,9 +121,17 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
     d.setUTCDate(d.getUTCDate() - 1);
     return d.toISOString().slice(0, 10);
   };
-  const log = async (u: Key, e: string, minutes = 60) =>
-    hours.logHours(await actor(u), e, {
-      activityDate: yesterday(),
+  /**
+   * An old hour entry inserted directly (history from before hours were removed). Its row still
+   * raises the cohort's revision (the progress trigger stayed), which makes it a simple way to
+   * make a cohort "pending" in these publisher tests.
+   */
+  const log = async (u: Key, e: string, minutes = 60, activityDate = yesterday()) =>
+    insertLegacyHours(q, {
+      orgId: A.id,
+      enrollmentId: e,
+      learnerId: U[u].id,
+      activityDate,
       minutes,
       description: "Training",
     });
@@ -152,7 +162,6 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
     process.env.DATABASE_URL = TEST_DB.app;
     publisher = await import("@/server/realtime/publisher");
     transportMod = await import("@/server/realtime/transport");
-    hours = await import("@/server/training/hours");
     completionsSvc = await import("@/server/training/completions");
     enrollmentsSvc = await import("@/server/training/enrollments");
     cohortsSvc = await import("@/server/training/cohorts");
@@ -206,8 +215,10 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
       [P, A.id, Q, PB, B.id],
     );
     await q(
-      "INSERT INTO courses (id, organization_id, program_id, name, position) VALUES ($1, $2, $3, 'Theory', 0)",
-      [C1, A.id, P],
+      // Practical courses: staff record their completions by hand (drizzle/0043).
+      `INSERT INTO courses (id, organization_id, program_id, name, position, is_practical)
+       VALUES ($1, $2, $3, 'Theory', 0, true), ($4, $2, $3, 'Workshop', 1, true)`,
+      [C1, A.id, P, C2],
     );
     await q(
       `INSERT INTO cohorts (id, organization_id, program_id, name, start_date, end_date, status) VALUES
@@ -247,7 +258,9 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
       ],
     );
     await q("SELECT set_config('app.user_id', '', false), set_config('app.org_id', '', false)");
-    await requirementsSvc.setMinimumHours(await actor("coord"), P, 10);
+    trainerRequirement = (
+      await requirementsSvc.addTrainerAssessmentRequirement(await actor("coord"), P)
+    ).id;
     await requirementsSvc.addCourseRequirement(await actor("coord"), P, C1);
   });
 
@@ -278,24 +291,8 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
       expect(after.KB).toBe(before.KB); // another organization: never
     };
 
-    it("hours: log, edit, withdraw (learner) and approve, reject (staff)", async () => {
-      const a = await log("learner1", E1);
+    it("old hours: a row written directly (trusted connection) still raises its cohort", async () => {
       await expectBump(async () => log("learner1", E1), ["K1"]);
-      const b = await log("learner1", E1);
-      await expectBump(
-        async () => hours.editMyHours(await actor("learner1"), b.id, { minutes: 30 }),
-        ["K1"],
-      );
-      await expectBump(async () => hours.withdrawMyHours(await actor("learner1"), b.id), ["K1"]);
-      await expectBump(
-        async () => hours.reviewHours(await actor("coord"), a.id, "approved", null),
-        ["K1"],
-      );
-      const c = await log("learner1", E1);
-      await expectBump(
-        async () => hours.reviewHours(await actor("coord"), c.id, "rejected", "No evidence"),
-        ["K1"],
-      );
     });
 
     it("completions: record and revoke", async () => {
@@ -342,7 +339,7 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
 
     it("a requirement change raises EVERY cohort of the program (and nothing else)", async () => {
       await expectBump(
-        async () => requirementsSvc.setMinimumHours(await actor("coord"), P, 12),
+        async () => requirementsSvc.removeRequirement(await actor("coord"), trainerRequirement),
         ["K1", "K2"],
       );
     });
@@ -367,11 +364,13 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
     it("a refused change raises nothing", async () => {
       const before = await revs();
       const future = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10);
+      // Refused by the guard (activity date in the future) ...
+      await expect(log("learner1", E1, 60, future)).rejects.toThrow();
+      // ... and by the permissions (learners never record completions, drizzle/0043).
       await expect(
-        hours.logHours(await actor("learner1"), E1, {
-          activityDate: future,
-          minutes: 60,
-          description: "x",
+        completionsSvc.recordCompletion(await actor("learner1"), E3, {
+          kind: "course",
+          courseId: C2,
         }),
       ).rejects.toThrow();
       expect(await revs()).toEqual(before);
@@ -379,13 +378,17 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
 
     it("concurrent changes in one cohort: no lost revisions (exactly one per change)", async () => {
       const before = await rev(K1);
-      await Promise.all(
-        (["learner3", "learner4"] as const).flatMap((u) => [
-          log(u, u === "learner3" ? E3 : E4),
-          log(u, u === "learner3" ? E3 : E4),
-        ]),
+      const coord = await actor("coord");
+      const done = await Promise.all(
+        [E3, E4].flatMap((e) =>
+          [C1, C2].map((courseId) =>
+            completionsSvc.recordCompletion(coord, e, { kind: "course", courseId }),
+          ),
+        ),
       );
       expect(await rev(K1)).toBe(before + 4);
+      await Promise.all(done.map((c) => completionsSvc.revokeCompletion(coord, c.id)));
+      expect(await rev(K1)).toBe(before + 8);
     });
 
     it("the app role cannot write revisions; staff can read their organization's, learners none", async () => {
@@ -432,7 +435,7 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
       expect(i.enrollments.map((e: { id: string }) => e.id).sort()).toEqual(
         [E1, E2, E3, E4, E5, E6].sort(),
       );
-      expect(i.requirements.length).toBe(2);
+      expect(i.requirements.length).toBe(1); // the trainer's assessment was removed above
     });
 
     it("contains no names, e-mails, user ids or notes", async () => {
@@ -537,13 +540,13 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
       const fake = new transportMod.FakeTransport();
       transportMod.setSnapshotTransport(fake);
       const entry = await log("learner1", E1);
-      await hours.reviewHours(await actor("coord"), entry.id, "approved", null);
       fake.failNext = 1;
       const failed = await publisher.publishPendingProgress(await actor("coord"));
       expect(failed.failed).toEqual([{ cohortId: K1, reason: "error" }]);
       expect(
-        (await q("SELECT status FROM hour_entries WHERE id = $1", [entry.id])).rows[0].status,
-      ).toBe("approved");
+        (await q("SELECT count(*)::int AS n FROM hour_entries WHERE id = $1", [entry.id])).rows[0]
+          .n,
+      ).toBe(1);
       expect(await pub(K1)).toBeLessThan(await rev(K1));
       const caughtUp = await publisher.publishPendingProgress(await actor("coord"));
       expect(caughtUp.published).toEqual([
@@ -604,21 +607,25 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
 
   // ------------------------------------------------------------------------ wiring
   describe("wiring: actions request a refresh after the commit; failures never affect them", () => {
-    it("an approve action publishes K1 in the background", async () => {
+    it("a mark-complete (practical) action publishes K1 in the background", async () => {
       const fake = new transportMod.FakeTransport();
       transportMod.setSnapshotTransport(fake);
       await publisher.publishPendingProgress(await actor("coord"));
-      const entry = await log("learner1", E1);
       const attemptsBefore = fake.attempts.length;
       as("coord");
       expect(
-        await actions.approveHoursAction(A.slug, entry.id, { status: "idle" }, new FormData()),
-      ).toEqual({
-        status: "success",
-        message: expect.stringMatching(
-          /^Approved \d+(h|m)( \d+m)? for .+\. These hours now count toward progress\.$/,
+        await actions.recordCompletionAction(
+          A.slug,
+          E3,
+          { status: "idle" },
+          (() => {
+            const f = new FormData();
+            f.set("kind", "course");
+            f.set("courseId", C2);
+            return f;
+          })(),
         ),
-      });
+      ).toEqual({ status: "success", message: "Course marked as completed." });
       await waitFor(
         async () =>
           fake.attempts.length > attemptsBefore && fake.store.get(K1)?.revision === (await rev(K1)),
@@ -634,44 +641,44 @@ describe.skipIf(!hasTestDatabase)("progress revisions and publisher (real databa
         },
       };
       transportMod.setSnapshotTransport(broken);
-      const entry = await log("learner1", E1);
+      const completion = (
+        await q(
+          "SELECT id FROM completions WHERE enrollment_id = $1 AND course_id = $2 AND status = 'active'",
+          [E3, C2],
+        )
+      ).rows[0].id as string;
       as("coord");
-      expect(
-        await actions.rejectHoursAction(
-          A.slug,
-          entry.id,
-          { status: "idle" },
-          (() => {
-            const f = new FormData();
-            f.set("note", "Missing details");
-            return f;
-          })(),
-        ),
-      ).toEqual({
+      expect(await actions.revokeCompletionAction(A.slug, completion)).toEqual({
         status: "success",
-        message: expect.stringMatching(
-          /^Rejected \d+(h|m)( \d+m)? for .+\. The learner can see your reason\.$/,
-        ),
+        message: "Completion revoked.",
       });
       await new Promise((r) => setTimeout(r, 100));
       expect(
-        (await q("SELECT status FROM hour_entries WHERE id = $1", [entry.id])).rows[0].status,
-      ).toBe("rejected");
+        (await q("SELECT status FROM completions WHERE id = $1", [completion])).rows[0].status,
+      ).toBe("revoked");
       expect(await pub(K1)).toBeLessThan(await rev(K1)); // pending for catch-up
       expect(() =>
         publisher.requestProgressRefresh({ user: { id: U.coord.id }, org: { id: A.id } }),
       ).not.toThrow();
     });
 
-    it("a learner's log-hours action publishes their cohort", async () => {
+    it("a second mark-complete action publishes the learner's cohort", async () => {
       const fake = new transportMod.FakeTransport();
       transportMod.setSnapshotTransport(fake);
-      as("learner1");
-      const f = new FormData();
-      f.set("activityDate", yesterday());
-      f.set("minutes", "45");
-      f.set("description", "Drill");
-      expect(await actions.logHoursAction(A.slug, E1, { status: "idle" }, f)).toMatchObject({
+      as("coord");
+      expect(
+        await actions.recordCompletionAction(
+          A.slug,
+          E3,
+          { status: "idle" },
+          (() => {
+            const f = new FormData();
+            f.set("kind", "course");
+            f.set("courseId", C2);
+            return f;
+          })(),
+        ),
+      ).toMatchObject({
         status: "success",
       });
       await waitFor(async () => fake.store.get(K1)?.revision === (await rev(K1)));

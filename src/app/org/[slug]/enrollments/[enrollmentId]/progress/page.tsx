@@ -4,7 +4,7 @@ import { OrgNav } from "@/components/org-nav";
 import { EXPORT_LIMITS } from "@/lib/report-exports/model";
 import { requireOrgPermission } from "@/server/authz/org-access";
 import { hasPermission } from "@/server/authz/permissions";
-import { listEnrollmentAssessments } from "@/server/training/assessment-attempts";
+import { listEnrollmentRequests } from "@/server/training/assessment-requests";
 import {
   listCertificateRevocations,
   listEnrollmentCertificates,
@@ -14,7 +14,7 @@ import { listCohortTrainers } from "@/server/training/trainers";
 import { TRAINING_PAGE_PERMISSIONS } from "@/server/training/ui-permissions";
 import { createEvidencePackAction } from "../../../reports/export-actions";
 import { ActionForm } from "../../../_training/action-form";
-import { StaffAssessments } from "../../../_training/assessment-ui";
+import { RequestList } from "../../../_training/assessment-request-ui";
 import {
   issueCertificateAction,
   revokeCertificateAction,
@@ -31,7 +31,6 @@ import { EligibilityPanel } from "../../../_training/eligibility-ui";
 import { canRecordCompletions, requirementLabel } from "../../../_training/progress-format";
 import {
   CompletionHistory,
-  HoursSummary,
   ProgressBar,
   RequirementChecklist,
 } from "../../../_training/progress-ui";
@@ -76,10 +75,8 @@ async function LearnerProgress({
     (await listCohortTrainers(access, p.cohort.id)).some((t) => t.userId === access.user.id);
   const canRecord =
     enrollment.status === "active" && canRecordCompletions(access.role, isAssignedTrainer);
-  // Stage 11.3: assessments use the same rule as completions (managers or ASSIGNED trainers on an
-  // active enrollment); only managers (cohorts:manage) void. The database checks both again.
-  const assessments = await listEnrollmentAssessments(access, enrollmentId);
-  const canVoid = hasPermission(access.role, "cohorts:manage");
+  // Stage 13: the learner's trainer-assessment requests (only staff who may assess them).
+  const requests = await listEnrollmentRequests(access, enrollmentId);
   // Stage 11.6: certificates. The button is shown only to staff who may issue, for a confirmed
   // eligible enrollment without a valid certificate; app.issue_certificate decides again.
   const certificates = await listEnrollmentCertificates(access, enrollmentId);
@@ -95,12 +92,13 @@ async function LearnerProgress({
   // an empty map and no form. app.revoke_certificate decides again.
   const canRevoke = viewer === "manager";
   const revocations = await listCertificateRevocations(access, enrollmentId);
-  // Required courses/modules not met yet: candidates for "Mark complete".
+  // Required PRACTICAL courses/modules not met yet: candidates for "Mark complete". Normal
+  // courses complete from their materials; assessments and duration from their own records.
+  // The database refuses a hand-made completion of a normal course (drizzle/0043).
   const open = p.requirements.filter(
     (r) =>
-      // Only courses and modules can be marked complete (hours, assessments and duration
-      // are met from their own records).
       (r.kind === "course" || r.kind === "module") &&
+      r.course?.practical === true &&
       !enrollment.progress.items.find((i) => i.requirementId === r.id)?.met,
   );
 
@@ -127,13 +125,6 @@ async function LearnerProgress({
 
       <Section title="Progress">
         <ProgressBar progress={enrollment.progress} />
-        <HoursSummary {...enrollment.hours} />
-        <Link
-          href={`/org/${s}/enrollments/${enrollment.enrollmentId}/hours`}
-          className="text-sm underline"
-        >
-          Approved hours ledger →
-        </Link>
       </Section>
 
       {/* Stage 11.5: PostgreSQL's eligibility decision with the per-requirement checklist. */}
@@ -176,7 +167,11 @@ async function LearnerProgress({
       </Section>
 
       {canRecord && open.length > 0 && (
-        <Section title="Mark as completed">
+        <Section title="Practical sessions">
+          <p className="text-sm text-zinc-600 dark:text-zinc-400">
+            Mark a practical session complete after the learner has done it. Other courses complete
+            automatically when the learner finishes their materials.
+          </p>
           <ul className="flex flex-col gap-2">
             {open.map((r) => (
               <li key={r.id}>
@@ -205,12 +200,11 @@ async function LearnerProgress({
       )}
 
       <Section title="Assessments">
-        <StaffAssessments
+        <RequestList
           slug={s}
-          enrollmentId={enrollment.enrollmentId}
-          assessments={assessments}
-          canRecord={canRecord}
-          canVoid={canVoid}
+          requests={requests}
+          showLearner={false}
+          empty="This learner has not asked for an assessment yet. They can ask once every course is complete."
         />
       </Section>
 
@@ -218,9 +212,9 @@ async function LearnerProgress({
       {hasPermission(access.role, "reports:view") && (
         <Section title="Evidence pack">
           <p className="text-sm text-zinc-600 dark:text-zinc-400">
-            A ZIP file with this learner&apos;s summary (PDF), approved hours, assessment attempts
-            and course completions (CSV), the certificate PDF when there is one that is not revoked,
-            and a manifest. It is created in the background; you can download it from My exports for{" "}
+            A ZIP file with this learner&apos;s summary (PDF), marked assessments and course
+            completions (CSV), the certificate PDF when there is one that is not revoked, and a
+            manifest. It is created in the background; you can download it from My exports for{" "}
             {EXPORT_LIMITS.retentionDays} days. Only you can download it.
           </p>
           <ActionForm

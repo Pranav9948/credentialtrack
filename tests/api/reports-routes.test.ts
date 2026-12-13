@@ -24,11 +24,10 @@ const routes: Record<string, Handler> = {
   completion: (await import("@/app/api/v1/orgs/[slug]/reports/completion/route")).GET,
   cohorts: (await import("@/app/api/v1/orgs/[slug]/reports/cohorts/route")).GET,
   learners: (await import("@/app/api/v1/orgs/[slug]/reports/learners/route")).GET,
-  hours: (await import("@/app/api/v1/orgs/[slug]/reports/hours/route")).GET,
   certificates: (await import("@/app/api/v1/orgs/[slug]/reports/certificates/route")).GET,
   myReport: (await import("@/app/api/v1/orgs/[slug]/my/report/route")).GET,
 };
-const STAFF_ROUTES = ["completion", "cohorts", "learners", "hours", "certificates"] as const;
+const STAFF_ROUTES = ["completion", "cohorts", "learners", "certificates"] as const;
 
 const DB_USER = "7c4be3d0-1a6d-4711-a727-3ea786e26c28";
 const ORG = { id: "a1f0c3d2-0000-4000-8000-000000000001", slug: "northwind", name: "Northwind" };
@@ -126,13 +125,6 @@ describe("report API: validation never reaches the database", () => {
     ["learners", "?page=5000&pageSize=100"], // offset beyond 100,000
     ["learners", `?learner=${"x".repeat(101)}`],
     ["learners", "?program=a&program=b"], // repeated parameter
-    ["hours", "?view=weekly"],
-    ["hours", "?category=gardening"],
-    ["hours", "?status=approved"], // entries-only filter with the summary view
-    ["hours", "?view=entries&status=pending"],
-    ["hours", "?view=entries&submittedFrom=2026-02-30"],
-    ["hours", "?view=entries&approvedFrom=2026-05-02&approvedTo=2026-05-01"],
-    ["hours", "?view=entries&submittedFrom=2016-03-15&submittedTo=2026-03-16"],
     ["certificates", "?status=almost"],
     ["certificates", "?cohort=a1f0c3d2-0000-4000-8000-000000000009"], // no cohort filter
     ["certificates", "?issuedFrom=31-01-2026"],
@@ -159,21 +151,12 @@ describe("report API: validation never reaches the database", () => {
     expect(wide.body.error.fieldErrors).toEqual({
       issuedTo: "The issue date range can be at most 10 years.",
     });
-    const back = await call("hours", "?view=entries&approvedFrom=2026-05-02&approvedTo=2026-05-01");
-    expect(back.body.error.fieldErrors).toEqual({
-      approvedTo: "The approval date range ends before it starts.",
-    });
-    const view = await call("hours", "?view=weekly");
-    expect(view.body.error.fieldErrors).toEqual({ view: "Unknown view. Use summary or entries." });
   });
 
   it("exactly 10 years, and every default, reach the loader", async () => {
     expect((await call("certificates", "?issuedFrom=2016-03-15&issuedTo=2026-03-15")).status).toBe(
       200,
     );
-    expect(
-      (await call("hours", "?view=entries&submittedFrom=2016-02-29&submittedTo=2026-02-28")).status,
-    ).toBe(200);
     for (const route of STAFF_ROUTES) {
       if (route === "completion") continue; // needs its summary row (below)
       expect((await call(route)).status, route).toBe(200);
@@ -215,11 +198,6 @@ describe("report API: responses", () => {
       data: [],
       meta: { page: 1, pageSize: 25, total: 0, totalPages: 0, hasNext: false, hasPrevious: false },
     });
-  });
-
-  it("hours: the view is in meta", async () => {
-    expect((await call("hours")).body.meta.view).toBe("summary");
-    expect((await call("hours", "?view=entries")).body.meta.view).toBe("entries");
   });
 
   it("completion: not paged, one object", async () => {

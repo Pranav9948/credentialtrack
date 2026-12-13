@@ -1,7 +1,8 @@
 import "server-only";
 import { z } from "zod";
-import { ENROLLMENT_STATUSES, HOUR_CATEGORIES, REQUIREMENT_KINDS } from "@/server/db/schema";
+import { ENROLLMENT_STATUSES, REQUIREMENT_KINDS } from "@/server/db/schema";
 import {
+  TRAINER_ASSESSMENT_ID,
   calculateProgress,
   summarizeCohort,
   type CohortSummary,
@@ -30,12 +31,13 @@ export interface ProgressSnapshot {
     complete: boolean;
     metCount: number;
     totalCount: number;
-    approvedMinutes: number;
-    pendingMinutes: number;
   }[];
 }
 
-/** Shape of app.cohort_progress_inputs (drizzle/0017) - validated before use. */
+/**
+ * Shape of app.cohort_progress_inputs (drizzle/0017) - validated before use. The function still
+ * returns the old training-hours fields; they are ignored (training hours were removed).
+ */
 export const cohortProgressInputsSchema = z.object({
   revision: z.coerce.number().int().min(0),
   /** Stage 11.4 (drizzle/0028): database time of the read - minimum duration counts to here. */
@@ -44,12 +46,10 @@ export const cohortProgressInputsSchema = z.object({
     z.object({
       id: z.string(),
       kind: z.enum(REQUIREMENT_KINDS),
-      minMinutes: z.number().int().nullable(),
       courseId: z.string().nullable(),
       moduleId: z.string().nullable(),
       assessmentId: z.string().nullable().optional(),
       minDays: z.number().int().nullable().optional(),
-      hourCategory: z.enum(HOUR_CATEGORIES).nullable().optional(),
     }),
   ),
   enrollments: z.array(
@@ -57,12 +57,6 @@ export const cohortProgressInputsSchema = z.object({
       id: z.string(),
       status: z.enum(ENROLLMENT_STATUSES),
       enrolledAt: z.coerce.date().optional(),
-      approvedMinutes: z.coerce.number().int().min(0),
-      pendingMinutes: z.coerce.number().int().min(0),
-      /** Stage 11.4: APPROVED minutes per hour category (absent category = 0). */
-      approvedByCategory: z
-        .partialRecord(z.enum(HOUR_CATEGORIES), z.coerce.number().int().min(0))
-        .optional(),
     }),
   ),
   completions: z.array(
@@ -78,6 +72,8 @@ export const cohortProgressInputsSchema = z.object({
   passedAssessments: z
     .array(z.object({ enrollmentId: z.string(), assessmentId: z.string() }))
     .optional(),
+  /** Stage 13: enrollments with a PASSED trainer assessment. */
+  passedTrainerAssessments: z.array(z.string()).optional(),
 });
 export type CohortProgressInputs = z.infer<typeof cohortProgressInputsSchema>;
 
@@ -91,33 +87,31 @@ export function buildCohortSnapshot(
   const requirements = inputs.requirements.map((r) => ({
     id: r.id,
     kind: r.kind,
-    minMinutes: r.minMinutes,
     course: r.courseId ? { id: r.courseId } : null,
     module: r.moduleId ? { id: r.moduleId } : null,
     assessment: r.assessmentId ? { id: r.assessmentId } : null,
     minDays: r.minDays ?? null,
-    hourCategory: r.hourCategory ?? null,
   }));
   // Minimum duration counts to the DATABASE time of the read (fallback: build time).
   const now = inputs.asOf ?? computedAt;
   const rows = inputs.enrollments.map((e) => {
-    const hours = { approvedMinutes: e.approvedMinutes, pendingMinutes: e.pendingMinutes };
     const progress = calculateProgress(
       requirements,
-      hours,
       inputs.completions
         .filter((c) => c.enrollmentId === e.id)
         .map(({ kind, courseId, moduleId, status }) => ({ kind, courseId, moduleId, status })),
       {
         passedAssessmentIds: (inputs.passedAssessments ?? [])
           .filter((x) => x.enrollmentId === e.id)
-          .map((x) => x.assessmentId),
+          .map((x) => x.assessmentId)
+          .concat(
+            (inputs.passedTrainerAssessments ?? []).includes(e.id) ? [TRAINER_ASSESSMENT_ID] : [],
+          ),
         enrolledAt: e.enrolledAt,
         now,
-        approvedMinutesByCategory: e.approvedByCategory ?? {},
       },
     );
-    return { enrollmentId: e.id, status: e.status, hours, progress };
+    return { enrollmentId: e.id, status: e.status, progress };
   });
   return {
     orgId,
@@ -132,8 +126,6 @@ export function buildCohortSnapshot(
       complete: r.progress.complete,
       metCount: r.progress.metCount,
       totalCount: r.progress.totalCount,
-      approvedMinutes: r.hours.approvedMinutes,
-      pendingMinutes: r.hours.pendingMinutes,
     })),
   };
 }

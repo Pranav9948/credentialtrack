@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { MAX_FILE_BYTES, kindForMimeType, validateFileContent } from "../lib/file-rules";
+import {
+  FILE_TYPES,
+  MAX_FILE_BYTES,
+  kindForMimeType,
+  validateFileContent,
+} from "../lib/file-rules";
 import { PROCESSING_TAGS, SNAPSHOT_METADATA } from "../lib/processing-tags";
 
 /**
@@ -182,7 +187,9 @@ export async function processSnapshot(
   const kind = kindForMimeType(expectedType);
   if (!kind) return reject("unsupported-type");
   // Size first, from the object's own metadata (never read more than the limit).
-  if (head.sizeBytes > MAX_FILE_BYTES) return reject("too-large");
+  if (head.sizeBytes > MAX_FILE_BYTES || head.sizeBytes > FILE_TYPES[kind].maxBytes) {
+    return reject("too-large"); // per type: documents 25 MB, images 10 MB, MP4 videos 200 MB
+  }
   if (head.sizeBytes !== expectedSize) return reject("size-mismatch");
 
   const bytes = await s3.getObject({ bucket, objectName });

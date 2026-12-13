@@ -1,7 +1,5 @@
 import type { Eligibility, EligibilityItem } from "@/server/training/eligibility";
 import type { RequirementInfo } from "@/server/training/progress";
-import { formatMinutes } from "./format";
-import { HOUR_CATEGORY_LABELS } from "./hours-format";
 import { days } from "./progress-format";
 
 /**
@@ -69,18 +67,16 @@ export function eligibilityHeadline(e: Eligibility | null): EligibilityHeadline 
   }
 }
 
-function name(
-  kind: EligibilityItem["kind"],
-  r: RequirementInfo | undefined,
-  item: EligibilityItem,
-) {
+function name(kind: EligibilityItem["kind"], r: RequirementInfo | undefined) {
   switch (kind) {
+    // Retired kinds (training hours): archived, so never evaluated - a safe label just in case.
     case "min_hours":
-      return "Approved training hours";
     case "category_hours":
-      return `${item.hourCategory ? HOUR_CATEGORY_LABELS[item.hourCategory] : "Category"} hours`;
+      return "Training hours (no longer used)";
     case "pass_assessment":
-      return `Assessment: ${r?.assessment?.title || "(assessment)"}`;
+      return r?.assessment
+        ? `Assessment: ${r.assessment.title || "(assessment)"}`
+        : "Trainer's assessment";
     case "course":
       return `Course: ${r?.course?.name || "(course)"}`;
     case "module":
@@ -95,27 +91,18 @@ export function explainItem(item: EligibilityItem, r?: RequirementInfo): Checkli
   const base = {
     requirementId: item.requirementId,
     kind: item.kind,
-    name: name(item.kind, r, item),
+    name: name(item.kind, r),
     met: item.met,
   };
   switch (item.kind) {
     case "min_hours":
-    case "category_hours": {
-      const what =
-        item.kind === "min_hours"
-          ? "Approved hours"
-          : `${item.hourCategory ? HOUR_CATEGORY_LABELS[item.hourCategory] : "Category"} hours`;
-      const current = formatMinutes(item.current);
-      const required = formatMinutes(item.required);
+    case "category_hours":
       return {
         ...base,
-        current,
-        required,
-        explanation: item.met
-          ? `${what}: ${current} of ${required}.`
-          : `${what}: ${current} of ${required} — ${formatMinutes(item.required - item.current)} more approved time needed.`,
+        current: "—",
+        required: "—",
+        explanation: "Training hours are no longer used.",
       };
-    }
     case "pass_assessment":
       return {
         ...base,
@@ -123,7 +110,7 @@ export function explainItem(item: EligibilityItem, r?: RequirementInfo): Checkli
         required: "Pass",
         explanation: item.met
           ? "Passed."
-          : "Not passed yet — needs a passing attempt that has not been voided.",
+          : "Not passed yet — the trainer's assessment must be passed.",
       };
     case "course":
     case "module":
@@ -133,7 +120,7 @@ export function explainItem(item: EligibilityItem, r?: RequirementInfo): Checkli
         required: "Completed",
         explanation: item.met
           ? "Completed."
-          : `Pending — the ${item.kind} completion has not been recorded yet.`,
+          : `Pending — completed automatically when all its materials are done (a practical session is recorded by your trainer).`,
       };
     case "minimum_programme_duration": {
       const elapsed = Math.floor(item.current / DAY);

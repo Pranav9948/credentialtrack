@@ -2,33 +2,35 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { insertLegacyHours } from "./legacy-hours";
 import { TEST_DB, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 8.4 progress loaders against the real test database, as the restricted app role. All
- * data is created through the real services (log/review hours, record/revoke completions,
+ * data is created through the real services (record/revoke completions,
  * complete/withdraw enrollments). Expected numbers are calculated by hand below.
  *
- * Program P requirements (active): min 10 h (600 min), course C1, module M1 (of C1).
- * A removed requirement (course C2, status archived) must be ignored.
+ * Program P requirements (active): course C1, module M1 (of C1).
+ * Removed requirements (course C2, and a 10 h minimum archived by Stage 12.12) must be ignored.
+ * Old hour entries (kept in the database after hours were removed) are neither shown nor
+ * counted. C1 is a PRACTICAL course, so staff may record its completions (drizzle/0043).
  *
- *   E1 learner1 active    approved 300 (+120 pending, +200 rejected)  C1 active, M1 revoked
- *        items 0.5 + 1 + 0 = 1.5 / 3 -> 50%   met 1 of 3
- *   E2 learner2 active    approved 720                                C1, M1 active
- *        1 + 1 + 1 -> 100%, complete
- *   E3 learner3 completed approved 0                                  -
+ *   E1 learner1 active    (old approved + pending hours)  C1 active, M1 revoked
+ *        items 1 + 0 = 1 / 2 -> 50%   met 1 of 2
+ *   E2 learner2 active    (old approved hours)            C1, M1 active
+ *        1 + 1 -> 100%, complete
+ *   E3 learner3 completed                                 -
  *        0%
- *   E4 learner4 withdrawn approved 600                                C1 active
- *        1 + 1 + 0 = 2 / 3 -> 66%
+ *   E4 learner4 withdrawn (old approved hours)            C1 active
+ *        1 + 0 = 1 / 2 -> 50%
  *   Summary: active 2, completed 1, withdrawn 1, average floor((50 + 100) / 2) = 75,
- *            all met 1 (E2), approved 300 + 720 + 0 = 1020 (withdrawn excluded), pending 120.
+ *            all met 1 (E2).
  *
- * Program P0 has NO requirements: cohort K0, learner0 with 120 approved minutes.
+ * Program P0 has NO requirements: cohort K0, learner0 (old approved hours).
  */
 describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
   let loaders: typeof import("@/server/training/progress");
   let calc: typeof import("@/server/training/progress-calc");
-  let hours: typeof import("@/server/training/hours");
   let completionsSvc: typeof import("@/server/training/completions");
   let enrollmentsSvc: typeof import("@/server/training/enrollments");
   let context: typeof import("@/server/db/context");
@@ -89,7 +91,6 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
     process.env.DATABASE_URL = TEST_DB.app;
     loaders = await import("@/server/training/progress");
     calc = await import("@/server/training/progress-calc");
-    hours = await import("@/server/training/hours");
     completionsSvc = await import("@/server/training/completions");
     enrollmentsSvc = await import("@/server/training/enrollments");
     context = await import("@/server/db/context");
@@ -131,8 +132,8 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
       [P, A.id, P0, PB, B.id],
     );
     await q(
-      `INSERT INTO courses (id, organization_id, program_id, name, position) VALUES
-         ($1, $3, $4, 'Theory', 0), ($2, $3, $4, 'Practical', 1)`,
+      `INSERT INTO courses (id, organization_id, program_id, name, position, is_practical) VALUES
+         ($1, $3, $4, 'Theory', 0, true), ($2, $3, $4, 'Practical', 1, true)`,
       [C1, C2, A.id, P],
     );
     await q(
@@ -141,12 +142,19 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
     );
     await q(
       `INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes, course_id, module_id) VALUES
-         ($1, $2, 'min_hours', 600, NULL, NULL),
          ($1, $2, 'course', NULL, $3, NULL),
          ($1, $2, 'module', NULL, $3, $4),
          ($1, $2, 'course', NULL, $5, NULL)`,
       [A.id, P, C1, M1, C2],
     );
+    // A 10 h minimum, archived by migration 0042 (Stage 12.12): it must not count.
+    await q("BEGIN");
+    await q("SET LOCAL session_replication_role = replica");
+    await q(
+      "INSERT INTO credential_requirements (organization_id, program_id, kind, min_minutes, status) VALUES ($1, $2, 'min_hours', 600, 'archived')",
+      [A.id, P],
+    );
+    await q("COMMIT");
     // The C2 requirement was removed: it must not count.
     await q(
       "UPDATE credential_requirements SET status = 'archived' WHERE course_id = $1 AND kind = 'course'",
@@ -184,26 +192,27 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
     );
     await q("SELECT set_config('app.user_id', '', false), set_config('app.org_id', '', false)");
 
-    // Hours, through the real services: learners log, the coordinator reviews.
+    // Hours logged before they were removed (kept in the database as history only).
     const staff = await actor("coord");
-    const log = async (u: Key, enrollment: string, minutes: number) =>
-      (
-        await hours.logHours(await actor(u), enrollment, {
-          activityDate: yesterday(),
-          minutes,
-          description: "Training",
-        })
-      ).id;
+    const log = (u: Key, enrollment: string, minutes: number, status?: "approved") =>
+      insertLegacyHours(q, {
+        orgId: A.id,
+        enrollmentId: enrollment,
+        learnerId: U[u].id,
+        activityDate: yesterday(),
+        minutes,
+        description: "Training",
+        status,
+      });
     for (const [u, e, approved] of [
       ["learner0", E0, 120],
       ["learner1", E1, 300],
       ["learner2", E2, 720],
       ["learner4", E4, 600],
     ] as const) {
-      await hours.reviewHours(staff, await log(u, e, approved), "approved", null);
+      await log(u, e, approved, "approved");
     }
     await log("learner1", E1, 120); // pending
-    await hours.reviewHours(staff, await log("learner1", E1, 200), "rejected", "No evidence"); // rejected
 
     // Completions.
     const rec = (e: string, input: Parameters<typeof completionsSvc.recordCompletion>[2]) =>
@@ -232,28 +241,26 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
 
   // ----------------------------------------------------------------- cohort progress
   describe("getCohortProgress", () => {
-    it("per learner: hand-calculated percentages, statuses and hours", async () => {
+    it("per learner: hand-calculated percentages and statuses (no hours)", async () => {
       const p = await loaders.getCohortProgress(await actor("coord"), K);
       expect(p.cohort).toMatchObject({ id: K, programId: P, name: "K", status: "active" });
       expect(p.learners.map((l) => l.enrollmentId).sort()).toEqual([E1, E2, E3, E4].sort());
 
       expect(byEnrollment(p, E1)).toMatchObject({
         status: "active",
-        hours: { approvedMinutes: 300, pendingMinutes: 120 }, // rejected 200 never counts
-        progress: { applicable: true, percent: 50, complete: false, metCount: 1, totalCount: 3 },
+        progress: { applicable: true, percent: 50, complete: false, metCount: 1, totalCount: 2 },
       });
       expect(byEnrollment(p, E1).progress.items.map((i) => [i.kind, i.score, i.met])).toEqual([
-        ["min_hours", 0.5, false],
         ["course", 1, true],
         ["module", 0, false], // M1 completion was revoked
       ]);
       expect(byEnrollment(p, E2)).toMatchObject({
         status: "active",
-        hours: { approvedMinutes: 720, pendingMinutes: 0 },
         progress: { percent: 100, complete: true },
       });
       expect(byEnrollment(p, E3)).toMatchObject({ status: "completed", progress: { percent: 0 } });
-      expect(byEnrollment(p, E4)).toMatchObject({ status: "withdrawn", progress: { percent: 66 } });
+      expect(byEnrollment(p, E4)).toMatchObject({ status: "withdrawn", progress: { percent: 50 } });
+      expect(byEnrollment(p, E1)).not.toHaveProperty("hours");
       expect(byEnrollment(p, E1).learner).toMatchObject({
         id: U.learner1.id,
         name: U.learner1.name,
@@ -269,28 +276,22 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
         requirementsConfigured: true,
         averagePercent: 75,
         allRequirementsMet: 1,
-        approvedMinutes: 1020,
-        pendingMinutes: 120,
       });
     });
 
     it("only ACTIVE requirements are listed and counted (the removed C2 requirement is ignored)", async () => {
       const p = await loaders.getCohortProgress(await actor("owner"), K);
       expect(
-        p.requirements.map((r) => [
-          r.kind,
-          r.course?.name ?? null,
-          r.module?.name ?? null,
-          r.minMinutes,
-        ]),
+        p.requirements.map((r) => [r.kind, r.course?.name ?? null, r.module?.name ?? null]),
       ).toEqual([
-        ["min_hours", null, null, 600],
-        ["course", "Theory", null, null],
-        ["module", "Theory", "Safety", null],
+        ["course", "Theory", null],
+        ["module", "Theory", "Safety"],
       ]);
+      // Staff see whether a required course is practical (it decides the "Mark complete" buttons).
+      expect(p.requirements.map((r) => r.course?.practical)).toEqual([true, true]);
     });
 
-    it("a program without requirements: not applicable, no average, hours still totalled", async () => {
+    it("a program without requirements: not applicable, no average", async () => {
       const p = await loaders.getCohortProgress(await actor("coord"), K0);
       expect(p.requirements).toEqual([]);
       expect(p.learners).toHaveLength(1);
@@ -304,7 +305,6 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
         requirementsConfigured: false,
         averagePercent: null,
         allRequirementsMet: null,
-        approvedMinutes: 120,
       });
     });
 
@@ -324,7 +324,6 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
       expect(p.enrollment).toMatchObject({
         enrollmentId: E1,
         status: "active",
-        hours: { approvedMinutes: 300, pendingMinutes: 120 },
         progress: { percent: 50 },
       });
       expect(p.completions.map((c) => [c.kind, c.courseId, c.moduleId, c.status])).toEqual([
@@ -339,7 +338,7 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
         (await loaders.getEnrollmentProgress(await actor("owner"), E4)).enrollment,
       ).toMatchObject({
         status: "withdrawn",
-        progress: { percent: 66 },
+        progress: { percent: 50 },
       });
       expect(
         (await loaders.getEnrollmentProgress(await actor("owner"), E3)).enrollment.status,
@@ -395,25 +394,17 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
     const p = await loaders.getCohortProgress(await actor("coord"), K);
     const reqs = (
       await q(
-        `SELECT id, kind, min_minutes, course_id, module_id FROM credential_requirements
+        `SELECT id, kind, course_id, module_id FROM credential_requirements
           WHERE program_id = $1 AND status = 'active'`,
         [P],
       )
     ).rows.map((r) => ({
       id: r.id,
       kind: r.kind,
-      minMinutes: r.min_minutes,
       course: r.course_id ? { id: r.course_id } : null,
       module: r.module_id ? { id: r.module_id } : null,
     }));
     for (const learner of p.learners) {
-      const h = (
-        await q(
-          `SELECT coalesce(sum(minutes) FILTER (WHERE status = 'approved'), 0)::int AS a
-             FROM hour_entries WHERE enrollment_id = $1`,
-          [learner.enrollmentId],
-        )
-      ).rows[0].a;
       const done = (
         await q(
           "SELECT kind, course_id, module_id, status FROM completions WHERE enrollment_id = $1",
@@ -431,7 +422,7 @@ describe.skipIf(!hasTestDatabase)("progress loaders (real database)", () => {
         ...p,
         items: [...p.items].sort((a, b) => a.requirementId.localeCompare(b.requirementId)),
       });
-      expect(byId(learner.progress)).toEqual(byId(calc.calculateProgress(reqs, h, done)));
+      expect(byId(learner.progress)).toEqual(byId(calc.calculateProgress(reqs, done)));
     }
   });
 

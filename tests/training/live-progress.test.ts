@@ -54,8 +54,6 @@ const summary = (over: Partial<LiveSummary> = {}): LiveSummary => ({
   requirementsConfigured: true,
   averagePercent: 40,
   allRequirementsMet: 0,
-  approvedMinutes: 600,
-  pendingMinutes: 30,
   ...over,
 });
 const snapshot = (revision: number, over: Record<string, unknown> = {}) => ({
@@ -72,8 +70,6 @@ const snapshot = (revision: number, over: Record<string, unknown> = {}) => ({
       complete: false,
       metCount: 0,
       totalCount: 1,
-      approvedMinutes: 0,
-      pendingMinutes: 0,
     },
   ],
   ...over,
@@ -260,13 +256,15 @@ describe("failure -> fallback to the PostgreSQL numbers", () => {
       createElement(LiveProgressPanel, {
         streamUrl: URL_,
         cohortId: COHORT,
-        initial: summary({ averagePercent: 55, approvedMinutes: 95 }),
+        initial: summary({ averagePercent: 55 }),
         asOf: "2026-12-01T09:00:00.000Z",
       }),
     );
     expect(html).toContain("Connecting…");
     expect(html).toContain("55%");
-    expect(html).toContain("1h 35m");
+    // Stage 12.12: training hours are no longer shown (learners do not log hours).
+    expect(html).not.toContain("1h 35m");
+    expect(html).not.toContain("Approved hours");
     expect(html).toContain("Page data as of 2026-12-01 09:00 UTC");
   });
 });

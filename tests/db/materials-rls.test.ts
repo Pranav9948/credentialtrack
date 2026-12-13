@@ -576,20 +576,24 @@ describe.skipIf(!hasTestDatabase)("materials: RLS, guard, storage key and quota 
   });
 
   // ------------------------------------------------------------------ quota
-  describe("storage quota (2 GiB per organization)", () => {
-    const QUOTA = 2 * 1024 * MB;
+  describe("storage quota (20 GiB per organization, 0040)", () => {
+    const QUOTA = 20 * 1024 * MB;
+    const VIDEO = "video/mp4";
 
-    it("counts everything except rejected materials, and stops at 2 GiB", async () => {
+    it("counts everything except rejected materials, and stops at 20 GiB", async () => {
       await asApp("ownerQ", Q, async (db) => {
-        const put = (size: number) =>
-          attempt(db, ...insertSql({ org: Q, program: PQ, course: CQ, size }));
-        for (let i = 0; i < 81; i++) expect(await put(25 * MB)).toBeNull(); // 2025 MiB
-        const left = QUOTA - 81 * 25 * MB; // 23 MiB
-        expect(await put(left + 1)).toMatchObject({
+        const put = (size: number, mime?: string) =>
+          attempt(db, ...insertSql({ org: Q, program: PQ, course: CQ, size, mime }));
+        for (let i = 0; i < 102; i++) expect(await put(200 * MB, VIDEO)).toBeNull(); // 20400 MiB
+        expect(await put(25 * MB)).toBeNull(); // 20425 MiB
+        expect(await put(25 * MB)).toBeNull(); // 20450 MiB
+        const left = QUOTA - 102 * 200 * MB - 2 * 25 * MB; // 30 MiB
+        expect(left).toBe(30 * MB);
+        expect(await put(left + 1, VIDEO)).toMatchObject({
           code: "23514",
           message: "The organization's storage limit has been reached",
         });
-        expect(await put(left)).toBeNull(); // exactly full
+        expect(await put(left, VIDEO)).toBeNull(); // exactly full
         expect(await put(1)).toMatchObject({ code: "23514" });
         // Rejecting a pending upload frees its space.
         await db.query(
@@ -605,9 +609,12 @@ describe.skipIf(!hasTestDatabase)("materials: RLS, guard, storage key and quota 
     });
 
     it("two simultaneous uploads cannot both pass the last free space", async () => {
-      // Committed starting point: 80 x 25 MiB used, 48 MiB free -> room for ONE more 25 MiB file.
-      for (let i = 0; i < 80; i++)
-        await add(admin, { org: Q2, program: PQ2, course: CQ2, size: 25 * MB });
+      // Committed starting point: 102 x 200 MiB + 2 x 16 MiB used, 48 MiB free -> room for ONE
+      // more 25 MiB file.
+      for (let i = 0; i < 102; i++)
+        await add(admin, { org: Q2, program: PQ2, course: CQ2, size: 200 * MB, mime: VIDEO });
+      await add(admin, { org: Q2, program: PQ2, course: CQ2, size: 16 * MB });
+      await add(admin, { org: Q2, program: PQ2, course: CQ2, size: 16 * MB });
       const connect = async () => {
         const c = new pg.Client({ connectionString: TEST_DB.app });
         await c.connect();
@@ -647,7 +654,7 @@ describe.skipIf(!hasTestDatabase)("materials: RLS, guard, storage key and quota 
         [Q2],
       );
       expect(Number(used.rows[0].used)).toBeLessThanOrEqual(QUOTA);
-      expect(Number(used.rows[0].used)).toBe(81 * 25 * MB);
+      expect(Number(used.rows[0].used)).toBe(102 * 200 * MB + 2 * 16 * MB + 25 * MB);
     });
   });
 

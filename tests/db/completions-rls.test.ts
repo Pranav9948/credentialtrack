@@ -40,6 +40,8 @@ describe.skipIf(!hasTestDatabase)("completions: RLS, guard and integrity (app ro
   const C2 = id(); // course of P, archived
   const CX = id(); // course of P2
   const CB = id(); // course of PB
+  const CN = id(); // NORMAL (not practical) course of P - completes only from its materials
+  const MN = id(); // module of CN
   const M1 = id(); // module of C1
   const M2 = id(); // module of C1, archived
   const MX = id(); // module of CX
@@ -128,10 +130,18 @@ describe.skipIf(!hasTestDatabase)("completions: RLS, guard and integrity (app ro
          ($1, $5, $6, 'Theory', 0), ($2, $5, $6, 'Old', 1), ($3, $5, $7, 'Crane', 0), ($4, $8, $9, 'Beta', 0)`,
       [C1, C2, CX, CB, A, P, P2, B, PB],
     );
+    // Drizzle/0043: only PRACTICAL courses may be completed by hand - these fixtures are
+    // practical, except CN (a normal course) for the refusal tests.
+    await q("UPDATE courses SET is_practical = true WHERE id = ANY($1)", [[C1, C2, CX, CB]]);
+    await q(
+      "INSERT INTO courses (id, organization_id, program_id, name, position) VALUES ($1, $2, $3, 'Normal', 2)",
+      [CN, A, P],
+    );
     await q(
       `INSERT INTO modules (id, organization_id, course_id, name, position) VALUES
-         ($1, $4, $5, 'Safety', 0), ($2, $4, $5, 'Old module', 1), ($3, $4, $6, 'Crane module', 0)`,
-      [M1, M2, MX, A, C1, CX],
+         ($1, $4, $5, 'Safety', 0), ($2, $4, $5, 'Old module', 1), ($3, $4, $6, 'Crane module', 0),
+         ($7, $4, $8, 'Normal module', 0)`,
+      [M1, M2, MX, A, C1, CX, MN, CN],
     );
     await q("UPDATE modules SET status = 'archived' WHERE id = $1", [M2]);
     await q("UPDATE courses SET status = 'archived' WHERE id = $1", [C2]);
@@ -173,6 +183,73 @@ describe.skipIf(!hasTestDatabase)("completions: RLS, guard and integrity (app ro
     await q("DELETE FROM users WHERE cognito_sub LIKE $1", [`t82-${run}-%`]);
     await appPool.end();
     await admin.end();
+  });
+
+  // ------------------------------------------------- practical courses only (drizzle/0043)
+  describe("manual completion: practical courses only", () => {
+    it("staff cannot mark a NORMAL course or its module complete by hand", async () => {
+      for (const u of ["owner", "coord", "assessorA"] as const) {
+        await asApp(u, A, async (db) => {
+          const course = await tryRecord(db, A, E1, U.learner1.id, "course", CN, null, U[u].id);
+          expect(course, u).toMatchObject({
+            code: "23514",
+            message: "Only practical courses can be marked complete by hand",
+          });
+          const mod = await tryRecord(db, A, E1, U.learner1.id, "module", CN, MN, U[u].id);
+          expect(mod?.message, u).toBe("Only practical courses can be marked complete by hand");
+        });
+      }
+      expect(
+        (await q("SELECT count(*)::int AS n FROM completions WHERE course_id = $1", [CN])).rows[0]
+          .n,
+      ).toBe(0);
+    });
+
+    it("an assigned trainer and the managers CAN mark a practical course and its module", async () => {
+      for (const u of ["owner", "coord", "assessorA"] as const) {
+        await asApp(u, A, async (db) => {
+          const c = await record(db, u, E1, U.learner1.id, "course", C1);
+          expect(c.rows[0]).toMatchObject({ status: "active", recorded_by_user_id: U[u].id });
+          const m = await record(db, u, E1, U.learner1.id, "module", C1, M1);
+          expect(m.rows[0].status).toBe("active");
+        });
+      }
+    });
+
+    it("an assessor who is not this cohort's trainer cannot mark a practical complete", async () => {
+      await asApp("assessorB", A, async (db) => {
+        expect(
+          await tryRecord(db, A, E1, U.learner1.id, "course", C1, null, U.assessorB.id),
+        ).toMatchObject({ code: "42501" });
+      });
+    });
+
+    it("a learner can never mark anything complete - practical or not, own or not", async () => {
+      await asApp("learner1", A, async (db) => {
+        for (const [course, module] of [
+          [C1, null],
+          [C1, M1],
+          [CN, null],
+          [CN, MN],
+        ] as const) {
+          const kind = module ? "module" : "course";
+          const r = await tryRecord(db, A, E1, U.learner1.id, kind, course, module, U.learner1.id);
+          expect(r, `${course}/${module}`).not.toBeNull();
+          expect(["23514", "42501"]).toContain(r?.code);
+        }
+        // Not for another learner either.
+        expect(
+          await tryRecord(db, A, E2, U.learner2.id, "course", C1, null, U.learner1.id),
+        ).not.toBeNull();
+        expect(
+          (
+            await db.query("SELECT count(*)::int AS n FROM completions WHERE enrollment_id = $1", [
+              E1,
+            ])
+          ).rows[0].n,
+        ).toBe(0);
+      });
+    });
   });
 
   // ------------------------------------------------------------------ recording
@@ -334,8 +411,13 @@ describe.skipIf(!hasTestDatabase)("completions: RLS, guard and integrity (app ro
 
     it("learners cannot record (not even for themselves)", async () => {
       await asApp("learner1", A, async (db) => {
+        // C1 is practical: the guard refuses first ("marked complete by the trainer", 23514);
+        // for a normal course RLS refuses (42501). Either way nothing is recorded.
         expect(
-          (await tryRecord(db, A, E1, U.learner1.id, "course", C1, null, U.learner1.id))?.code,
+          (await tryRecord(db, A, E1, U.learner1.id, "course", C1, null, U.learner1.id))?.message,
+        ).toBe("Practical courses are marked complete by the trainer");
+        expect(
+          (await tryRecord(db, A, E1, U.learner1.id, "course", CN, null, U.learner1.id))?.code,
         ).toBe("42501");
       });
     });
@@ -580,10 +662,9 @@ describe.skipIf(!hasTestDatabase)("completions: RLS, guard and integrity (app ro
       }));
       const progress = calculateProgress(
         [
-          { id: "r1", kind: "course", minMinutes: null, course: { id: C1 }, module: null },
-          { id: "r2", kind: "module", minMinutes: null, course: { id: C1 }, module: { id: M1 } },
+          { id: "r1", kind: "course", course: { id: C1 }, module: null },
+          { id: "r2", kind: "module", course: { id: C1 }, module: { id: M1 } },
         ],
-        0,
         completions,
       );
       // Course completion revoked -> not met; module completion active -> met.

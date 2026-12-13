@@ -62,8 +62,6 @@ function approvedFields(s: ProgressSnapshot): ProgressSnapshot {
       requirementsConfigured: s.summary.requirementsConfigured,
       averagePercent: s.summary.averagePercent,
       allRequirementsMet: s.summary.allRequirementsMet,
-      approvedMinutes: s.summary.approvedMinutes,
-      pendingMinutes: s.summary.pendingMinutes,
     },
     learners: s.learners.map((l) => ({
       enrollmentId: l.enrollmentId,
@@ -72,8 +70,6 @@ function approvedFields(s: ProgressSnapshot): ProgressSnapshot {
       complete: l.complete,
       metCount: l.metCount,
       totalCount: l.totalCount,
-      approvedMinutes: l.approvedMinutes,
-      pendingMinutes: l.pendingMinutes,
     })),
   };
 }

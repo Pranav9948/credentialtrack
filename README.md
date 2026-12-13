@@ -357,7 +357,9 @@ Later stages add training events, written by the database functions in the same 
 `hours.approved`, `hours.rejected`, `hours.approval_revoked`, `trainer.removed`,
 `assessment.created`, `assessment.updated`, `assessment.criteria_changed`,
 `assessment.archived`, `assessment.reactivated`, `assessment.attempt_recorded`,
-`assessment.attempt_voided`, `certificate.issued`, `certificate.document_created`,
+`assessment.attempt_voided` (older assessments, kept as history), `assessment.requested`,
+`assessment.questions_sent`, `assessment.answers_submitted`, `assessment.marked` (Stage 13
+trainer assessments; never the questions, answers or feedback), `certificate.issued`, `certificate.document_created`,
 `certificate.downloaded`, `certificate.download_denied`, `certificate.expiring_soon`,
 `certificate.expired` and `certificate.revoked`. Certificate events never contain verification
 codes or revocation reasons.
@@ -373,8 +375,8 @@ Pages and API endpoints check the **same** permission (`src/server/training/ui-p
 | Live progress (8)                    | Optional live cohort progress through Convex. The server publishes snapshots; browsers never talk to Convex directly. Off when `CONVEX_URL` is unset.                                                                              |
 | Learning materials (9.1–9.7)         | Upload, verify, open, replace and archive files per program. Storage is `local` (development only) or `s3`; S3 mode needs AWS SDK packages that are not installed yet.                                                             |
 | Hours (10)                           | Hour categories, reviewer assignment, approve / reject / revoke approval, an approved-hours ledger, review queue with filters and paging, and hours audit history.                                                                 |
-| Assessments (11.2–11.3)              | Assessments with criteria and pass marks; recorded attempts with scores; voiding; maximum attempts; criteria freeze after the first attempt. Nobody assesses themselves.                                                           |
-| Requirements (11.4)                  | Requirement kinds: course, module, hours, category hours, pass an assessment, minimum program duration. Programs store a certificate title and validity.                                                                           |
+| Assessments (13)                     | Trainer assessments: when every course is complete the learner asks; the trainer writes questions with marks and the passing marks; the learner answers; the trainer marks. A pass issues the certificate. In-app notifications.   |
+| Requirements (13)                    | Every course of a program is required automatically, plus the trainer's assessment. Older assessment, hours and minimum-duration rules are kept as history only. Programs store a certificate title and validity.                  |
 | Eligibility (11.5)                   | `app.evaluate_eligibility` gives one verdict per enrollment from the database; the page shows the database verdict.                                                                                                                |
 | Certificates (11.6)                  | Coordinators, admins and owners issue a certificate to an eligible learner. The database re-checks eligibility under locks; one valid certificate per enrollment.                                                                  |
 | PDF and verification (11.7)          | The PDF is created on first download (pdf-lib) and stored privately. Anyone can check a certificate at `/verify` with the code printed on the PDF; the page shows only what is needed (holder, organization, title, state, dates). |
@@ -568,21 +570,19 @@ reject it. Nothing is deleted.
   run through security-definer functions (`app.hours_edit`, `app.hours_withdraw`,
   `app.hours_review`) that check the caller themselves and lock rows in the order below.
 
-### Assessments (Stage 11.2–11.3)
+### Trainer assessments (Stage 13)
 
-| Endpoint (under `/api/v1/orgs/{slug}`)                                 | Permission            | Notes                                             |
-| ---------------------------------------------------------------------- | --------------------- | ------------------------------------------------- |
-| `GET  /programs/{programId}/assessments`                               | `programs:view`       | Assessments of a program                          |
-| `POST /programs/{programId}/assessments`                               | `programs:manage`     | Create (title, pass mark, max attempts, …)        |
-| `GET  /assessments/{assessmentId}`                                     | `programs:view`       | With criteria                                     |
-| `PATCH /assessments/{assessmentId}`                                    | `programs:manage`     | Edit; pass mark frozen after the first attempt    |
-| `PUT  /assessments/{assessmentId}/criteria`                            | `programs:manage`     | Replace criteria (blocked once attempts exist)    |
-| `POST /assessments/{assessmentId}/status`                              | `programs:manage`     | `{ "status": "archived" \| "active" }`            |
-| `GET  /enrollments/{enrollmentId}/assessments`                         | `enrollments:view`    | Assessments and attempts for one learner          |
-| `POST /enrollments/{enrollmentId}/assessments/{assessmentId}/attempts` | `assessments:conduct` | Record an attempt with criterion scores           |
-| `POST /assessment-attempts/{attemptId}/void`                           | `cohorts:manage`      | Void with a reason (attempt numbers never repeat) |
-| `GET  /my/enrollments/{enrollmentId}/assessments`                      | `records:view-own`    | Learner: own assessments                          |
-| `GET  /my/enrollments/{enrollmentId}/assessment-attempts`              | `records:view-own`    | Learner: own results                              |
+There are no API endpoints for trainer assessments yet: the learner asks for an assessment on
+**My training**, the trainer works on **Assessments** (`/org/{slug}/assessment-requests`) and
+the learner answers on `/org/{slug}/my-assessments/{requestId}`. Every step is a Server Action
+that calls a database function (`app.assessment_request_create`,
+`app.assessment_request_send_questions`, `app.assessment_request_submit_answers`,
+`app.assessment_request_mark`). Notifications are in-app only (`/org/{slug}/notifications`).
+Who is notified of a new request (Stage 13.1, migration 0047): the **program's assessor**
+(`programs.assessor_user_id`, chosen on New program or in the program page's **Assessor**
+panel; only an active assessor), else the cohort's assessor trainers, else owners, admins and
+coordinators. The program's assessor may assess every cohort of that program.
+The Stage 11.2–11.3 assessment endpoints were removed; their tables stay as history.
 
 ### Certificates (Stage 11.10)
 

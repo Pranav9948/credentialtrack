@@ -73,8 +73,6 @@ const snapshot = (
     requirementsConfigured: true,
     averagePercent: 50,
     allRequirementsMet: 0,
-    approvedMinutes: 300,
-    pendingMinutes: 60,
   },
   learners: [
     {
@@ -84,8 +82,6 @@ const snapshot = (
       complete: false,
       metCount: 1,
       totalCount: 2,
-      approvedMinutes: 300,
-      pendingMinutes: 60,
     },
   ],
   ...overrides,

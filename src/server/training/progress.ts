@@ -11,7 +11,6 @@ import {
   courses,
   credentialRequirements,
   enrollments,
-  hourEntries,
   modules,
   programs,
   users,
@@ -19,15 +18,14 @@ import {
   type CompletionKind,
   type CompletionStatus,
   type EnrollmentStatus,
-  type HourCategory,
   type RequirementKind,
 } from "@/server/db/schema";
 import { ForbiddenError, NotFoundError } from "@/server/errors";
 import { dbContext, idParam } from "./common";
-import type { HourTotals } from "./hours";
 import { eligibilityFor, type Eligibility } from "./eligibility";
 import { kindOrder } from "./requirements";
 import {
+  TRAINER_ASSESSMENT_ID,
   calculateProgress,
   summarizeCohort,
   type CohortSummary,
@@ -40,8 +38,8 @@ import {
  * Progress loaders (Stage 8.4): read PostgreSQL (the only source of truth) and hand the data to
  * the pure calculator in progress-calc.ts - the formula lives ONLY there.
  *
- * - One REPEATABLE READ, READ ONLY transaction per call: requirements, approved hours,
- *   completions and enrollment statuses all come from the same database snapshot.
+ * - One REPEATABLE READ, READ ONLY transaction per call: requirements, completions, assessment
+ *   passes and enrollment statuses all come from the same database snapshot.
  * - Runs as the restricted app role with the RLS context; every query also filters by the
  *   verified organization. IDs from the request are only used to look rows up.
  * - Staff only (enrollments:view: owner, admin, coordinator, assessor - assessors see every
@@ -57,15 +55,17 @@ const SNAPSHOT: TransactionOptions = { isolationLevel: "repeatable read", access
 export interface RequirementInfo {
   id: string;
   kind: RequirementKind;
-  minMinutes: number | null;
-  course: { id: string; name: string } | null;
+  /**
+   * practical (staff loaders only, drizzle/0043): a practical course - marked complete by its
+   * trainer, never from materials. Only practical courses (and their modules) can be marked
+   * complete by hand.
+   */
+  course: { id: string; name: string; practical?: boolean } | null;
   module: { id: string; name: string } | null;
   /** pass_assessment only (Stage 11.4). */
   assessment?: { id: string; title: string } | null;
   /** minimum_programme_duration only (Stage 11.4): whole days. */
   minDays?: number | null;
-  /** category_hours only (Stage 11.4): the hour category (minMinutes is the minimum). */
-  hourCategory?: HourCategory | null;
 }
 
 export interface LearnerProgress {
@@ -75,8 +75,6 @@ export interface LearnerProgress {
   status: EnrollmentStatus;
   /** The enrollment date: minimum programme duration counts from here (Stage 11.4). */
   enrolledAt: Date;
-  /** approvedMinutes counts toward progress; pendingMinutes is display only. */
-  hours: HourTotals;
   progress: ProgressResult;
 }
 
@@ -175,16 +173,15 @@ async function loadRequirements(
     .select({
       id: credentialRequirements.id,
       kind: credentialRequirements.kind,
-      minMinutes: credentialRequirements.minMinutes,
       // Ids from the requirement itself; names from the joined rows.
       courseId: credentialRequirements.courseId,
       courseName: courses.name,
+      coursePractical: courses.isPractical,
       moduleId: credentialRequirements.moduleId,
       moduleName: modules.name,
       assessmentId: credentialRequirements.assessmentId,
       assessmentTitle: assessments.title,
       minDays: credentialRequirements.minDays,
-      hourCategory: credentialRequirements.hourCategory,
     })
     .from(credentialRequirements)
     .leftJoin(
@@ -218,7 +215,6 @@ async function loadRequirements(
     )
     .orderBy(
       kindOrder(credentialRequirements.kind),
-      asc(credentialRequirements.hourCategory),
       asc(courses.position),
       asc(modules.position),
       asc(assessments.title),
@@ -226,12 +222,12 @@ async function loadRequirements(
   return rows.map((r) => ({
     id: r.id,
     kind: r.kind,
-    minMinutes: r.minMinutes,
-    course: r.courseId ? { id: r.courseId, name: r.courseName ?? "" } : null,
+    course: r.courseId
+      ? { id: r.courseId, name: r.courseName ?? "", practical: r.coursePractical === true }
+      : null,
     module: r.moduleId ? { id: r.moduleId, name: r.moduleName ?? "" } : null,
     assessment: r.assessmentId ? { id: r.assessmentId, title: r.assessmentTitle ?? "" } : null,
     minDays: r.minDays,
-    hourCategory: r.hourCategory,
   }));
 }
 
@@ -275,57 +271,6 @@ async function loadEnrollments(
       ? { id: r.learnerId, name: r.learnerName ?? "", email: r.learnerEmail }
       : null,
   }));
-}
-
-/** An enrollment's hours: totals, and APPROVED minutes per hour category (Stage 11.4). */
-interface EnrollmentHours {
-  totals: HourTotals;
-  approvedByCategory: Partial<Record<HourCategory, number>>;
-}
-
-const NO_HOURS: EnrollmentHours = {
-  totals: { approvedMinutes: 0, pendingMinutes: 0 },
-  approvedByCategory: {},
-};
-
-/**
- * Approved and pending (submitted) minutes per enrollment, and approved minutes per category.
- * Only status 'approved' counts as approved: rejected, withdrawn and revoked never do.
- */
-async function loadHours(
-  tx: Tx,
-  actor: OrgAccess,
-  enrollmentIds: string[],
-): Promise<Map<string, EnrollmentHours>> {
-  const totals = new Map<string, EnrollmentHours>();
-  if (enrollmentIds.length === 0) return totals;
-  const rows = await tx
-    .select({
-      enrollmentId: hourEntries.enrollmentId,
-      category: hourEntries.category,
-      approvedMinutes: sql<number>`coalesce(sum(${hourEntries.minutes}) FILTER (WHERE ${hourEntries.status} = 'approved'), 0)::int`,
-      pendingMinutes: sql<number>`coalesce(sum(${hourEntries.minutes}) FILTER (WHERE ${hourEntries.status} = 'submitted'), 0)::int`,
-    })
-    .from(hourEntries)
-    .where(
-      and(
-        eq(hourEntries.organizationId, actor.org.id),
-        inArray(hourEntries.enrollmentId, enrollmentIds),
-      ),
-    )
-    .groupBy(hourEntries.enrollmentId, hourEntries.category);
-  for (const r of rows) {
-    const h = totals.get(r.enrollmentId) ?? {
-      totals: { approvedMinutes: 0, pendingMinutes: 0 },
-      approvedByCategory: {},
-    };
-    const approved = Number(r.approvedMinutes);
-    h.totals.approvedMinutes += approved;
-    h.totals.pendingMinutes += Number(r.pendingMinutes);
-    if (approved > 0) h.approvedByCategory[r.category] = approved;
-    totals.set(r.enrollmentId, h);
-  }
-  return totals;
 }
 
 async function loadCompletions(
@@ -389,6 +334,16 @@ async function loadPassedAssessments(
     set.add(r.assessmentId);
     passed.set(r.enrollmentId, set);
   }
+  // Stage 13: the trainer's assessment (only ids, for any staff role - drizzle/0046).
+  const trainer = await tx.execute<{ id: string }>(
+    sql`SELECT x AS id FROM app.passed_trainer_assessments(${actor.org.id}::uuid,
+          ${`{${enrollmentIds.join(",")}}`}::uuid[]) AS x`,
+  );
+  for (const r of trainer.rows) {
+    const set = passed.get(r.id) ?? new Set<string>();
+    set.add(TRAINER_ASSESSMENT_ID);
+    passed.set(r.id, set);
+  }
   return passed;
 }
 
@@ -412,24 +367,20 @@ async function loadProgress(
   const calcRequirements: ProgressRequirement[] = requirements;
   const rows = await loadEnrollments(tx, actor, cohort.id, enrollmentId);
   const ids = rows.map((r) => r.enrollmentId);
-  const hours = await loadHours(tx, actor, ids);
   const allCompletions = await loadCompletions(tx, actor, ids);
   const passed = await loadPassedAssessments(tx, actor, ids);
 
   const learners: LearnerProgress[] = rows.map((r) => {
-    const { totals: h, approvedByCategory } = hours.get(r.enrollmentId) ?? NO_HOURS;
     const own = allCompletions.filter((c) => c.enrollmentId === r.enrollmentId);
     return {
       enrollmentId: r.enrollmentId,
       learner: r.learner,
       status: r.status,
       enrolledAt: r.enrolledAt,
-      hours: h,
-      progress: calculateProgress(calcRequirements, h, own.map(toCalculatorCompletion), {
+      progress: calculateProgress(calcRequirements, own.map(toCalculatorCompletion), {
         passedAssessmentIds: passed.get(r.enrollmentId) ?? [],
         enrolledAt: r.enrolledAt,
         now,
-        approvedMinutesByCategory: approvedByCategory,
       }),
     };
   });
@@ -525,11 +476,10 @@ export interface MyEnrollmentProgress {
   program: { id: string; name: string } | null;
   /**
    * false for an enrollment of an EARLIER membership: its details are not visible to the
-   * learner any more (same rule as their hours), so there is no progress to show.
+   * learner any more, so there is no progress to show.
    */
   available: boolean;
   requirements: RequirementInfo[];
-  hours: HourTotals;
   progress: ProgressResult | null;
   completions: CompletionRecord[];
   /** Stage 11.5: PostgreSQL's decision for THIS enrollment (null when not available). */
@@ -592,7 +542,6 @@ export async function getMyProgress(actor: OrgAccess): Promise<MyProgress> {
         .orderBy(desc(enrollments.createdAt), asc(enrollments.id));
 
       const ids = rows.map((r) => r.id);
-      const hours = await loadHours(tx, actor, ids);
       const allCompletions = await loadCompletions(tx, actor, ids);
 
       const result: MyEnrollmentProgress[] = [];
@@ -621,7 +570,6 @@ export async function getMyProgress(actor: OrgAccess): Promise<MyProgress> {
             ...base,
             available: false,
             requirements: [],
-            hours: { approvedMinutes: 0, pendingMinutes: 0 },
             progress: null,
             completions: [],
             eligibility: null,
@@ -631,7 +579,6 @@ export async function getMyProgress(actor: OrgAccess): Promise<MyProgress> {
         const reqRows = await tx.execute<{
           id: string;
           kind: RequirementKind;
-          min_minutes: number | null;
           course_id: string | null;
           course_name: string | null;
           module_id: string | null;
@@ -640,40 +587,34 @@ export async function getMyProgress(actor: OrgAccess): Promise<MyProgress> {
           assessment_title: string | null;
           min_days: number | null;
           assessment_passed: boolean | null;
-          hour_category: HourCategory | null;
         }>(sql`SELECT * FROM app.my_progress_requirements(${actor.org.id}::uuid, ${r.id}::uuid)`);
         const requirements: RequirementInfo[] = reqRows.rows.map((q) => ({
           id: q.id,
           kind: q.kind,
-          minMinutes: q.min_minutes,
           course: q.course_id ? { id: q.course_id, name: q.course_name ?? "" } : null,
           module: q.module_id ? { id: q.module_id, name: q.module_name ?? "" } : null,
           assessment: q.assessment_id
             ? { id: q.assessment_id, title: q.assessment_title ?? "" }
             : null,
           minDays: q.min_days,
-          hourCategory: q.hour_category,
         }));
         // Learners cannot read attempts: the trusted function says, per assessment requirement,
         // whether THIS enrollment has a non-voided passing attempt.
         const passedAssessmentIds = reqRows.rows
-          .filter((q) => q.assessment_id && q.assessment_passed === true)
-          .map((q) => q.assessment_id as string);
-        const { totals: h, approvedByCategory } = hours.get(r.id) ?? NO_HOURS;
+          .filter((q) => q.kind === "pass_assessment" && q.assessment_passed === true)
+          .map((q) => q.assessment_id ?? TRAINER_ASSESSMENT_ID);
         const own = allCompletions
           .filter((c) => c.enrollmentId === r.id)
           .map(({ enrollmentId: _e, ...c }) => c);
-        const progress = calculateProgress(requirements, h, own.map(toCalculatorCompletion), {
+        const progress = calculateProgress(requirements, own.map(toCalculatorCompletion), {
           passedAssessmentIds,
           enrolledAt: r.enrolledAt,
           now: asOf,
-          approvedMinutesByCategory: approvedByCategory,
         });
         result.push({
           ...base,
           available: true,
           requirements,
-          hours: h,
           progress,
           completions: own,
           // Same transaction: the database decides; the explanation is checked against it.

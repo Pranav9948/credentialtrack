@@ -150,12 +150,13 @@ describe.skipIf(!hasTestDatabase)("materials: upload workflow and secure access"
     );
     return `ct_session=${c.ct_session}`;
   }
-  async function open(u: Who | null, materialId: string, slug = A.slug) {
+  async function open(u: Who | null, materialId: string, slug = A.slug, query = "") {
     const headers = new Headers();
     if (u) headers.set("cookie", await cookieFor(u));
-    const req = new NextRequest(`http://localhost:3000/org/${slug}/materials/${materialId}/open`, {
-      headers,
-    });
+    const req = new NextRequest(
+      `http://localhost:3000/org/${slug}/materials/${materialId}/open${query}`,
+      { headers },
+    );
     return routes.open.GET(req, { params: Promise.resolve({ slug, materialId }) });
   }
   async function api(
@@ -768,7 +769,7 @@ describe.skipIf(!hasTestDatabase)("materials: upload workflow and secure access"
         method: "POST",
         headers: {
           "content-type": "multipart/form-data; boundary=x",
-          "content-length": String(30 * MB),
+          "content-length": String(250 * MB), // over the largest limit (200 MB videos)
         },
         body: "x",
       });
@@ -1315,13 +1316,18 @@ describe.skipIf(!hasTestDatabase)("materials: upload workflow and secure access"
   describe("9.4 quota and abandoned uploads", () => {
     it("abandoned pending uploads are released (quota) and cleaned up, idempotently", async () => {
       const qa = { user: { id: U.qOwner.id }, org: { id: Q.id } };
-      // Fill organization Q: 81 x 25 MiB reserved by uploads that were never finished.
+      // Fill organization Q (20 GiB): 3 x 25 MiB documents + 102 x 200 MiB videos reserved by
+      // uploads that were never finished (20475 MiB).
       const stale: string[] = [];
-      for (let i = 0; i < 81; i++) {
+      const staleFiles = [
+        ...Array.from({ length: 3 }, () => ["s.pdf", "application/pdf", 25 * MB] as const),
+        ...Array.from({ length: 102 }, () => ["s.mp4", "video/mp4", 200 * MB] as const),
+      ];
+      for (const [fileName, mime, size] of staleFiles) {
         const { rows } = await q(
           `INSERT INTO materials (organization_id, program_id, course_id, title, file_name, mime_type, size_bytes, storage_key)
-           VALUES ($1,$2,$3,'Stale','s.pdf','application/pdf',$4,'x') RETURNING id`,
-          [Q.id, PQ, CQ, 25 * MB],
+           VALUES ($1,$2,$3,'Stale',$4,$5,$6,'x') RETURNING id`,
+          [Q.id, PQ, CQ, fileName, mime, size],
         );
         stale.push(rows[0].id);
       }
@@ -1365,6 +1371,173 @@ describe.skipIf(!hasTestDatabase)("materials: upload workflow and secure access"
   });
 
   // ================================================================ 9.5 secure access
+  describe("Stage 13: MP4 video materials (upload, check in pieces, watch)", () => {
+    /** A real MP4 layout: ftyp, moov, then a large mdat - bigger than one 8 MB read piece. */
+    const mp4Box = (type: string, size: number) => {
+      const out = new Uint8Array(size);
+      new DataView(out.buffer).setUint32(0, size);
+      out.set(enc.encode(type), 4);
+      return out;
+    };
+    const ftyp = () => {
+      const b = mp4Box("ftyp", 24);
+      b.set(enc.encode("isom\0\0\x02\0isomavc1"), 8);
+      return b;
+    };
+    const join = (...parts: Uint8Array[]) => {
+      const out = new Uint8Array(parts.reduce((n, x) => n + x.length, 0));
+      let o = 0;
+      for (const x of parts) {
+        out.set(x, o);
+        o += x.length;
+      }
+      return out;
+    };
+    const mdat = mp4Box("mdat", 17 * 1024 * 1024 + 123);
+    for (let i = 8; i < mdat.length; i += 4096) mdat[i] = i % 251; // not all zeros
+    const VIDEO = join(ftyp(), mp4Box("moov", 64), mdat);
+    const videoInput = (file: Uint8Array, title = "Welcome video") => ({
+      courseId: C1,
+      title,
+      file: { name: "Welcome.mp4", type: "video/mp4", size: file.length },
+    });
+    async function uploadVideo(file: Uint8Array, title?: string) {
+      const created = await api("create", "POST", "coord", {}, videoInput(file, title));
+      expect(created.status).toBe(201);
+      const m = created.body.data;
+      const started = await api("startUpload", "POST", "coord", { materialId: m.id });
+      expect(started.status).toBe(200);
+      expect((await browserUpload(started.body.data.upload, file, "Welcome.mp4")).status).toBe(204);
+      const finalized = await api("finalize", "POST", "coord", { materialId: m.id }, {});
+      expect(finalized.status).toBe(200);
+      return finalized.body.data;
+    }
+
+    it("a real MP4 (over 17 MB) is checked in pieces and becomes available with the right SHA-256", async () => {
+      const video = await uploadVideo(VIDEO);
+      expect(video).toMatchObject({
+        status: "available",
+        mimeType: "video/mp4",
+        sizeBytes: VIDEO.length,
+        sha256: sha(VIDEO),
+        rejectionReason: null,
+      });
+      MAT.video = { id: video.id, key: await keyOf(video.id) };
+    });
+
+    it("a broken or disguised video is rejected", async () => {
+      const noIndex = join(ftyp(), mp4Box("mdat", 4096));
+      expect(await uploadVideo(noIndex, "No index")).toMatchObject({
+        status: "rejected",
+        rejectionReason: "malformed",
+      });
+      const quickTime = join(ftyp(), mp4Box("moov", 64), mp4Box("mdat", 64));
+      quickTime.set(enc.encode("qt  "), 8);
+      expect(await uploadVideo(quickTime, "QuickTime")).toMatchObject({
+        status: "rejected",
+        rejectionReason: "signature-mismatch",
+      });
+      const html = enc.encode("<!doctype html><script>alert(1)</script>".padEnd(200, " "));
+      expect(await uploadVideo(html, "HTML")).toMatchObject({
+        status: "rejected",
+        rejectionReason: "signature-mismatch",
+      });
+    });
+
+    it("watch: a 2-hour inline link, played in pieces (HTTP 206); audited with mode 'watch'", async () => {
+      const location = new URL(
+        (await open("active", MAT.video.id, A.slug, "?mode=watch")).headers.get("location")!,
+      );
+      expect(location.pathname.startsWith("/api/files/local/v1.")).toBe(true);
+      expect(location.href).not.toContain(MAT.video.key);
+      const piece = await routes.download.GET(
+        new NextRequest(`http://localhost:3000${location.pathname}`, {
+          headers: { range: "bytes=0-99" },
+        }),
+        { params: Promise.resolve({ token: location.pathname.split("/api/files/local/")[1] }) },
+      );
+      expect(piece.status).toBe(206);
+      expect(piece.headers.get("content-range")).toBe(`bytes 0-99/${VIDEO.length}`);
+      expect(piece.headers.get("accept-ranges")).toBe("bytes");
+      expect(piece.headers.get("content-type")).toBe("video/mp4");
+      expect(piece.headers.get("content-disposition")).toMatch(/^inline;/);
+      expect(piece.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(piece.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+      expect(new Uint8Array(await piece.arrayBuffer())).toEqual(VIDEO.subarray(0, 100));
+
+      // An open-ended range is answered with at most 4 MB; a range past the end is refused.
+      const tail = await routes.download.GET(
+        new NextRequest(`http://localhost:3000${location.pathname}`, {
+          headers: { range: "bytes=1000-" },
+        }),
+        { params: Promise.resolve({ token: location.pathname.split("/api/files/local/")[1] }) },
+      );
+      expect(tail.status).toBe(206);
+      expect(tail.headers.get("content-range")).toBe(
+        `bytes 1000-${1000 + 4 * 1024 * 1024 - 1}/${VIDEO.length}`,
+      );
+      const past = await routes.download.GET(
+        new NextRequest(`http://localhost:3000${location.pathname}`, {
+          headers: { range: `bytes=${VIDEO.length}-` },
+        }),
+        { params: Promise.resolve({ token: location.pathname.split("/api/files/local/")[1] }) },
+      );
+      expect(past.status).toBe(416);
+
+      const direct = await access.openMaterial(
+        { user: { id: U.active.id }, org: { id: A.id }, role: "learner" },
+        MAT.video.id,
+        storage,
+        { mode: "watch" },
+      );
+      expect(direct.ok && direct.link.expiresAt.getTime() - clock).toBeGreaterThan(
+        2 * 60 * 60_000 - 1000,
+      );
+      expect(direct.ok && direct.link.expiresAt.getTime() - clock).toBeLessThanOrEqual(
+        2 * 60 * 60_000,
+      );
+      const watched = (await audits(MAT.video.id)).filter((a) => a.action === "material.accessed");
+      expect(watched.at(-1)?.details).toEqual({
+        outcome: "granted",
+        role: "learner",
+        status: "available",
+        mode: "watch",
+      });
+    });
+
+    it("a normal open of a video is still a 5-minute download (whole file, no ranges)", async () => {
+      const location = new URL((await open("coord", MAT.video.id)).headers.get("location")!);
+      const res = await routes.download.GET(
+        new NextRequest(`http://localhost:3000${location.pathname}`, {
+          headers: { range: "bytes=0-99" },
+        }),
+        { params: Promise.resolve({ token: location.pathname.split("/api/files/local/")[1] }) },
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-disposition")).toMatch(/^attachment;/);
+      expect(res.headers.get("accept-ranges")).toBeNull();
+      expect((await res.arrayBuffer()).byteLength).toBe(VIDEO.length);
+    });
+
+    it("watch is refused for documents, and for people who may not open the video", async () => {
+      expect((await open("active", MAT.available.id, A.slug, "?mode=watch")).status).toBe(404);
+      expect((await open("coord", MAT.available.id, A.slug, "?mode=watch")).status).toBe(404);
+      expect((await open("none", MAT.video.id, A.slug, "?mode=watch")).status).toBe(404);
+      expect((await open("withdrawn", MAT.video.id, A.slug, "?mode=watch")).status).toBe(404);
+      expect((await open("bOwner", MAT.video.id, A.slug, "?mode=watch")).status).toBe(404);
+      expect((await open(null, MAT.video.id, A.slug, "?mode=watch")).status).toBe(401);
+      // A document's inline token would still be served as a download (inline is for video only).
+      const pdfLink = await storage.createDownloadLink({
+        key: MAT.available.key,
+        fileName: "guide.pdf",
+        contentType: "application/pdf",
+        disposition: "inline",
+      });
+      const res = await download(pdfLink.url);
+      expect(res.headers.get("content-disposition")).toMatch(/^attachment;/);
+    });
+  });
+
   describe("9.5 opening a material", () => {
     const expectRedirect = async (res: Response) => {
       expect(res.status).toBe(302);

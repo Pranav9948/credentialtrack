@@ -68,19 +68,6 @@ describe("query parsing", () => {
       page: 1,
       pageSize: 25,
     });
-    expect(reports.parseHoursSummaryQuery({}).query).toEqual({
-      category: "all",
-      sort: "learner_asc",
-      page: 1,
-      pageSize: 25,
-    });
-    expect(reports.parseHoursEntryQuery({}).query).toEqual({
-      category: "all",
-      status: "all",
-      sort: "activity_desc",
-      page: 1,
-      pageSize: 25,
-    });
     expect(reports.parseCertificateQuery({}).query).toEqual({
       status: "all",
       sort: "issued_desc",
@@ -113,26 +100,24 @@ describe("query parsing", () => {
   });
 
   it("lenient: a backwards date range is dropped as a whole; a page too far goes back to 1", () => {
-    const r = reports.parseHoursEntryQuery({
-      submittedFrom: "2026-05-02",
-      submittedTo: "2026-05-01",
-      approvedFrom: "2026-02-30",
+    const r = reports.parseCertificateQuery({
+      issuedFrom: "2026-05-02",
+      issuedTo: "2026-05-01",
+      expiresFrom: "2026-02-30",
       page: "5000",
       pageSize: "100",
     });
-    expect(r.query.submittedFrom).toBeUndefined();
-    expect(r.query.submittedTo).toBeUndefined();
-    expect(r.query.approvedFrom).toBeUndefined();
+    expect(r.query.issuedFrom).toBeUndefined();
+    expect(r.query.issuedTo).toBeUndefined();
+    expect(r.query.expiresFrom).toBeUndefined();
     expect(r.query.page).toBe(1);
     // Stage 12.3 correction: an invalid end drops the WHOLE range, with one message.
-    expect(r.query.approvedTo).toBeUndefined();
+    expect(r.query.expiresTo).toBeUndefined();
     expect(r.invalid).toEqual({
-      submittedTo: "The submission date range ends before it starts.",
-      approvedTo: 'The approval "from" date is not a valid date. Use a date like 2027-01-31.',
+      issuedTo: "The issue date range ends before it starts.",
+      expiresTo: 'The expiry "from" date is not a valid date. Use a date like 2027-01-31.',
       page: "That page is too far.",
     });
-    const c = reports.parseCertificateQuery({ issuedFrom: "2026-02-01", issuedTo: "2026-01-01" });
-    expect(c.invalid.issuedTo).toBe("The issue date range ends before it starts.");
   });
 
   it("strict (service): unknown parameters, invalid values and long searches are refused", () => {
@@ -146,38 +131,40 @@ describe("query parsing", () => {
     expect(reports.learnerQuerySchema.safeParse({ pageSize: 101 }).success).toBe(false);
     expect(reports.learnerQuerySchema.safeParse({ pageSize: 100 }).success).toBe(true);
     expect(
-      reports.hoursEntryQuerySchema.safeParse({
-        approvedFrom: "2026-01-02",
-        approvedTo: "2026-01-01",
+      reports.certificateQuerySchema.safeParse({
+        issuedFrom: "2026-01-02",
+        issuedTo: "2026-01-01",
       }).success,
     ).toBe(false);
   });
 
-  it("report and hours view names", () => {
+  it("report names (the training hours report was removed: falls back to completion)", () => {
     expect(reports.parseReportKind("learners")).toBe("learners");
-    expect(reports.parseReportKind(["hours", "x"])).toBe("hours");
+    expect(reports.parseReportKind(["cohorts", "x"])).toBe("cohorts");
+    expect(reports.parseReportKind("hours")).toBe("completion");
     expect(reports.parseReportKind("bogus")).toBe("completion");
     expect(reports.parseReportKind(undefined)).toBe("completion");
-    expect(reports.parseHoursView("entries")).toBe("entries");
-    expect(reports.parseHoursView("x")).toBe("summary");
+    expect([...reports.REPORT_KINDS]).toEqual([
+      "completion",
+      "cohorts",
+      "learners",
+      "certificates",
+    ]);
   });
 });
 
 // =============================================================================== date ranges
 describe("10-year date-range limit (design §6)", () => {
   const RANGES = [
-    ["hours entries", "submittedFrom", "submittedTo", "submission"],
-    ["hours entries", "approvedFrom", "approvedTo", "approval"],
     ["certificates", "issuedFrom", "issuedTo", "issue"],
     ["certificates", "expiresFrom", "expiresTo", "expiry"],
   ] as const;
-  const strict = (tab: string) =>
-    tab === "certificates" ? reports.certificateQuerySchema : reports.hoursEntryQuerySchema;
-  const lenient = (tab: string) =>
-    tab === "certificates" ? reports.parseCertificateQuery : reports.parseHoursEntryQuery;
+  // Only the certificate report has date ranges now (Stage 12.12).
+  const strict = () => reports.certificateQuerySchema;
+  const lenient = () => reports.parseCertificateQuery;
 
   it.each(RANGES)("%s %s/%s: strict schema (service)", (tab, from, to, name) => {
-    const ok = (a?: string, b?: string) => strict(tab).safeParse({ [from]: a, [to]: b });
+    const ok = (a?: string, b?: string) => strict().safeParse({ [from]: a, [to]: b });
     expect(ok("2026-01-01", "2026-06-30").success).toBe(true); // valid
     expect(ok("2016-03-15", "2026-03-15").success).toBe(true); // exactly 10 years
     expect(ok("2016-02-29", "2026-02-28").success).toBe(true); // exactly 10 years from 29 Feb
@@ -199,7 +186,7 @@ describe("10-year date-range limit (design §6)", () => {
   });
 
   it.each(RANGES)("%s %s/%s: page parser drops a bad range as a whole", (tab, from, to, name) => {
-    const parse = lenient(tab);
+    const parse = lenient();
     // Valid and exactly 10 years: applied unchanged (plain text, no timezone shift).
     expect(parse({ [from]: "2016-03-15", [to]: "2026-03-15" })).toMatchObject({
       query: { [from]: "2016-03-15", [to]: "2026-03-15" },
@@ -229,23 +216,6 @@ describe("10-year date-range limit (design §6)", () => {
   });
 
   it("two ranges at once: a bad one is dropped, a good one still applies", () => {
-    const r = reports.parseHoursEntryQuery({
-      submittedFrom: "2000-01-01",
-      submittedTo: "2026-01-01",
-      approvedFrom: "2026-01-01",
-      approvedTo: "2026-01-31",
-      status: "approved",
-      category: "practical",
-    });
-    expect(r.query).toMatchObject({
-      submittedFrom: undefined,
-      submittedTo: undefined,
-      approvedFrom: "2026-01-01",
-      approvedTo: "2026-01-31",
-      status: "approved",
-      category: "practical",
-    });
-    expect(Object.keys(r.invalid)).toEqual(["submittedTo"]);
     const c = reports.parseCertificateQuery({
       issuedFrom: "2020-01-01",
       issuedTo: "2020-12-31",
@@ -264,12 +234,12 @@ describe("10-year date-range limit (design §6)", () => {
 
   it("the loaders refuse a too-wide range before calling the database", async () => {
     await expect(
-      reports.getHoursEntryReport(staff, {
-        ...reports.parseHoursEntryQuery({}).query,
-        approvedFrom: "2010-01-01",
-        approvedTo: "2026-01-01",
+      reports.getCertificateReport(staff, {
+        ...reports.parseCertificateQuery({}).query,
+        expiresFrom: "2010-01-01",
+        expiresTo: "2026-01-01",
       }),
-    ).rejects.toThrow("The approval date range can be at most 10 years.");
+    ).rejects.toThrow("The expiry date range can be at most 10 years.");
     await expect(
       reports.getCertificateReport(staff, {
         ...reports.parseCertificateQuery({}).query,
@@ -325,15 +295,11 @@ describe("10-year date-range limit (design §6)", () => {
     expect(wide).toMatch(/dark:text-red-300/);
   });
 
-  it("both report tabs with date ranges use the checked date fields", () => {
+  it("the report tab with date ranges uses the checked date fields", () => {
     const s = screens();
-    for (const n of ["submittedFrom", "submittedTo", "approvedFrom", "approvedTo"]) {
-      expect(s.entries).toContain(`name="${n}"`);
-    }
     for (const n of ["issuedFrom", "issuedTo", "expiresFrom", "expiresTo"]) {
       expect(s.certificates).toContain(`name="${n}"`);
     }
-    expect(s.entries).toContain("a date range can be at most 10 years");
     expect(s.certificates).toContain("a date range can be at most 10 years");
   });
 
@@ -362,8 +328,6 @@ describe("loaders: one function call each, with the right parameters", () => {
   const d = () => ({
     cohorts: reports.parseCohortQuery({}).query,
     learners: reports.parseLearnerQuery({}).query,
-    hours: reports.parseHoursSummaryQuery({}).query,
-    entries: reports.parseHoursEntryQuery({}).query,
     certificates: reports.parseCertificateQuery({}).query,
   });
 
@@ -426,45 +390,6 @@ describe("loaders: one function call each, with the right parameters", () => {
       "eligible",
       "valid",
       "eligibility_asc",
-      25,
-      0,
-    ]);
-  });
-
-  it("hours summary -> app.report_hours_summary", async () => {
-    await reports.getHoursSummaryReport(staff, {
-      ...d().hours,
-      category: "practical",
-      sort: "approved_desc",
-      page: 2,
-    });
-    expect(calls[0].sql).toContain("app.report_hours_summary(");
-    expect(calls[0].params).toEqual([ORG, null, null, null, "practical", "approved_desc", 25, 25]);
-  });
-
-  it("hours entries -> app.report_hours_entries with the date ranges as YYYY-MM-DD", async () => {
-    await reports.getHoursEntryReport(staff, {
-      ...d().entries,
-      status: "submitted",
-      submittedFrom: "2026-05-01",
-      submittedTo: "2026-05-31",
-      approvedFrom: "2026-06-01",
-      approvedTo: "2026-06-30",
-    });
-    expect(calls[0].sql).toContain("app.report_hours_entries(");
-    expect(calls[0].sql).toContain("r.activity_date::text AS activity_date");
-    expect(calls[0].params).toEqual([
-      ORG,
-      null,
-      null,
-      null,
-      "all",
-      "submitted",
-      "2026-05-01",
-      "2026-05-31",
-      "2026-06-01",
-      "2026-06-30",
-      "activity_desc",
       25,
       0,
     ]);
@@ -573,11 +498,11 @@ describe("row mapping", () => {
       program_id: P,
       program_name: "A",
       avg_requirements_met: "1.5",
-      approved_minutes_total: "9007199254",
-      total_learners: 4,
+      total_learners: "9007199254",
     });
     expect(c.avgRequirementsMet).toBe(1.5);
-    expect(c.approvedMinutesTotal).toBe(9007199254);
+    expect(c.totalLearners).toBe(9007199254);
+    expect(Object.keys(c)).not.toContain("approvedMinutesTotal");
     expect(c.startDate).toBe("2026-01-31");
     expect(reports.toCount(null)).toBe(0);
     expect(() => reports.toCount("abc")).toThrow();
@@ -615,9 +540,16 @@ describe("links and wording", () => {
     expect(format.reportHref("acme", "learners", reports.parseLearnerQuery({}).query)).toBe(
       "/org/acme/reports?report=learners",
     );
-    expect(format.reportHref("acme", "hours-entries", { status: "submitted" })).toBe(
-      "/org/acme/reports?report=hours&view=entries&status=submitted",
+    expect(format.reportHref("acme", "certificates", { status: "revoked" })).toBe(
+      "/org/acme/reports?report=certificates&status=revoked",
     );
+    // The training hours tab was removed.
+    expect(format.REPORT_TABS.map((t) => t.kind)).toEqual([
+      "completion",
+      "cohorts",
+      "learners",
+      "certificates",
+    ]);
   });
 
   it("pages keep every filter; a filter change resets the page", () => {
@@ -650,22 +582,22 @@ describe("links and wording", () => {
 
   it("active filters show names and plain labels; clearing keeps sort and page size", () => {
     const q = {
-      ...reports.parseHoursEntryQuery({}).query,
+      ...reports.parseLearnerQuery({}).query,
       program: P,
-      status: "submitted",
-      sort: "learner_asc",
+      eligibility: "eligible",
+      sort: "program_asc",
       pageSize: 50,
       page: 2,
     };
-    const f = format.activeFilters("acme", "hours-entries", q, {
+    const f = format.activeFilters("acme", "learners", q, {
       programs: new Map([[P, "Alpha"]]),
     });
     expect(f.map((x) => [x.label, x.value])).toEqual([
       ["Program", "Alpha"],
-      ["Approval status", "Pending review"],
+      ["Eligibility", "Eligible"],
     ]);
-    expect(format.clearFiltersHref("acme", "hours-entries", q)).toBe(
-      "/org/acme/reports?report=hours&view=entries&sort=learner_asc&pageSize=50",
+    expect(format.clearFiltersHref("acme", "learners", q)).toBe(
+      "/org/acme/reports?report=learners&sort=program_asc&pageSize=50",
     );
     expect(
       format.activeFilters("acme", "certificates", {
@@ -683,13 +615,6 @@ describe("links and wording", () => {
     expect(format.emptyText(3, true, "none")).toMatch(/first page/);
     expect(format.emptyText(1, true, "none")).toMatch(/clear the filters/);
     expect(format.emptyText(1, false, "No learners yet.")).toBe("No learners yet.");
-  });
-
-  it("pending hours are never labelled approved", () => {
-    expect(format.HOUR_STATUS_LABELS.submitted).toBe("Pending review");
-    expect(format.HOUR_STATUS_LABELS.revoked).toBe("Approval revoked");
-    expect(ui.HOUR_STATUS_TONES.submitted).not.toBe(ui.HOUR_STATUS_TONES.approved);
-    expect(ui.HOUR_STATUS_TONES.revoked).not.toBe(ui.HOUR_STATUS_TONES.approved);
   });
 
   it("certificate statuses map onto the four shared display states", () => {
@@ -725,9 +650,6 @@ const learnerRow = {
   completedOn: null,
   withdrawnOn: null,
   withdrawalReason: null,
-  requiredMinutes: 600,
-  approvedMinutes: 600,
-  pendingMinutes: 60,
   requirementsMet: 1,
   requirementsTotal: 1,
   assessmentsPassed: 0,
@@ -738,25 +660,6 @@ const learnerRow = {
   certificateStatus: "valid",
   certificateExpiresOn: "2027-02-01",
 };
-const entryRow = {
-  hourEntryId: "h1",
-  enrollmentId: "e1",
-  learnerName: null,
-  learnerEmail: null,
-  programId: P,
-  programName: "Alpha Program",
-  cohortId: K,
-  cohortName: "K1 Spring",
-  activityDate: "2026-06-01",
-  category: "online",
-  minutes: 60,
-  status: "submitted",
-  submittedAt: new Date("2026-06-01T00:00:00Z"),
-  reviewedAt: null,
-  reviewerName: null,
-  revokedAt: null,
-};
-
 function screens() {
   const summary = {
     programId: null,
@@ -810,7 +713,6 @@ function screens() {
               withdrawnLearners: 1,
               requirementsTotal: 1,
               avgRequirementsMet: 0.3,
-              approvedMinutesTotal: 700,
               assessmentsRequired: 0,
               assessmentPasses: 0,
               eligibleLearners: 1,
@@ -831,41 +733,6 @@ function screens() {
           hasNext: true,
           hasPrevious: true,
         },
-      }),
-    ),
-    hours: html(
-      createElement(views.HoursSummaryScreen, {
-        ...s,
-        data: page(
-          [
-            {
-              enrollmentId: "e1",
-              learnerName: "Ava Learner",
-              learnerEmail: "ava@example.com",
-              programId: P,
-              programName: "Alpha Program",
-              cohortId: K,
-              cohortName: "K1 Spring",
-              category: "online",
-              submittedMinutes: 60,
-              approvedMinutes: 0,
-              pendingMinutes: 60,
-              rejectedMinutes: 0,
-              withdrawnMinutes: 0,
-              revokedMinutes: 0,
-            },
-          ],
-          reports.parseHoursSummaryQuery({}).query,
-        ),
-      }),
-    ),
-    entries: html(
-      createElement(views.HoursEntriesScreen, {
-        ...s,
-        data: page([entryRow], {
-          ...reports.parseHoursEntryQuery({}).query,
-          status: "submitted" as const,
-        }),
       }),
     ),
     certificates: html(
@@ -903,23 +770,20 @@ function screens() {
 }
 
 describe("rendered screens", () => {
-  it("five tabs, each a link; the selected one is marked", () => {
+  it("four tabs, each a link; the selected one is marked; no training hours tab", () => {
     const out = html(
-      createElement(ui.ReportTabs, { slug: "acme", active: "hours", shared: { program: P } }),
+      createElement(ui.ReportTabs, { slug: "acme", active: "learners", shared: { program: P } }),
     );
-    expect(out.match(/<a /g)).toHaveLength(5);
-    for (const label of [
-      "Completion",
-      "Cohorts",
-      "Learner progress",
-      "Training hours",
-      "Certificates",
-    ]) {
+    expect(out.match(/<a /g)).toHaveLength(4);
+    for (const label of ["Completion", "Cohorts", "Learner progress", "Certificates"]) {
       expect(out).toContain(label);
     }
+    expect(out).not.toContain("Training hours");
+    expect(out).not.toContain("report=hours");
     expect(out.match(/aria-current="page"/g)).toHaveLength(1);
-    expect(out).toMatch(/aria-current="page"[^>]*>Training hours</);
-    expect(out).toContain(`report=hours&amp;program=${P}`);
+    // The marked link is the Learner progress one (its label sits inside the link card).
+    expect(out).toMatch(/aria-current="page"[^>]*>(?:(?!<\/a>)[\s\S])*>Learner progress</);
+    expect(out).toContain(`report=learners&amp;program=${P}`);
     expect(out).toContain('aria-label="Reports"');
   });
 
@@ -931,22 +795,14 @@ describe("rendered screens", () => {
     expect(s.cohorts).toContain("2026-01-31 to 2026-12-31");
     expect(s.cohorts).toContain("Cohorts matching the filters");
     expect(s.learners).toContain("ava@example.com");
-    expect(s.learners).toContain("+ 1h pending review (not counted)");
+    // Stage 12.12: the learner report no longer shows a training hours column.
+    expect(s.learners).not.toContain("pending review (not counted)");
+    expect(s.learners).not.toContain("Approved hours");
     expect(s.learners).toContain("Eligible");
-    expect(s.hours).toContain("Pending review");
-    expect(s.entries).toContain("Pending review");
-    expect(s.entries).toContain("Former member");
     expect(s.certificates).toContain("Expiring soon");
     expect(s.certificates).toContain("20 days left");
     expect(s.myReport).toContain("Expired");
-    for (const name of [
-      "completion",
-      "cohorts",
-      "learners",
-      "hours",
-      "entries",
-      "certificates",
-    ] as const) {
+    for (const name of ["completion", "cohorts", "learners", "certificates"] as const) {
       expect(s[name], name).toContain('method="get"');
       expect(s[name], name).toContain("Apply filters");
       expect(s[name], name).toContain("Clear filters");
@@ -974,13 +830,6 @@ describe("rendered screens", () => {
     expect(out).toContain("K1 Spring");
     expect(out).toContain("Clear all filters");
     expect(screens().cohorts).toContain("No filters applied");
-  });
-
-  it("the hour entry filter form keeps the report and view", () => {
-    const out = screens().entries;
-    expect(out).toContain('name="report" value="hours"');
-    expect(out).toContain('name="view" value="entries"');
-    expect(out).not.toContain('name="page"');
   });
 
   it("empty states", () => {

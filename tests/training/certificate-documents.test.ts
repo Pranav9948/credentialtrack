@@ -9,6 +9,7 @@ import { clientAddress, createRateLimiter } from "@/server/rate-limit";
 import { certificateFileName, verificationUrl } from "@/server/training/certificate-documents";
 import {
   MAX_CERTIFICATE_PDF_BYTES,
+  organizationInitials,
   pdfDate,
   renderCertificatePdf,
   toFontText,
@@ -165,6 +166,17 @@ describe("renderCertificatePdf", () => {
       const pdf = await renderCertificatePdf({ ...input, holderName, title: "x ".repeat(300) });
       expect(pdf.length).toBeGreaterThan(500);
     }
+  });
+});
+
+describe("organizationInitials (the seal)", () => {
+  it("takes up to four initials, skipping small joining words", () => {
+    expect(organizationInitials("Kerala Medical Education Centre")).toBe("KMEC");
+    expect(organizationInitials("The Royal College of Nursing and Midwifery")).toBe("RCNM");
+    expect(organizationInitials("acme")).toBe("A");
+    expect(organizationInitials("St. John & (Ambulance) 24")).toBe("SJA2");
+    expect(organizationInitials("")).toBe("");
+    expect(organizationInitials("-")).toBe("");
   });
 });
 

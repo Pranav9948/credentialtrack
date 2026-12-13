@@ -4,8 +4,6 @@ import {
   createCohortAction,
   createProgramAction,
   enrollLearnerAction,
-  logHoursAction,
-  rejectHoursAction,
   setCohortStatusAction,
   updateProgramAction,
 } from "@/app/org/[slug]/_training/actions";
@@ -13,7 +11,6 @@ import { checkOrgPermission } from "@/server/authz/org-access";
 import { RuleViolationError } from "@/server/errors";
 import { createCohort, updateCohort } from "@/server/training/cohorts";
 import { completeEnrollment, enrollLearner } from "@/server/training/enrollments";
-import { logHours, reviewHours } from "@/server/training/hours";
 import { createProgram, updateProgram } from "@/server/training/programs";
 
 vi.mock("@/server/authz/org-access", () => ({ checkOrgPermission: vi.fn() }));
@@ -43,13 +40,6 @@ vi.mock("@/server/training/enrollments", async (orig) => ({
   completeEnrollment: vi.fn(),
   withdrawEnrollment: vi.fn(),
 }));
-vi.mock("@/server/training/hours", async (orig) => ({
-  ...(await orig<typeof import("@/server/training/hours")>()),
-  logHours: vi.fn(),
-  reviewHours: vi.fn(),
-  editMyHours: vi.fn(),
-  withdrawMyHours: vi.fn(),
-}));
 
 const ACCESS = {
   user: { id: "00000000-0000-4000-8000-0000000000a2", sub: "s", email: "a@x.example", name: "A" },
@@ -72,9 +62,14 @@ beforeEach(() => {
     vi.mocked(fn).mockReset();
   }
   vi.mocked(completeEnrollment).mockReset();
-  vi.mocked(logHours).mockReset();
-  vi.mocked(reviewHours).mockReset();
   logError.mockReset();
+});
+
+describe("training hours are gone (drizzle/0043)", () => {
+  it("no hours Server Actions are exported any more", async () => {
+    const actions = await import("@/app/org/[slug]/_training/actions");
+    expect(Object.keys(actions).filter((k) => /hour|reviewer|revokeApproval/i.test(k))).toEqual([]);
+  });
 });
 
 describe("permission is re-checked on the server", () => {
@@ -85,10 +80,6 @@ describe("permission is re-checked on the server", () => {
     expect(checkOrgPermission).toHaveBeenLastCalledWith("northwind", "cohorts:manage");
     await enrollLearnerAction("northwind", ID, idle, fd());
     expect(checkOrgPermission).toHaveBeenLastCalledWith("northwind", "learners:enroll");
-    await rejectHoursAction("northwind", ID, idle, fd());
-    expect(checkOrgPermission).toHaveBeenLastCalledWith("northwind", "hours:approve");
-    await logHoursAction("northwind", ID, idle, fd());
-    expect(checkOrgPermission).toHaveBeenLastCalledWith("northwind", "hours:submit-own");
   });
 
   it("forbidden: a friendly message and the service is never called", async () => {
@@ -97,15 +88,7 @@ describe("permission is re-checked on the server", () => {
       status: "error",
       message: "You do not have permission to manage programs.",
     });
-    expect(await rejectHoursAction("northwind", ID, idle, fd({ note: "x" }))).toMatchObject({
-      message: "You do not have permission to review hours.",
-    });
-    expect(await logHoursAction("northwind", ID, idle, fd())).toMatchObject({
-      message: "Only learners can log their own hours.",
-    });
     expect(createProgram).not.toHaveBeenCalled();
-    expect(reviewHours).not.toHaveBeenCalled();
-    expect(logHours).not.toHaveBeenCalled();
   });
 
   it("another organization (not a member) looks like a missing one", async () => {
@@ -134,44 +117,6 @@ describe("permission is re-checked on the server", () => {
 });
 
 describe("friendly form errors", () => {
-  it("rejecting hours requires a note", async () => {
-    const result = await rejectHoursAction("northwind", ID, idle, fd({ note: "   " }));
-    expect(result).toMatchObject({
-      status: "error",
-      message: "Please give a reason.",
-      fieldErrors: { note: "Please give a reason." },
-    });
-    expect(reviewHours).not.toHaveBeenCalled();
-  });
-
-  it("a rejection note is passed to the review service", async () => {
-    await rejectHoursAction("northwind", ID, idle, fd({ note: " Wrong date " }));
-    expect(reviewHours).toHaveBeenCalledWith(
-      expect.objectContaining({ org: ACCESS.org }),
-      ID,
-      "rejected",
-      "Wrong date",
-    );
-  });
-
-  it("hours: minutes must be a whole number in range", async () => {
-    const r = await logHoursAction(
-      "northwind",
-      ID,
-      idle,
-      fd({ activityDate: "2026-11-01", minutes: "abc", description: "x" }),
-    );
-    expect(r.fieldErrors?.minutes).toBe("Minutes must be a whole number.");
-    const big = await logHoursAction(
-      "northwind",
-      ID,
-      idle,
-      fd({ activityDate: "2026-11-01", minutes: "900", description: "x" }),
-    );
-    expect(big.fieldErrors?.minutes).toBe("Minutes must be at most 720 (12 hours).");
-    expect(logHours).not.toHaveBeenCalled();
-  });
-
   it("cohort: end date before start date is a field error", async () => {
     const r = await createCohortAction(
       "northwind",
@@ -239,6 +184,7 @@ describe("friendly form errors", () => {
       name: "Forklift Safety",
       code: undefined,
       description: undefined,
+      assessorUserId: null,
     });
   });
 });

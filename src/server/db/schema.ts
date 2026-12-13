@@ -3,8 +3,8 @@ import {
   ALLOWED_MIME_TYPES,
   FILE_KINDS,
   FILE_TYPES,
-  MAX_FILE_BYTES,
   MB,
+  VIDEO_MIME_TYPES,
 } from "../../lib/file-rules";
 import {
   REPORT_EXPORT_FAILURE_CODES,
@@ -281,6 +281,12 @@ export const programs = pgTable(
     certificateTitle: text("certificate_title").notNull().default(DEFAULT_CERTIFICATE_TITLE),
     /** Stage 11.4: whole months a certificate stays valid after issue (1-120); null = never expires. */
     certificateValidityMonths: smallint("certificate_validity_months"),
+    /**
+     * Stage 13.1: the assessor who receives this program's assessment requests and may assess
+     * every learner of the program (must be an active assessor of the organization; checked by
+     * the database). null = the cohort's trainers, else the managers, are notified.
+     */
+    assessorUserId: uuid("assessor_user_id").references(() => users.id, { onDelete: "set null" }),
     createdByUserId: uuid("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -290,6 +296,7 @@ export const programs = pgTable(
   (t) => [
     // Target of the cohorts' two-column foreign key (keeps cohorts inside the organization).
     unique("programs_organization_id_id_key").on(t.organizationId, t.id),
+    index("programs_assessor_user_id_idx").on(t.assessorUserId),
     check(
       "programs_certificate_title_valid",
       sql`char_length(btrim(${t.certificateTitle})) BETWEEN 1 AND 200 AND ${t.certificateTitle} = btrim(${t.certificateTitle}) AND ${noControlChars(t.certificateTitle)}`,
@@ -378,6 +385,12 @@ export const courses = pgTable(
     /** 0-based order within the program; unique per program (deferrable, in the migration). */
     position: integer("position").notNull(),
     status: programStatus("status").notNull().default("active"),
+    /**
+     * Stage 12.12 (drizzle/0043): a practical session. It is never completed automatically from
+     * its materials; only staff who may record completions (assigned trainer, owner, admin,
+     * coordinator) mark it complete. Normal courses can no longer be marked complete by hand.
+     */
+    isPractical: boolean("is_practical").notNull().default(false),
     createdByUserId: uuid("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -504,7 +517,7 @@ export const credentialRequirements = pgTable(
     /** course and module requirements (for a module: the module's course). */
     courseId: uuid("course_id"),
     moduleId: uuid("module_id"),
-    /** pass_assessment only: an assessment of the SAME program (composite key below). */
+    /** Old pass_assessment requirements only (history). NULL = the trainer's assessment. */
     assessmentId: uuid("assessment_id"),
     /** minimum_programme_duration only: whole days (1-3650) since the enrollment date. */
     minDays: integer("min_days"),
@@ -571,12 +584,31 @@ export const credentialRequirements = pgTable(
     uniqueIndex("credential_requirements_module_key")
       .on(t.organizationId, t.programId, t.moduleId)
       .where(sql`${t.kind} = 'module' AND ${t.status} = 'active'`),
+    // Stage 12.12: training hours are retired. Hours requirements may still exist as history
+    // (archived), but never as ACTIVE rules (drizzle/0042_retire_training_hours.sql).
+    check(
+      "credential_requirements_no_hours",
+      sql`${t.status} = 'archived' OR ${t.kind}::text NOT IN ('min_hours', 'category_hours')`,
+    ),
+    // Stage 13 (drizzle/0046): a programme is "every required course + the trainer's assessment".
+    // pass_assessment with NO assessment_id = "pass the trainer-written assessment" (at most one
+    // active per program). Old assessment and minimum-duration requirements are history only.
+    uniqueIndex("credential_requirements_trainer_assessment_key")
+      .on(t.organizationId, t.programId)
+      .where(
+        sql`${t.kind} = 'pass_assessment' AND ${t.assessmentId} IS NULL AND ${t.status} = 'active'`,
+      ),
+    check(
+      "credential_requirements_simple",
+      sql`${t.status} = 'archived' OR ${t.kind}::text IN ('course', 'module')
+        OR (${t.kind}::text = 'pass_assessment' AND ${t.assessmentId} IS NULL)`,
+    ),
     check(
       "credential_requirements_shape",
       sql`(${t.kind}::text = 'min_hours' AND ${t.minMinutes} BETWEEN 1 AND 600000 AND ${t.courseId} IS NULL AND ${t.moduleId} IS NULL AND ${t.assessmentId} IS NULL AND ${t.minDays} IS NULL AND ${t.hourCategory} IS NULL)
         OR (${t.kind}::text = 'course' AND ${t.courseId} IS NOT NULL AND ${t.moduleId} IS NULL AND ${t.minMinutes} IS NULL AND ${t.assessmentId} IS NULL AND ${t.minDays} IS NULL AND ${t.hourCategory} IS NULL)
         OR (${t.kind}::text = 'module' AND ${t.courseId} IS NOT NULL AND ${t.moduleId} IS NOT NULL AND ${t.minMinutes} IS NULL AND ${t.assessmentId} IS NULL AND ${t.minDays} IS NULL AND ${t.hourCategory} IS NULL)
-        OR (${t.kind}::text = 'pass_assessment' AND ${t.assessmentId} IS NOT NULL AND ${t.courseId} IS NULL AND ${t.moduleId} IS NULL AND ${t.minMinutes} IS NULL AND ${t.minDays} IS NULL AND ${t.hourCategory} IS NULL)
+        OR (${t.kind}::text = 'pass_assessment' AND ${t.courseId} IS NULL AND ${t.moduleId} IS NULL AND ${t.minMinutes} IS NULL AND ${t.minDays} IS NULL AND ${t.hourCategory} IS NULL)
         OR (${t.kind}::text = 'minimum_programme_duration' AND ${t.minDays} IS NOT NULL AND ${t.minDays} BETWEEN 1 AND 3650 AND ${t.courseId} IS NULL AND ${t.moduleId} IS NULL AND ${t.minMinutes} IS NULL AND ${t.assessmentId} IS NULL AND ${t.hourCategory} IS NULL)
         OR (${t.kind}::text = 'category_hours' AND ${t.hourCategory} IS NOT NULL AND ${t.minMinutes} IS NOT NULL AND ${t.minMinutes} BETWEEN 1 AND 600000 AND ${t.courseId} IS NULL AND ${t.moduleId} IS NULL AND ${t.assessmentId} IS NULL AND ${t.minDays} IS NULL)`,
     ),
@@ -942,7 +974,7 @@ export const cohortProgressRevisions = pgTable(
 //     re-checking access
 //   - status changes only along pending_upload -> processing -> available <-> archived
 //     (or -> rejected); the file's details never change after insert
-//   - 2 GiB storage quota per organization, enforced in the database under a lock
+//   - 20 GiB storage quota (0040; was 2 GiB in 0018) per organization, enforced in the database under a lock
 // Allowed MIME types and size limits come from the shared file rules (src/lib/file-rules.ts).
 
 export const MATERIAL_STATUSES = [
@@ -960,6 +992,9 @@ const sqlList = (values: readonly string[]) =>
 const SMALL_FILE_MIME_TYPES = FILE_KINDS.filter((k) => FILE_TYPES[k].maxBytes === 10 * MB).map(
   (k) => FILE_TYPES[k].mimeType,
 );
+/** Documents (PDF, Office): 25 MB. Kept explicit so a larger video limit never widens it. */
+const DOCUMENT_MAX_BYTES = 25 * MB;
+const VIDEO_MAX_BYTES = 200 * MB;
 
 export const materials = pgTable(
   "materials",
@@ -1019,10 +1054,10 @@ export const materials = pgTable(
         AND ${t.fileName} !~ '[[:cntrl:]]'`,
     ),
     check("materials_mime_type", sql`${t.mimeType} IN (${sqlList(ALLOWED_MIME_TYPES)})`),
-    // Same limits as the file rules: 10 MB images, 25 MB documents.
+    // Same limits as the file rules: 10 MB images, 200 MB MP4 video (0040), 25 MB documents.
     check(
       "materials_size",
-      sql`${t.sizeBytes} >= 1 AND ${t.sizeBytes} <= CASE WHEN ${t.mimeType} IN (${sqlList(SMALL_FILE_MIME_TYPES)}) THEN ${sql.raw(String(10 * MB))} ELSE ${sql.raw(String(MAX_FILE_BYTES))} END`,
+      sql`${t.sizeBytes} >= 1 AND ${t.sizeBytes} <= CASE WHEN ${t.mimeType} IN (${sqlList(SMALL_FILE_MIME_TYPES)}) THEN ${sql.raw(String(10 * MB))} WHEN ${t.mimeType} IN (${sqlList(VIDEO_MIME_TYPES)}) THEN ${sql.raw(String(VIDEO_MAX_BYTES))} ELSE ${sql.raw(String(DOCUMENT_MAX_BYTES))} END`,
     ),
     check("materials_sha256", sql`${t.sha256} IS NULL OR ${t.sha256} ~ '^[0-9a-f]{64}$'`),
     check(
@@ -1041,6 +1076,42 @@ export const materials = pgTable(
       sql`${t.rejectionReason} IS NULL OR (char_length(${t.rejectionReason}) <= 40
         AND ${t.rejectionReason} ~ '^[a-z]+(-[a-z]+)*$')`,
     ),
+  ],
+);
+
+// ======================================================= Stage 12.11: material progress
+// A learner's own progress through the course materials (My training): when they first opened
+// a material and when they completed it. A file (PDF, Office, image) is completed when the
+// learner presses "Mark as done" after opening it (drizzle/0043); a video only when the player
+// reports it was watched to the end. Completing all materials of a normal (not practical)
+// course completes the course automatically (drizzle/0042).
+// The app role cannot read or change rows directly: app.my_materials and
+// app.record_material_progress (drizzle/0041_material_progress.sql) do, for the calling learner
+// only and only for materials app.learner_can_view_material lets them open.
+
+export const materialProgress = pgTable(
+  "material_progress",
+  {
+    organizationId: uuid("organization_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    materialId: uuid("material_id")
+      .notNull()
+      .references(() => materials.id, { onDelete: "cascade" }),
+    firstOpenedAt: timestamp("first_opened_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({
+      name: "material_progress_pkey",
+      columns: [t.organizationId, t.userId, t.materialId],
+    }),
+    // Covers the material foreign key (and cascades when a material is removed).
+    index("material_progress_material_idx").on(t.materialId),
+    index("material_progress_user_idx").on(t.userId),
   ],
 );
 
@@ -1672,5 +1743,233 @@ export const reportDownloadAttempts = pgTable(
     // The purge of old rows across organizations; covers user_id's foreign key.
     index("report_download_attempts_user_fk_idx").on(t.userId),
     index("report_download_attempts_time_idx").on(t.attemptedAt),
+  ],
+);
+
+// =============================================== Stage 13: trainer-written assessments
+// Decided by the user on 2026-12-13. This replaces the old criteria-based assessments in the
+// app. The old tables are KEPT as history.
+//
+// The flow:
+//   1. When every required course is complete, the learner asks for an assessment ("requested").
+//   2. A trainer of the cohort (or a manager) writes the questions, gives each question its
+//      marks, sets the passing marks and sends them ("questions_sent").
+//   3. The learner answers every question and sends the answers ("submitted").
+//   4. The trainer gives each answer 0 up to its marks ("passed" or "failed"). On a pass the
+//      certificate is issued automatically when the learner is eligible.
+// After a fail the learner can ask again (a new request).
+//
+// The app role may only READ (RLS). Every change goes through the trusted functions in
+// drizzle/0046, which also write the audit event and the in-app notifications.
+
+export const ASSESSMENT_REQUEST_STATUSES = [
+  "requested",
+  "questions_sent",
+  "submitted",
+  "passed",
+  "failed",
+] as const;
+export type AssessmentRequestStatus = (typeof ASSESSMENT_REQUEST_STATUSES)[number];
+export const assessmentRequestStatus = pgEnum(
+  "assessment_request_status",
+  ASSESSMENT_REQUEST_STATUSES,
+);
+/** Up to 50 questions; each worth 1-1000 marks. */
+export const MAX_REQUEST_QUESTIONS = 50;
+export const MAX_QUESTION_MARKS = 1000;
+export const MAX_QUESTION_LENGTH = 2000;
+export const MAX_ANSWER_LENGTH = 5000;
+export const MAX_FEEDBACK_LENGTH = 2000;
+
+export const assessmentRequests = pgTable(
+  "assessment_requests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    enrollmentId: uuid("enrollment_id").notNull(),
+    learnerUserId: uuid("learner_user_id").notNull(),
+    /** The enrollment's program (a copy, for lists; the cohort's program never changes). */
+    programId: uuid("program_id").notNull(),
+    status: assessmentRequestStatus("status").notNull().default("requested"),
+    /** Sum of the questions' marks (set when the questions are sent). */
+    totalMarks: integer("total_marks"),
+    /** Marks needed to pass (1 - total marks). */
+    passMarks: integer("pass_marks"),
+    /** Sum of the marks the trainer gave (set when marked). */
+    awardedMarks: integer("awarded_marks"),
+    /** Optional comment from the trainer, shown to the learner with the result. */
+    feedback: text("feedback"),
+    requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(),
+    questionsSentAt: timestamp("questions_sent_at", { withTimezone: true }),
+    questionsSentByUserId: uuid("questions_sent_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    markedAt: timestamp("marked_at", { withTimezone: true }),
+    markedByUserId: uuid("marked_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    // The enrollment must be in THIS organization and belong to THIS learner.
+    foreignKey({
+      name: "assessment_requests_enrollment_fk",
+      columns: [t.organizationId, t.enrollmentId, t.learnerUserId],
+      foreignColumns: [enrollments.organizationId, enrollments.id, enrollments.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "assessment_requests_program_fk",
+      columns: [t.organizationId, t.programId],
+      foreignColumns: [programs.organizationId, programs.id],
+    }).onDelete("cascade"),
+    // Target of the questions' and notifications' foreign keys.
+    unique("assessment_requests_organization_id_id_key").on(t.organizationId, t.id),
+    // Covers assessment_requests_enrollment_fk.
+    index("assessment_requests_enrollment_idx").on(
+      t.organizationId,
+      t.enrollmentId,
+      t.learnerUserId,
+    ),
+    // Covers assessment_requests_program_fk; staff lists newest first.
+    index("assessment_requests_program_idx").on(t.organizationId, t.programId, t.requestedAt),
+    index("assessment_requests_status_idx").on(t.organizationId, t.status, t.requestedAt),
+    index("assessment_requests_sent_by_idx").on(t.questionsSentByUserId),
+    index("assessment_requests_marked_by_idx").on(t.markedByUserId),
+    // At most ONE open request per enrollment, and at most one pass.
+    uniqueIndex("assessment_requests_open_key")
+      .on(t.organizationId, t.enrollmentId)
+      .where(sql`${t.status} IN ('requested', 'questions_sent', 'submitted')`),
+    uniqueIndex("assessment_requests_passed_key")
+      .on(t.organizationId, t.enrollmentId)
+      .where(sql`${t.status} = 'passed'`),
+    check(
+      "assessment_requests_marks_valid",
+      sql`(${t.totalMarks} IS NULL OR ${t.totalMarks} BETWEEN 1 AND 50000)
+       AND (${t.passMarks} IS NULL OR ${t.passMarks} BETWEEN 1 AND ${t.totalMarks})
+       AND (${t.awardedMarks} IS NULL OR ${t.awardedMarks} BETWEEN 0 AND ${t.totalMarks})`,
+    ),
+    check(
+      "assessment_requests_lifecycle",
+      sql`(${t.status} = 'requested' AND ${t.totalMarks} IS NULL AND ${t.passMarks} IS NULL
+            AND ${t.questionsSentAt} IS NULL AND ${t.submittedAt} IS NULL
+            AND ${t.markedAt} IS NULL AND ${t.awardedMarks} IS NULL)
+       OR (${t.status} = 'questions_sent' AND ${t.totalMarks} IS NOT NULL
+            AND ${t.passMarks} IS NOT NULL AND ${t.questionsSentAt} IS NOT NULL
+            AND ${t.submittedAt} IS NULL AND ${t.markedAt} IS NULL AND ${t.awardedMarks} IS NULL)
+       OR (${t.status} = 'submitted' AND ${t.totalMarks} IS NOT NULL
+            AND ${t.passMarks} IS NOT NULL AND ${t.questionsSentAt} IS NOT NULL
+            AND ${t.submittedAt} IS NOT NULL AND ${t.markedAt} IS NULL
+            AND ${t.awardedMarks} IS NULL)
+       OR (${t.status} IN ('passed', 'failed') AND ${t.totalMarks} IS NOT NULL
+            AND ${t.passMarks} IS NOT NULL AND ${t.questionsSentAt} IS NOT NULL
+            AND ${t.submittedAt} IS NOT NULL AND ${t.markedAt} IS NOT NULL
+            AND ${t.awardedMarks} IS NOT NULL
+            AND (${t.status} = 'passed') = (${t.awardedMarks} >= ${t.passMarks}))`,
+    ),
+    check(
+      "assessment_requests_feedback_length",
+      sql`${t.feedback} IS NULL OR char_length(${t.feedback}) BETWEEN 1 AND 2000`,
+    ),
+    // Nobody assesses themselves (also refused by the functions).
+    check(
+      "assessment_requests_no_self",
+      sql`${t.questionsSentByUserId} IS DISTINCT FROM ${t.learnerUserId}
+       AND ${t.markedByUserId} IS DISTINCT FROM ${t.learnerUserId}`,
+    ),
+  ],
+);
+
+export const assessmentRequestQuestions = pgTable(
+  "assessment_request_questions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    requestId: uuid("request_id").notNull(),
+    /** 1-based order (1-50). */
+    position: smallint("position").notNull(),
+    question: text("question").notNull(),
+    /** What the question is worth (1-1000). */
+    marks: integer("marks").notNull(),
+    /** The learner's answer (set when the answers are sent). */
+    answer: text("answer"),
+    /** The trainer's marks for the answer, 0 - marks (set when marked). */
+    awardedMarks: integer("awarded_marks"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "assessment_request_questions_request_fk",
+      columns: [t.organizationId, t.requestId],
+      foreignColumns: [assessmentRequests.organizationId, assessmentRequests.id],
+    }).onDelete("cascade"),
+    // Covers the foreign key above.
+    uniqueIndex("assessment_request_questions_position_key").on(
+      t.organizationId,
+      t.requestId,
+      t.position,
+    ),
+    check("assessment_request_questions_position_range", sql`${t.position} BETWEEN 1 AND 50`),
+    check(
+      "assessment_request_questions_question_valid",
+      sql`char_length(btrim(${t.question})) BETWEEN 1 AND 2000`,
+    ),
+    check("assessment_request_questions_marks_range", sql`${t.marks} BETWEEN 1 AND 1000`),
+    check(
+      "assessment_request_questions_answer_length",
+      sql`${t.answer} IS NULL OR char_length(${t.answer}) <= 5000`,
+    ),
+    check(
+      "assessment_request_questions_awarded_range",
+      sql`${t.awardedMarks} IS NULL OR ${t.awardedMarks} BETWEEN 0 AND ${t.marks}`,
+    ),
+  ],
+);
+
+// ------------------------------------------------------------------------ notifications
+// In-app notifications (bell in the top bar). Only the trusted assessment functions create
+// them. A user reads and marks as read only their OWN notifications of the current organization.
+
+export const NOTIFICATION_KINDS = [
+  "assessment_requested",
+  "assessment_questions_sent",
+  "assessment_submitted",
+  "assessment_marked",
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+export const notificationKind = pgEnum("notification_kind", NOTIFICATION_KINDS);
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    kind: notificationKind("kind").notNull(),
+    /** One line, written by the database, e.g. "Asha Patel asked for an assessment". */
+    title: text("title").notNull(),
+    assessmentRequestId: uuid("assessment_request_id"),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    // The user must be a member of THIS organization; removing the member removes the rows.
+    foreignKey({
+      name: "notifications_member_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [memberships.organizationId, memberships.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "notifications_request_fk",
+      columns: [t.organizationId, t.assessmentRequestId],
+      foreignColumns: [assessmentRequests.organizationId, assessmentRequests.id],
+    }).onDelete("cascade"),
+    // Covers notifications_member_fk; the user's list, newest first.
+    index("notifications_user_idx").on(t.organizationId, t.userId, t.createdAt),
+    // Covers notifications_request_fk.
+    index("notifications_request_idx").on(t.organizationId, t.assessmentRequestId),
+    check("notifications_title_length", sql`char_length(${t.title}) BETWEEN 1 AND 300`),
   ],
 );

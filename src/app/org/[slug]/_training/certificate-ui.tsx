@@ -24,17 +24,28 @@ import { formatDate, inputClass, listClass } from "./ui";
  * Stage 11.8: one of Valid / Expiring soon / Expired / Revoked, with the days remaining.
  */
 export const STATE_TONE: Record<DisplayState, string> = {
-  valid: "bg-green-100 text-green-900 dark:bg-green-950 dark:text-green-100",
-  expiring_soon: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-100",
-  expired: "bg-orange-100 text-orange-900 dark:bg-orange-950 dark:text-orange-100",
-  revoked: "bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-100",
+  valid:
+    "bg-emerald-50 text-emerald-800 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:ring-emerald-900",
+  expiring_soon:
+    "bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:ring-amber-900",
+  expired:
+    "bg-orange-50 text-orange-800 ring-orange-200 dark:bg-orange-950/60 dark:text-orange-200 dark:ring-orange-900",
+  revoked:
+    "bg-red-50 text-red-800 ring-red-200 dark:bg-red-950/60 dark:text-red-200 dark:ring-red-900",
+};
+const STATE_DOT: Record<DisplayState, string> = {
+  valid: "bg-emerald-500 dark:bg-emerald-400",
+  expiring_soon: "bg-amber-500 dark:bg-amber-400",
+  expired: "bg-orange-500 dark:bg-orange-400",
+  revoked: "bg-red-500 dark:bg-red-400",
 };
 
 export function StateBadge({ state }: { state: DisplayState }) {
   return (
     <span
-      className={`rounded px-1.5 py-0.5 text-xs font-medium whitespace-nowrap ${STATE_TONE[state]}`}
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ring-1 ring-inset ${STATE_TONE[state]}`}
     >
+      <span aria-hidden="true" className={`size-1.5 rounded-full ${STATE_DOT[state]}`} />
       {DISPLAY_STATE_LABELS[state]}
     </span>
   );
@@ -164,7 +175,7 @@ export function ServiceUnavailable({ what = "Certificates" }: { what?: string })
   return (
     <div
       role="alert"
-      className="rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100"
+      className="rounded-card border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-100"
     >
       <p className="font-medium">{what} are temporarily unavailable.</p>
       <p>Please try again in a moment. Nothing has been changed.</p>

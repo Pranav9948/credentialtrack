@@ -18,6 +18,7 @@ import {
   optionalText,
   type OrgActor,
 } from "./common";
+import { archiveCourseRequirements, insertCourseRequirement } from "./requirements";
 import { assertSameItems, moved, type Direction } from "./ordering";
 
 /**
@@ -35,6 +36,8 @@ export interface Course {
   name: string;
   code: string | null;
   description: string | null;
+  /** A practical session: marked complete by its trainer, never from materials (0043). */
+  isPractical: boolean;
   position: number;
   status: ProgramStatus;
   createdAt: Date;
@@ -47,6 +50,7 @@ const columns = {
   name: courses.name,
   code: courses.code,
   description: courses.description,
+  isPractical: courses.isPractical,
   position: courses.position,
   status: courses.status,
   createdAt: courses.createdAt,
@@ -58,6 +62,7 @@ export const courseCreateSchema = z
     name: nameField,
     code: optionalText(50, "Code").optional(),
     description: optionalText(2000, "Description", true).optional(),
+    isPractical: z.boolean({ message: "Practical must be true or false." }).optional(),
   })
   .strict();
 export const courseUpdateSchema = z
@@ -65,6 +70,7 @@ export const courseUpdateSchema = z
     name: nameField.optional(),
     code: optionalText(50, "Code").optional(),
     description: optionalText(2000, "Description", true).optional(),
+    isPractical: z.boolean({ message: "Practical must be true or false." }).optional(),
     status: z.enum(PROGRAM_STATUSES, { message: "Status must be active or archived." }).optional(),
   })
   .strict()
@@ -177,11 +183,18 @@ export async function createCourse(
           name: input.name,
           code: input.code ?? null,
           description: input.description ?? null,
+          isPractical: input.isPractical ?? false,
           position: next,
           createdByUserId: actor.user.id,
         })
         .returning(columns);
-      await audit(tx, actor, "course.created", row.id, { programId, name: row.name });
+      await audit(tx, actor, "course.created", row.id, {
+        programId,
+        name: row.name,
+        isPractical: row.isPractical,
+      });
+      // Stage 13: learners must complete every course of the program.
+      await insertCourseRequirement(tx, actor, programId, row.id);
       return row;
     });
   } catch (error) {
@@ -221,6 +234,11 @@ export async function updateCourse(
       ) {
         throw new RuleViolationError("Archived programs cannot receive new or unarchived courses.");
       }
+      // Stage 13: an archived course is no longer required (its requirements are removed
+      // first, so the database allows the archive); an unarchived one is required again.
+      if (changed.includes("status") && input.status === "archived") {
+        await archiveCourseRequirements(tx, actor, ref.programId, id);
+      }
       const set = Object.fromEntries(changed.map((f) => [f, input[f]]));
       const [row] = await tx
         .update(courses)
@@ -229,8 +247,16 @@ export async function updateCourse(
         .returning(columns);
       if (!row) throw courseNotFound();
 
+      if (changed.includes("status") && row.status === "active") {
+        await insertCourseRequirement(tx, actor, ref.programId, id);
+      }
       const fields = changed.filter((f) => f !== "status");
-      if (fields.length > 0) await audit(tx, actor, "course.updated", id, { fields });
+      if (fields.length > 0) {
+        await audit(tx, actor, "course.updated", id, {
+          fields,
+          ...(changed.includes("isPractical") ? { isPractical: row.isPractical } : {}),
+        });
+      }
       if (changed.includes("status")) {
         await audit(
           tx,

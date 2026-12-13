@@ -9,7 +9,7 @@ import {
   requirementLabel,
   requirementStatus,
 } from "./progress-format";
-import { Badge, formatDate, formatMinutes, listClass } from "./ui";
+import { Badge, formatDate, listClass } from "./ui";
 
 /** Shared, server-rendered pieces of the progress screens (Stage 8.6). Display only. */
 
@@ -36,24 +36,6 @@ export function ProgressBar({ progress }: { progress: ProgressResult | null }) {
         {metLabel(progress) && <span className="text-zinc-500"> · {metLabel(progress)}</span>}
       </span>
     </div>
-  );
-}
-
-export function HoursSummary({
-  approvedMinutes,
-  pendingMinutes,
-}: {
-  approvedMinutes: number;
-  pendingMinutes: number;
-}) {
-  return (
-    <span className="text-sm">
-      Approved: <strong>{formatMinutes(approvedMinutes)}</strong>
-      <span className="text-zinc-500">
-        {" "}
-        · Pending review: {formatMinutes(pendingMinutes)} (does not count yet)
-      </span>
-    </span>
   );
 }
 

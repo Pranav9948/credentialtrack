@@ -1,6 +1,5 @@
 import "server-only";
-import type { EnrollmentStatus, HourCategory, RequirementKind } from "@/server/db/schema";
-import type { HourTotals } from "./hours";
+import type { EnrollmentStatus, RequirementKind } from "@/server/db/schema";
 import type { Requirement } from "./requirements";
 
 /**
@@ -10,31 +9,35 @@ import type { Requirement } from "./requirements";
  * This is PROGRESS, not an eligibility or certification decision.
  *
  * Formula (per enrollment), over the program's ACTIVE requirements, each one item, equal weight:
- *   minimum hours   score = min(approvedMinutes / requiredMinutes, 1)   met: approved >= required
- *   category hours  the same, with the approved minutes of ONE hour category (Stage 11.4)
  *   required course score = 1 with an ACTIVE completion of it, else 0     met: score = 1
  *   required module score = 1 with an ACTIVE completion of it, else 0     met: score = 1
- *   pass assessment score = 1 with a NON-VOIDED PASSING attempt of it, else 0 (Stage 11.4;
- *                   pass/fail is PostgreSQL's generated column - never recalculated here)
+ *   pass assessment score = 1 when passed, else 0. Stage 13: the trainer's assessment (no
+ *                   assessment id) is passed with a PASSED request (TRAINER_ASSESSMENT_ID)
  *   minimum duration score = min(elapsed / required, 1)                    met: elapsed >= required
  *                   (Stage 11.4) elapsed = now - enrollment date, both from the DATABASE;
  *                   one day = exactly 24 hours (no time zones, no calendar arithmetic)
  *   percent  = floor(100 * sum(scores) / items)   - capped at 99 until every item is met
  *   complete = every item is met
  *   no requirements -> percent null, complete false ("No requirements configured")
- * Only APPROVED minutes count; pending, rejected and withdrawn hours never do.
+ * Training hours were removed (drizzle/0042, 0043): old hours requirements are archived and can
+ * never be active again, so they never reach this calculator (if one did, it would count as not
+ * met).
  */
 
+/**
+ * Stage 13: the trainer's assessment (a pass_assessment requirement WITHOUT an assessment) is
+ * keyed by this id in passedAssessmentIds.
+ */
+export const TRAINER_ASSESSMENT_ID = "trainer-assessment";
+
 /** A requirement as the calculator needs it. `Requirement` from requirements.ts fits as is. */
-export type ProgressRequirement = Pick<Requirement, "id" | "kind" | "minMinutes"> & {
+export type ProgressRequirement = Pick<Requirement, "id" | "kind"> & {
   course: { id: string } | null;
   module: { id: string } | null;
   /** pass_assessment only (Stage 11.4). */
   assessment?: { id: string } | null;
   /** minimum_programme_duration only (Stage 11.4): whole days. */
   minDays?: number | null;
-  /** category_hours only (Stage 11.4): the hour category (minMinutes is the minimum). */
-  hourCategory?: HourCategory | null;
 };
 
 /**
@@ -48,8 +51,6 @@ export interface ProgressContext {
   enrolledAt?: Date;
   /** Database time of the loader's snapshot. */
   now?: Date;
-  /** APPROVED minutes of this enrollment per hour category (missing category = 0). */
-  approvedMinutesByCategory?: Partial<Record<HourCategory, number>>;
 }
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -66,14 +67,9 @@ export interface ProgressCompletion {
 export interface RequirementProgress {
   requirementId: string;
   kind: RequirementKind;
-  /** 0..1 (partial only for minimum hours). */
+  /** 0..1 (partial only for the minimum duration). */
   score: number;
   met: boolean;
-  /** min_hours and category_hours. */
-  approvedMinutes?: number;
-  requiredMinutes?: number;
-  /** category_hours only. */
-  hourCategory?: HourCategory;
   /** course / module requirements only. */
   courseId?: string;
   moduleId?: string;
@@ -102,62 +98,25 @@ export interface ProgressResult {
 /** Guards against floating-point results such as 69.99999999999999 for 70%. */
 const EPSILON = 1e-9;
 
-/** Approved minutes from a number or from HourTotals - pending minutes are never used. */
-function approvedFrom(hours: number | HourTotals): number {
-  const minutes = typeof hours === "number" ? hours : hours.approvedMinutes;
-  return Number.isFinite(minutes) && minutes > 0 ? minutes : 0;
-}
-
-/** Minimum-hours scoring, shared by min_hours (all approved minutes) and category_hours. */
-function hoursProgress(
-  r: ProgressRequirement,
-  approved: number,
-): Pick<RequirementProgress, "score" | "met" | "approvedMinutes" | "requiredMinutes"> {
-  const required = r.minMinutes;
-  if (required === null || !Number.isFinite(required) || required <= 0) {
-    throw new Error(`Requirement ${r.id}: minimum hours must be a positive number`);
-  }
-  return {
-    score: Math.min(approved / required, 1),
-    met: approved >= required,
-    approvedMinutes: approved,
-    requiredMinutes: required,
-  };
-}
-
 /**
  * Progress of one learner (one enrollment).
  * @param requirements  the program's ACTIVE requirements (removed ones must not be passed)
- * @param approvedMinutes approved minutes of this enrollment, or its HourTotals (only the
- *                        approved part is used)
  * @param completions   this enrollment's completions (active and revoked)
- * @param context       Stage 11.4: passed assessments, enrollment date, database time and
- *                      approved minutes per hour category
+ * @param context       Stage 11.4: passed assessments, enrollment date and database time
  */
 export function calculateProgress(
   requirements: readonly ProgressRequirement[],
-  approvedMinutes: number | HourTotals,
   completions: readonly ProgressCompletion[],
   context: ProgressContext = {},
 ): ProgressResult {
-  const approved = approvedFrom(approvedMinutes);
   const active = completions.filter((c) => c.status === "active");
   const passed = new Set(context.passedAssessmentIds ?? []);
   const items: RequirementProgress[] = requirements.map((r) => {
     switch (r.kind) {
+      // Retired kinds (archived, never active): counted as not met if one ever arrives.
       case "min_hours":
-        return { requirementId: r.id, kind: r.kind, ...hoursProgress(r, approved) };
-      case "category_hours": {
-        const category = r.hourCategory;
-        if (!category) throw new Error(`Requirement ${r.id}: hour category is missing`);
-        const inCategory = approvedFrom(context.approvedMinutesByCategory?.[category] ?? 0);
-        return {
-          requirementId: r.id,
-          kind: r.kind,
-          hourCategory: category,
-          ...hoursProgress(r, inCategory),
-        };
-      }
+      case "category_hours":
+        return { requirementId: r.id, kind: r.kind, score: 0, met: false };
       case "course": {
         if (!r.course) throw new Error(`Requirement ${r.id}: course is missing`);
         const courseId = r.course.id;
@@ -171,8 +130,8 @@ export function calculateProgress(
         return { requirementId: r.id, kind: r.kind, score: met ? 1 : 0, met, moduleId };
       }
       case "pass_assessment": {
-        if (!r.assessment) throw new Error(`Requirement ${r.id}: assessment is missing`);
-        const assessmentId = r.assessment.id;
+        // Stage 13: no assessment = the trainer's assessment.
+        const assessmentId = r.assessment?.id ?? TRAINER_ASSESSMENT_ID;
         const met = passed.has(assessmentId);
         return { requirementId: r.id, kind: r.kind, score: met ? 1 : 0, met, assessmentId };
       }
@@ -224,7 +183,6 @@ export interface CohortLearnerProgress {
   enrollmentId: string;
   status: EnrollmentStatus;
   progress: ProgressResult;
-  hours: HourTotals;
 }
 
 export interface CohortSummary {
@@ -237,13 +195,10 @@ export interface CohortSummary {
   averagePercent: number | null;
   /** ACTIVE learners with every requirement met; null with no requirements. */
   allRequirementsMet: number | null;
-  /** Totals over active and completed enrollments (withdrawn excluded). */
-  approvedMinutes: number;
-  pendingMinutes: number;
 }
 
 /**
- * Cohort summary. Withdrawn learners are counted but excluded from every average and total;
+ * Cohort summary. Withdrawn learners are counted but excluded from every average;
  * completed learners are counted separately and excluded from the averages.
  * @param options.requirementsConfigured whether the program has requirements - needed when the
  *        cohort has no learners (otherwise it is taken from the learners' progress).
@@ -253,7 +208,6 @@ export function summarizeCohort(
   options: { requirementsConfigured?: boolean } = {},
 ): CohortSummary {
   const active = learners.filter((l) => l.status === "active");
-  const counted = learners.filter((l) => l.status !== "withdrawn");
   const requirementsConfigured =
     options.requirementsConfigured ?? learners.some((l) => l.progress.applicable);
 
@@ -272,10 +226,5 @@ export function summarizeCohort(
     allRequirementsMet: requirementsConfigured
       ? active.filter((l) => l.progress.complete).length
       : null,
-    approvedMinutes: counted.reduce((sum, l) => sum + approvedFrom(l.hours), 0),
-    pendingMinutes: counted.reduce(
-      (sum, l) => sum + (Number.isFinite(l.hours.pendingMinutes) ? l.hours.pendingMinutes : 0),
-      0,
-    ),
   };
 }
