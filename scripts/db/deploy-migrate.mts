@@ -1,9 +1,12 @@
 /**
  * Deployment database setup (runs in the "migrator" image as a one-off AWS ECS task):
  *   1. bootstrap.mts  - creates/updates the roles (owner, app, rls) and the app database
- *   2. drizzle-kit migrate - applies every migration as credentialtrack_owner
- *   3. verifies the app role is restricted (same rules as `npm run db:check`)
- * Safe to run again: everything is idempotent, applied migrations are skipped.
+ *   2. staged-migrate.mts - applies every pending migration as credentialtrack_owner with
+ *      Drizzle's own migrator, committing after each migration that adds an enum value (a single
+ *      transaction would fail with SQLSTATE 55P04 on a database that is several migrations behind)
+ *   3. bootstrap.mts again, then checks the history and that the app role is restricted
+ * Safe to run again: everything is idempotent, applied migrations are skipped, and a failed
+ * stage is rolled back while the stages before it stay applied (the next run resumes there).
  *
  * Environment (set by the ECS task definition; passwords come from Secrets Manager):
  *   DB_HOST, DB_PORT, DB_NAME, DB_MASTER_USER, DB_MASTER_PASSWORD,
@@ -13,6 +16,7 @@
  */
 import { spawnSync } from "node:child_process";
 import pg from "pg";
+import { describeHistory, runStagedMigrations } from "./staged-migrate.mts";
 
 const required = (name: string) => {
   const value = process.env[name];
@@ -50,17 +54,38 @@ const bootstrapEnv = {
 };
 run("Bootstrap roles and database", ["node", "scripts/db/bootstrap.mts"], bootstrapEnv);
 
-// 2. Migrations (as the owner role).
+// 2. Migrations (as the owner role), in stages. Any failure stops here: later steps never run.
 const ownerUrl = url("credentialtrack_owner", required("CT_OWNER_DB_PASSWORD"), database);
-run("Apply migrations", ["node", "node_modules/drizzle-kit/bin.cjs", "migrate"], {
-  DRIZZLE_DATABASE_URL: ownerUrl,
-});
+console.log("\n=== Apply migrations ===");
+try {
+  await runStagedMigrations({ connectionString: ownerUrl, folder: "./drizzle" });
+} catch {
+  console.error("❌ Apply migrations failed (the failed stage was rolled back)");
+  process.exit(1);
+}
 
 // 3. Bootstrap again: finishes what had to wait for the migrations (e.g. removing a legacy
 //    BYPASSRLS from credentialtrack_rls once the 0014 helper policies exist). No-op otherwise.
 run("Finish role setup", ["node", "scripts/db/bootstrap.mts"], bootstrapEnv);
 
-// 4. Verify as the app role: connects, not privileged, RLS forced everywhere.
+// 4. The history must list every migration in the journal, each exactly once.
+console.log("\n=== Verify the migration history ===");
+const history = await describeHistory(ownerUrl, "./drizzle");
+if (history.missing.length || history.recorded !== history.expected) {
+  console.error(
+    `❌ Migration history is inconsistent: ${history.recorded} rows, ${history.expected} expected` +
+      (history.missing.length ? `; missing: ${history.missing.join(", ")}` : ""),
+  );
+  process.exit(1);
+}
+console.log(`✅ ${history.recorded} migrations recorded; last: ${history.lastTag ?? "none"}`);
+if (history.changedSinceApplied.length) {
+  console.log(
+    `⚠️  Files changed after they were applied: ${history.changedSinceApplied.join(", ")}`,
+  );
+}
+
+// 5. Verify as the app role: connects, not privileged, RLS forced everywhere.
 console.log("\n=== Verify the app role ===");
 const client = new pg.Client({
   connectionString: url("credentialtrack_app", required("CT_APP_DB_PASSWORD"), database),
@@ -92,13 +117,7 @@ try {
     );
   }
   const ssl = await client.query("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()");
-  const migrations = await client
-    .query("SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations")
-    .catch(() => null);
-  console.log(
-    `✅ App role OK; RLS forced on all tables; TLS: ${ssl.rows[0]?.ssl ? "yes" : "no"}` +
-      (migrations ? `; migrations applied: ${migrations.rows[0].n}` : ""),
-  );
+  console.log(`✅ App role OK; RLS forced on all tables; TLS: ${ssl.rows[0]?.ssl ? "yes" : "no"}`);
 } finally {
   await client.end();
 }

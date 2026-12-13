@@ -345,10 +345,18 @@ aws logs tail /credentialtrack/dev --log-stream-name-prefix migrate --since 30m 
 ✅ Role credentialtrack_rls created
 ✅ Database credentialtrack created
 ...
-[✓] migrations applied successfully!
+Migrations: 48 in the journal, 15 recorded, 33 pending (0015_completions .. 0047_program_assessor)
+✅ Stage 1 committed (up to 0022_revoke_hour_approvals): 8 applied (...)
+✅ Stage 2 committed (up to 0028_new_requirement_types): 6 applied (...)
+✅ Stage 3 committed (up to 0047_program_assessor): 19 applied (...)
+...
+✅ 48 migrations recorded; last: 0047_program_assessor
 ✅ App role OK; RLS forced on all tables; TLS: yes
 ✅ Database ready.
 ```
+
+(The counts depend on how far behind the database was; a database that is up to date shows
+`✅ No pending migrations.`)
 
 > **Why this works on RDS:** the RDS master user is _not_ a real superuser. Since PostgreSQL 16
 > it may not even mention `SUPERUSER`, `REPLICATION` or `BYPASSRLS` when creating or changing a
@@ -359,6 +367,16 @@ aws logs tail /credentialtrack/dev --log-stream-name-prefix migrate --since 30m 
 > `BYPASSRLS`. If the log still shows _"permission denied"_, stop and send me the log.
 
 Running the migration task again later is safe: it skips anything already done.
+
+> **Why the migrations run in stages:** PostgreSQL does not allow a value added to an existing
+> enum type (`ALTER TYPE ... ADD VALUE`, migrations 0022 and 0028) to be used before that
+> transaction has committed (error 55P04). `drizzle-kit migrate` runs everything pending in one
+> transaction, so a database several migrations behind would fail. The task
+> (`scripts/db/staged-migrate.mts`) therefore uses Drizzle's own migrator in stages that commit
+> right after each such migration. The history is the normal Drizzle history (nothing is written
+> to it by hand). If a stage fails, only that stage is rolled back, the task exits with code 1
+> and the log shows the SQLSTATE and message; fix the cause and run the task again — it continues
+> from the failed stage.
 
 ---
 
