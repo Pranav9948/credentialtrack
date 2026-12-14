@@ -204,7 +204,12 @@ describe.skipIf(!hasTestDatabase)("enrollments: RLS, rules and automation (app r
     });
 
     it("helper role: only what the definer functions need", async () => {
-      expect(await tablePrivileges("credentialtrack_rls", "enrollments")).toEqual(["SELECT"]);
+      // Stage 13 (0048): INSERT so app.integration_enroll_core can enroll through the normal
+      // guard trigger, unique index and FKs (tests/db/integration-roles.test.ts, 22g).
+      expect(await tablePrivileges("credentialtrack_rls", "enrollments")).toEqual([
+        "INSERT",
+        "SELECT",
+      ]);
       expect(await updatableColumns("credentialtrack_rls", "enrollments")).toEqual([
         "status",
         "withdrawal_reason",

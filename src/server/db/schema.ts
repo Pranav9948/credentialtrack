@@ -1973,3 +1973,367 @@ export const notifications = pgTable(
     check("notifications_title_length", sql`char_length(${t.title}) BETWEEN 1 AND 300`),
   ],
 );
+
+// ------------------------------------------------------------------- integrations (Stage 13)
+// External integrations: inbound webhooks and the machine-to-machine API
+// (docs/stage-13-integrations-design.md). Row-level security, privileges and every function are
+// hand-written in drizzle/0048-0050. The app role may only READ integrations, API clients and
+// events of its organization (owners and admins); it never reads signing-secret ciphertext or
+// idempotency keys. The three integration login roles have NO table privileges at all: they
+// only execute their own SECURITY DEFINER functions.
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
+
+export const INTEGRATION_STATUSES = ["active", "disabled", "archived"] as const;
+export type IntegrationStatus = (typeof INTEGRATION_STATUSES)[number];
+export const integrationStatus = pgEnum("integration_status", INTEGRATION_STATUSES);
+
+/** Scopes an integration may hold (Cognito resource server `credentialtrack-api`). */
+export const INTEGRATION_SCOPES = [
+  "events.read",
+  "events.replay",
+  "members.read",
+  "enrollments.read",
+  "enrollments.write",
+  "certificates.read",
+] as const;
+export type IntegrationScope = (typeof INTEGRATION_SCOPES)[number];
+
+/** Inbound webhook event types (strict catalogue, design Section 8). */
+export const INTEGRATION_EVENT_TYPES = ["ping", "enrollment.requested"] as const;
+export type IntegrationEventType = (typeof INTEGRATION_EVENT_TYPES)[number];
+
+export const integrations = pgTable(
+  "integrations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    /** Random public identifier used in webhook URLs (`int_` + 22 characters). */
+    publicId: text("public_id").notNull(),
+    name: text("name").notNull(),
+    provider: text("provider").notNull().default("generic_hmac_v1"),
+    status: integrationStatus("status").notNull().default("active"),
+    /** The Owner/Admin the integration acts as (design D3); guarded by a memberships trigger. */
+    actingUserId: uuid("acting_user_id").notNull(),
+    scopes: text("scopes")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    allowedEventTypes: text("allowed_event_types")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** Optional per-integration rate-limit overrides (requests per minute). */
+    rateLimits: jsonb("rate_limits").notNull().default({}),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    disabledAt: timestamp("disabled_at", { withTimezone: true }),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("integrations_public_id_key").on(t.publicId),
+    unique("integrations_organization_id_id_key").on(t.organizationId, t.id),
+    // The acting member must be a member of THIS organization (no cascade: the guard trigger
+    // asks for a reassignment first).
+    foreignKey({
+      name: "integrations_acting_member_fk",
+      columns: [t.organizationId, t.actingUserId],
+      foreignColumns: [memberships.organizationId, memberships.userId],
+    }),
+    // Covers integrations_acting_member_fk; the membership guard trigger.
+    index("integrations_acting_member_idx").on(t.organizationId, t.actingUserId),
+    index("integrations_created_by_idx").on(t.createdByUserId),
+    check("integrations_public_id_format", sql`${t.publicId} ~ '^int_[A-Za-z0-9]{22}$'`),
+    check(
+      "integrations_name_valid",
+      sql`char_length(btrim(${t.name})) BETWEEN 1 AND 100 AND ${t.name} !~ '[[:cntrl:]]'`,
+    ),
+    check("integrations_provider", sql`${t.provider} IN ('generic_hmac_v1')`),
+    check(
+      "integrations_scopes_valid",
+      sql`${t.scopes} <@ ARRAY['events.read', 'events.replay', 'members.read', 'enrollments.read', 'enrollments.write', 'certificates.read']::text[]
+       AND array_position(${t.scopes}, NULL) IS NULL`,
+    ),
+    check(
+      "integrations_event_types_valid",
+      sql`${t.allowedEventTypes} <@ ARRAY['ping', 'enrollment.requested']::text[]
+       AND array_position(${t.allowedEventTypes}, NULL) IS NULL`,
+    ),
+    check(
+      "integrations_rate_limits_valid",
+      sql`jsonb_typeof(${t.rateLimits}) = 'object' AND pg_column_size(${t.rateLimits}) <= 512`,
+    ),
+    check(
+      "integrations_lifecycle",
+      sql`(${t.status} = 'active' AND ${t.disabledAt} IS NULL AND ${t.archivedAt} IS NULL)
+       OR (${t.status} = 'disabled' AND ${t.disabledAt} IS NOT NULL AND ${t.archivedAt} IS NULL)
+       OR (${t.status} = 'archived' AND ${t.archivedAt} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/** Cognito app clients of an integration (no secret is ever stored). */
+export const integrationApiClients = pgTable(
+  "integration_api_clients",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    integrationId: uuid("integration_id").notNull(),
+    cognitoClientId: text("cognito_client_id").notNull(),
+    status: text("status").notNull().default("active"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("integration_api_clients_cognito_client_id_key").on(t.cognitoClientId),
+    foreignKey({
+      name: "integration_api_clients_integration_fk",
+      columns: [t.organizationId, t.integrationId],
+      foreignColumns: [integrations.organizationId, integrations.id],
+    }).onDelete("cascade"),
+    // Covers the foreign key above; the clients of one integration.
+    index("integration_api_clients_integration_idx").on(t.organizationId, t.integrationId),
+    index("integration_api_clients_created_by_idx").on(t.createdByUserId),
+    check(
+      "integration_api_clients_client_id_format",
+      sql`${t.cognitoClientId} ~ '^[A-Za-z0-9_+]{1,128}$'`,
+    ),
+    check(
+      "integration_api_clients_lifecycle",
+      sql`(${t.status} = 'active' AND ${t.revokedAt} IS NULL)
+       OR (${t.status} = 'revoked' AND ${t.revokedAt} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/** Webhook signing secrets, KMS envelope-encrypted (design Section 6). */
+export const integrationSigningSecrets = pgTable(
+  "integration_signing_secrets",
+  {
+    /** Chosen by the web app before encryption: it is part of the KMS encryption context. */
+    id: uuid("id").primaryKey(),
+    organizationId: uuid("organization_id").notNull(),
+    integrationId: uuid("integration_id").notNull(),
+    version: smallint("version").notNull(),
+    status: text("status").notNull().default("active"),
+    kmsKeyArn: text("kms_key_arn"),
+    encryptedDataKey: bytea("encrypted_data_key"),
+    iv: bytea("iv"),
+    ciphertext: bytea("ciphertext"),
+    authTag: bytea("auth_tag"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    retireAt: timestamp("retire_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("integration_signing_secrets_version_key").on(t.integrationId, t.version),
+    foreignKey({
+      name: "integration_signing_secrets_integration_fk",
+      columns: [t.organizationId, t.integrationId],
+      foreignColumns: [integrations.organizationId, integrations.id],
+    }).onDelete("cascade"),
+    // Covers the foreign key above; the active secrets of one integration.
+    index("integration_signing_secrets_integration_idx").on(
+      t.organizationId,
+      t.integrationId,
+      t.status,
+    ),
+    index("integration_signing_secrets_created_by_idx").on(t.createdByUserId),
+    check("integration_signing_secrets_version_range", sql`${t.version} BETWEEN 1 AND 32000`),
+    check(
+      "integration_signing_secrets_lifecycle",
+      sql`(${t.status} = 'active' AND ${t.retireAt} IS NULL AND ${t.revokedAt} IS NULL)
+       OR (${t.status} = 'retiring' AND ${t.retireAt} IS NOT NULL AND ${t.revokedAt} IS NULL)
+       OR (${t.status} = 'revoked' AND ${t.revokedAt} IS NOT NULL)`,
+    ),
+    // A revoked secret keeps no key material; a usable one has all of it, with fixed sizes.
+    check(
+      "integration_signing_secrets_material",
+      sql`(${t.status} = 'revoked' AND ${t.kmsKeyArn} IS NULL AND ${t.encryptedDataKey} IS NULL
+            AND ${t.iv} IS NULL AND ${t.ciphertext} IS NULL AND ${t.authTag} IS NULL)
+       OR (${t.status} <> 'revoked'
+            AND ${t.kmsKeyArn} ~ '^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]{1,128}$'
+            AND octet_length(${t.encryptedDataKey}) BETWEEN 1 AND 1024
+            AND octet_length(${t.iv}) = 12 AND octet_length(${t.authTag}) = 16
+            AND octet_length(${t.ciphertext}) BETWEEN 1 AND 256)`,
+    ),
+  ],
+);
+
+export const INBOUND_EVENT_STATUSES = [
+  "pending",
+  "processing",
+  "retrying",
+  "succeeded",
+  "failed",
+  "dead_lettered",
+] as const;
+export type InboundEventStatus = (typeof INBOUND_EVENT_STATUSES)[number];
+export const inboundEventStatus = pgEnum("inbound_event_status", INBOUND_EVENT_STATUSES);
+
+/** Verified inbound webhook events: PostgreSQL is the authoritative queue (design Section 10). */
+export const inboundEvents = pgTable(
+  "inbound_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    integrationId: uuid("integration_id").notNull(),
+    deliveryId: text("delivery_id").notNull(),
+    eventType: text("event_type").notNull(),
+    /** The validated event data (ids only); NULL after the 30-day purge. */
+    payload: jsonb("payload"),
+    payloadSha256: text("payload_sha256").notNull(),
+    /** The signing secret that verified the request (history only). */
+    signingSecretId: uuid("signing_secret_id"),
+    status: inboundEventStatus("status").notNull().default("pending"),
+    attempts: smallint("attempts").notNull().default(0),
+    maxAttempts: smallint("max_attempts").notNull().default(6),
+    replayCount: smallint("replay_count").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    claimToken: uuid("claim_token"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    lastErrorCode: text("last_error_code"),
+    /** Ids and result codes only (e.g. the enrollment id). */
+    resultRef: jsonb("result_ref"),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: updatedAt(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    payloadPurgedAt: timestamp("payload_purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("inbound_events_delivery_key").on(t.integrationId, t.deliveryId),
+    unique("inbound_events_organization_id_id_key").on(t.organizationId, t.id),
+    foreignKey({
+      name: "inbound_events_integration_fk",
+      columns: [t.organizationId, t.integrationId],
+      foreignColumns: [integrations.organizationId, integrations.id],
+    }).onDelete("cascade"),
+    // Covers the foreign key above; one integration's events, newest first.
+    index("inbound_events_integration_idx").on(t.organizationId, t.integrationId, t.receivedAt),
+    // Claiming due events; reclaiming expired leases.
+    index("inbound_events_due_idx").on(t.status, t.nextAttemptAt),
+    index("inbound_events_lease_idx").on(t.status, t.leaseExpiresAt),
+    // Retention clean-up.
+    index("inbound_events_completed_idx").on(t.status, t.completedAt),
+    check("inbound_events_delivery_id_format", sql`${t.deliveryId} ~ '^[A-Za-z0-9._:-]{1,100}$'`),
+    check("inbound_events_event_type", sql`${t.eventType} IN ('ping', 'enrollment.requested')`),
+    check(
+      "inbound_events_payload",
+      sql`${t.payload} IS NULL OR (jsonb_typeof(${t.payload}) = 'object' AND pg_column_size(${t.payload}) <= 65536)`,
+    ),
+    check("inbound_events_payload_sha256", sql`${t.payloadSha256} ~ '^[0-9a-f]{64}$'`),
+    check(
+      "inbound_events_attempts",
+      sql`${t.maxAttempts} BETWEEN 1 AND 10 AND ${t.attempts} BETWEEN 0 AND ${t.maxAttempts}
+       AND ${t.replayCount} BETWEEN 0 AND 100`,
+    ),
+    check(
+      "inbound_events_error_code",
+      sql`${t.lastErrorCode} IS NULL OR ${t.lastErrorCode} ~ '^[a-z][a-z0-9_]{0,63}$'`,
+    ),
+    check(
+      "inbound_events_result_ref",
+      sql`${t.resultRef} IS NULL OR (jsonb_typeof(${t.resultRef}) = 'object' AND pg_column_size(${t.resultRef}) <= 1024)`,
+    ),
+    check(
+      "inbound_events_lifecycle",
+      sql`(${t.status} = 'processing'
+            AND ${t.claimToken} IS NOT NULL AND ${t.leaseExpiresAt} IS NOT NULL
+            AND ${t.completedAt} IS NULL AND ${t.attempts} >= 1)
+       OR (${t.status} IN ('pending', 'retrying')
+            AND ${t.claimToken} IS NULL AND ${t.leaseExpiresAt} IS NULL AND ${t.completedAt} IS NULL)
+       OR (${t.status} IN ('succeeded', 'failed', 'dead_lettered')
+            AND ${t.claimToken} IS NULL AND ${t.leaseExpiresAt} IS NULL AND ${t.completedAt} IS NOT NULL)`,
+    ),
+    check("inbound_events_purge", sql`(${t.payloadPurgedAt} IS NULL) = (${t.payload} IS NOT NULL)`),
+  ],
+);
+
+/** One row per processing attempt (codes only, never payloads or messages). */
+export const inboundEventAttempts = pgTable(
+  "inbound_event_attempts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    eventId: uuid("event_id").notNull(),
+    attemptNo: smallint("attempt_no").notNull(),
+    replayNo: smallint("replay_no").notNull().default(0),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    outcome: text("outcome"),
+    errorCode: text("error_code"),
+  },
+  (t) => [
+    // Covers the foreign key below.
+    unique("inbound_event_attempts_key").on(t.organizationId, t.eventId, t.replayNo, t.attemptNo),
+    foreignKey({
+      name: "inbound_event_attempts_event_fk",
+      columns: [t.organizationId, t.eventId],
+      foreignColumns: [inboundEvents.organizationId, inboundEvents.id],
+    }).onDelete("cascade"),
+    check("inbound_event_attempts_attempt_no", sql`${t.attemptNo} BETWEEN 1 AND 10`),
+    check(
+      "inbound_event_attempts_outcome",
+      sql`(${t.outcome} IS NULL AND ${t.finishedAt} IS NULL)
+       OR (${t.outcome} IN ('succeeded', 'transient_error', 'permanent_error', 'lease_expired')
+            AND ${t.finishedAt} IS NOT NULL)`,
+    ),
+    check(
+      "inbound_event_attempts_error_code",
+      sql`${t.errorCode} IS NULL OR ${t.errorCode} ~ '^[a-z][a-z0-9_]{0,63}$'`,
+    ),
+  ],
+);
+
+/** Idempotency keys of the external API's write endpoints (24 hours). */
+export const apiIdempotencyKeys = pgTable(
+  "api_idempotency_keys",
+  {
+    organizationId: uuid("organization_id").notNull(),
+    integrationId: uuid("integration_id").notNull(),
+    key: text("key").notNull(),
+    methodPath: text("method_path").notNull(),
+    requestSha256: text("request_sha256").notNull(),
+    status: text("status").notNull().default("in_progress"),
+    responseStatus: smallint("response_status"),
+    responseBody: jsonb("response_body"),
+    createdAt: createdAt(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    // Also covers the foreign key below.
+    primaryKey({
+      name: "api_idempotency_keys_pkey",
+      columns: [t.organizationId, t.integrationId, t.key],
+    }),
+    foreignKey({
+      name: "api_idempotency_keys_integration_fk",
+      columns: [t.organizationId, t.integrationId],
+      foreignColumns: [integrations.organizationId, integrations.id],
+    }).onDelete("cascade"),
+    index("api_idempotency_keys_expires_idx").on(t.expiresAt),
+    check("api_idempotency_keys_key_format", sql`${t.key} ~ '^[A-Za-z0-9._:-]{1,100}$'`),
+    check("api_idempotency_keys_method_path", sql`char_length(${t.methodPath}) BETWEEN 1 AND 200`),
+    check("api_idempotency_keys_request_sha256", sql`${t.requestSha256} ~ '^[0-9a-f]{64}$'`),
+    check(
+      "api_idempotency_keys_lifecycle",
+      sql`(${t.status} = 'in_progress' AND ${t.responseStatus} IS NULL AND ${t.responseBody} IS NULL)
+       OR (${t.status} = 'completed' AND ${t.responseStatus} BETWEEN 100 AND 599)`,
+    ),
+    check(
+      "api_idempotency_keys_response_body",
+      sql`${t.responseBody} IS NULL OR pg_column_size(${t.responseBody}) <= 8192`,
+    ),
+  ],
+);

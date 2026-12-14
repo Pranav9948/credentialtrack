@@ -39,6 +39,7 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
 
   it("reads the whole schema (so the guards cannot pass by seeing nothing)", () => {
     expect(catalog.tables.map((t) => t.table)).toEqual([
+      "api_idempotency_keys",
       "assessment_attempt_scores",
       "assessment_attempts",
       "assessment_criteria",
@@ -57,6 +58,11 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "credential_requirements",
       "enrollments",
       "hour_entries",
+      "inbound_event_attempts",
+      "inbound_events",
+      "integration_api_clients",
+      "integration_signing_secrets",
+      "integrations",
       "invitations",
       "material_progress",
       "materials",
@@ -69,7 +75,7 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "report_exports",
       "users",
     ]);
-    expect(catalog.foreignKeys).toHaveLength(74);
+    expect(catalog.foreignKeys).toHaveLength(84);
     expect(catalog.indexes.length).toBeGreaterThanOrEqual(28);
   });
 
@@ -88,6 +94,7 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
   it("all tenant tables are protected by forced RLS", () => {
     const tenant = catalog.tables.filter((t) => t.organizationIdNotNull !== null);
     expect(tenant.map((t) => t.table)).toEqual([
+      "api_idempotency_keys",
       "assessment_attempt_scores",
       "assessment_attempts",
       "assessment_criteria",
@@ -106,6 +113,11 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "credential_requirements",
       "enrollments",
       "hour_entries",
+      "inbound_event_attempts",
+      "inbound_events",
+      "integration_api_clients",
+      "integration_signing_secrets",
+      "integrations",
       "invitations",
       "material_progress",
       "materials",

@@ -8,6 +8,13 @@
  *   credentialtrack_rls    cannot log in; owns the SECURITY DEFINER helper functions that the RLS
  *                          policies call. Gets its row access from its own policies
  *                          (drizzle/0014_rls_helper_policies.sql), NOT from BYPASSRLS.
+ *   credentialtrack_integration_ingest / _processor / _api   (Stage 13, one per Lambda)
+ *                          NO table privileges; may only execute their own SECURITY DEFINER
+ *                          functions (drizzle/0048-0050). Members of no role. LOGIN only when
+ *                          their password variable is set (CT_INTEGRATION_INGEST_DB_PASSWORD,
+ *                          CT_INTEGRATION_PROCESSOR_DB_PASSWORD, CT_INTEGRATION_API_DB_PASSWORD);
+ *                          otherwise NOLOGIN, so the migrations' grants work everywhere but
+ *                          nobody can connect until the deployment supplies a password.
  * Databases: credentialtrack (development) and credentialtrack_test (automated tests), or
  * CT_DATABASES=a,b (deployments create only credentialtrack).
  *
@@ -35,6 +42,14 @@ if (existsSync(".env.db")) process.loadEnvFile(".env.db");
 const OWNER = "credentialtrack_owner";
 const APP = "credentialtrack_app";
 const RLS = "credentialtrack_rls";
+// Stage 13 integration roles: [name, password variable, connection limit].
+const INTEGRATION_ROLES: [string, string, number][] = [
+  ["credentialtrack_integration_ingest", "CT_INTEGRATION_INGEST_DB_PASSWORD", 10],
+  ["credentialtrack_integration_processor", "CT_INTEGRATION_PROCESSOR_DB_PASSWORD", 2],
+  ["credentialtrack_integration_api", "CT_INTEGRATION_API_DB_PASSWORD", 10],
+];
+const INTEGRATION_ROLE_NAMES = INTEGRATION_ROLES.map(([name]) => name);
+const ALL_ROLES = [OWNER, APP, RLS, ...INTEGRATION_ROLE_NAMES];
 const DATABASES = (process.env.CT_DATABASES ?? "credentialtrack,credentialtrack_test")
   .split(",")
   .map((name) => name.trim())
@@ -95,6 +110,20 @@ try {
     { name: APP, options: "LOGIN NOINHERIT NOCREATEDB NOCREATEROLE", password: appPassword },
     // NOLOGIN: nobody can connect as it. Its row access comes from 0014's policies.
     { name: RLS, options: "NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE" },
+    // Integration roles: LOGIN only with a password; without one, NOLOGIN and no password.
+    ...INTEGRATION_ROLES.map(([name, variable, limit]) => {
+      const password = process.env[variable] || undefined;
+      return password
+        ? {
+            name,
+            options: `LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT ${limit}`,
+            password,
+          }
+        : {
+            name,
+            options: `NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT ${limit} PASSWORD NULL`,
+          };
+    }),
   ];
   for (const role of roles) {
     const exists = await roleExists(admin, role.name);
@@ -116,14 +145,17 @@ try {
   // never inherits its privileges. GRANT is idempotent (an existing grant is updated).
   await exec(admin, "GRANT %I TO %I WITH INHERIT FALSE, SET TRUE", RLS, OWNER);
 
-  // Safety: the app role must not be a member of any other role (e.g. the owner or helper).
-  const appMemberships = await admin.query<{ rolname: string }>(
-    `SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
-     JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = $1`,
-    [APP],
-  );
-  for (const { rolname } of appMemberships.rows) {
-    await exec(admin, "REVOKE %I FROM %I", rolname, APP);
+  // Safety: the app role and the integration roles must not be members of any other role
+  // (e.g. the owner, the helper, the app role or each other).
+  for (const member of [APP, ...INTEGRATION_ROLE_NAMES]) {
+    const memberships = await admin.query<{ rolname: string }>(
+      `SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
+       JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = $1`,
+      [member],
+    );
+    for (const { rolname } of memberships.rows) {
+      await exec(admin, "REVOKE %I FROM %I", rolname, member);
+    }
   }
 
   // ---- Databases ----------------------------------------------------------------------
@@ -160,6 +192,10 @@ try {
     try {
       await exec(asOwner, "REVOKE ALL ON DATABASE %I FROM PUBLIC", database);
       await exec(asOwner, "GRANT CONNECT ON DATABASE %I TO %I", database, APP);
+      // CONNECT only (no TEMPORARY: PUBLIC lost it above). Their functions come from 0048-0050.
+      for (const role of INTEGRATION_ROLE_NAMES) {
+        await exec(asOwner, "GRANT CONNECT ON DATABASE %I TO %I", database, role);
+      }
       await exec(asOwner, "ALTER SCHEMA public OWNER TO %I", OWNER);
       await asOwner.query("REVOKE ALL ON SCHEMA public FROM PUBLIC");
       await exec(asOwner, "GRANT USAGE ON SCHEMA public TO %I", APP);
@@ -195,7 +231,7 @@ try {
   const current = await admin.query<RoleAttributes>(
     `SELECT rolname, rolsuper, rolreplication, rolbypassrls FROM pg_roles
       WHERE rolname = ANY($1) ORDER BY rolname`,
-    [[OWNER, APP, RLS]],
+    [ALL_ROLES],
   );
   const plan = planProtectedAttributeRemoval(current.rows, {
     helperRole: RLS,
@@ -225,7 +261,7 @@ try {
     `SELECT rolname, rolsuper, rolreplication, rolbypassrls, rolcreatedb, rolcreaterole,
             rolinherit, rolcanlogin
        FROM pg_roles WHERE rolname = ANY($1) ORDER BY rolname`,
-    [[OWNER, APP, RLS]],
+    [ALL_ROLES],
   );
   console.table(rows);
   for (const r of rows) {
@@ -267,6 +303,25 @@ try {
     [APP],
   );
   if (appMemberOf.rowCount) throw new Error(`${APP} must not be a member of any role`);
+  const integrationMemberOf = await admin.query<{ member: string }>(
+    `SELECT u.rolname AS member FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member
+      WHERE u.rolname = ANY($1)`,
+    [INTEGRATION_ROLE_NAMES],
+  );
+  if (integrationMemberOf.rowCount) {
+    throw new Error(`${integrationMemberOf.rows[0].member} must not be a member of any role`);
+  }
+  const integrationMembers = await admin.query<{ member: string }>(
+    `SELECT u.rolname AS member FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
+       JOIN pg_roles u ON u.oid = m.member
+      WHERE r.rolname = ANY($1) AND (m.inherit_option OR m.set_option)`,
+    [INTEGRATION_ROLE_NAMES],
+  );
+  if (integrationMembers.rowCount) {
+    throw new Error(
+      `${integrationMembers.rows[0].member} must not be able to use an integration role`,
+    );
+  }
   console.log(
     plan.postponed.length
       ? "✅ Bootstrap complete - run the migrations, then this script once more to finish."

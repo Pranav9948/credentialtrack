@@ -33,6 +33,9 @@ export const PERMISSIONS = [
   "certificates:issue",
   "reports:view",
   "records:view-own",
+  // Stage 13: create, rotate, disable, archive and reassign integrations; read their events.
+  // Also enforced in PostgreSQL (drizzle/0048: owner, admin).
+  "integrations:manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -65,8 +68,16 @@ const MATRIX: Record<MemberRole, readonly Permission[]> = {
     "members:manage-owners",
     ...MANAGE_TRAINING,
     ...ASSESS,
+    "integrations:manage",
   ],
-  admin: [...STAFF_COMMON, "org:update", "members:manage", ...MANAGE_TRAINING, ...ASSESS],
+  admin: [
+    ...STAFF_COMMON,
+    "org:update",
+    "members:manage",
+    ...MANAGE_TRAINING,
+    ...ASSESS,
+    "integrations:manage",
+  ],
   coordinator: [...STAFF_COMMON, ...MANAGE_TRAINING, ...ASSESS],
   assessor: [...STAFF_COMMON, ...ASSESS],
   // Training hours were removed (drizzle/0042, 0043): progress comes from course materials,

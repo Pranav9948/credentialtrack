@@ -337,6 +337,27 @@
       "when": 1797167671394,
       "tag": "0047_program_assessor",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797240428945,
+      "tag": "0048_integrations",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797240435352,
+      "tag": "0049_inbound_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797240437917,
+      "tag": "0050_api_idempotency",
+      "breakpoints": true
     }
   ]
 }
