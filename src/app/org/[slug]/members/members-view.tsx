@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { OrgNav } from "@/components/org-nav";
 import type { MemberRole } from "@/server/authz/permissions";
 import { MEMBER_ROLES } from "@/server/db/schema";
@@ -22,6 +23,7 @@ export function MembersView({
   canManage,
   canManageOwners,
   grantableRoles,
+  actingFor = [],
 }: {
   slug: string;
   name: string;
@@ -31,6 +33,8 @@ export function MembersView({
   canManage: boolean;
   canManageOwners: boolean;
   grantableRoles: readonly MemberRole[];
+  /** Stage 13.2: members who act for integrations (shown to owners/admins only). */
+  actingFor?: { userId: string; name: string; integrations: { id: string; name: string }[] }[];
 }) {
   const disabled = members.filter((m) => m.status === "disabled").length;
   return (
@@ -45,6 +49,37 @@ export function MembersView({
           {canManage && !canManageOwners && " Only owners can change or remove owners."}
         </p>
       </div>
+
+      {actingFor.length > 0 && (
+        <div
+          role="note"
+          className="rounded-control border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900 dark:border-sky-900 dark:bg-sky-950/60 dark:text-sky-200"
+        >
+          <p className="font-medium">Some members act for integrations</p>
+          <p className="mt-1">
+            Before removing them or changing their role below owner or admin, choose another acting
+            member for the integration.
+          </p>
+          <ul className="mt-2 flex flex-col gap-1">
+            {actingFor.map((member) => (
+              <li key={member.userId}>
+                {member.name}:{" "}
+                {member.integrations.map((integration, index) => (
+                  <span key={integration.id}>
+                    {index > 0 && ", "}
+                    <Link
+                      href={`/org/${slug}/settings/integrations/${integration.id}`}
+                      className="font-medium underline"
+                    >
+                      {integration.name}
+                    </Link>
+                  </span>
+                ))}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* At a glance: members per role (from the list below). */}
       <ul aria-label="Members by role" className="grid grid-cols-3 gap-2 sm:gap-3 lg:grid-cols-6">

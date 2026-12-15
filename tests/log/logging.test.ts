@@ -198,3 +198,49 @@ describe("request IDs", () => {
     },
   );
 });
+
+describe("Stage 13.2: integration secrets are redacted", () => {
+  const signingSecret = "whsec_" + "Ab3_".repeat(10) + "xyz";
+
+  it("signing secrets are removed from text, even short ones", () => {
+    expect(scrubString(`secret ${signingSecret} here`)).toBe(`secret ${REDACTED} here`);
+    expect(scrubString("whsec_shortish1")).toBe(REDACTED);
+  });
+
+  it("signature headers and KMS envelope fields are secret keys", () => {
+    for (const key of [
+      "x-ct-signature",
+      "signature",
+      "ciphertext",
+      "encryptedDataKey",
+      "encrypted_data_key",
+      "plaintext",
+      "clientSecret",
+    ]) {
+      expect(isSecretKey(key)).toBe(true);
+    }
+    // Identifiers stay visible (they are needed to investigate).
+    for (const key of ["integrationId", "taskId", "secretId", "apiClientId", "version"]) {
+      expect(isSecretKey(key)).toBe(key === "secretId");
+    }
+  });
+
+  it("a log line with integration secrets keeps none of them", async () => {
+    const { text } = await captureLogs(() =>
+      logger.info(
+        {
+          integrationId: "00000000-0000-4000-8000-000000000001",
+          headers: { "x-ct-signature": "t=1,v1=abc" },
+          sealed: { ciphertext: "AAAA", encryptedDataKey: "BBBB" },
+          note: `got ${signingSecret}`,
+        },
+        `issued ${signingSecret}`,
+      ),
+    );
+    expect(text).not.toContain(signingSecret);
+    expect(text).not.toContain("t=1,v1=abc");
+    expect(text).not.toContain("AAAA");
+    expect(text).not.toContain("BBBB");
+    expect(text).toContain("00000000-0000-4000-8000-000000000001");
+  });
+});

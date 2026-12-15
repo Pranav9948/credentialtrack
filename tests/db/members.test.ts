@@ -384,6 +384,38 @@ describe.skipIf(!hasTestDatabase)("members and invitations (app role, real datab
     });
   });
 
+  // ------------------------------------------- Stage 13: integration acting-member guard
+  describe("integration acting member", () => {
+    it("cannot be demoted or removed until reassigned, with its own message (not the last-owner one)", async () => {
+      const integrationId = randomUUID();
+      await q(
+        `INSERT INTO integrations (id, organization_id, public_id, name, acting_user_id, scopes,
+                                   allowed_event_types, created_by_user_id)
+         VALUES ($1, $2, $3, 'T56 HR', $4, '{members.read}', '{ping}', $4)`,
+        [integrationId, A.id, `int_${randomUUID().replace(/-/g, "").slice(0, 22)}`, U.admin.id],
+      );
+      try {
+        const ownerAccess = await accessFor("owner");
+        const adminMembership = await membershipId(A.id, U.admin.id);
+        const message =
+          "This member acts for an integration. Reassign the integration to another owner or admin first.";
+        await expect(
+          members.changeMemberRole(ownerAccess, adminMembership, "coordinator"),
+        ).rejects.toThrow(message);
+        await expect(members.removeMember(ownerAccess, adminMembership)).rejects.toThrow(message);
+        // Owner <-> admin keeps integrations:manage, so it stays allowed.
+        await members.changeMemberRole(ownerAccess, adminMembership, "owner");
+        await members.changeMemberRole(ownerAccess, adminMembership, "admin");
+        expect(
+          (await q("SELECT role, status FROM memberships WHERE id = $1", [adminMembership]))
+            .rows[0],
+        ).toEqual({ role: "admin", status: "active" });
+      } finally {
+        await q("DELETE FROM integrations WHERE id = $1", [integrationId]);
+      }
+    });
+  });
+
   // ------------------------------------------------------------------------ removing
   describe("removing members", () => {
     it("an admin removes a learner; they lose access immediately; audited", async () => {

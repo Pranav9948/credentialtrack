@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Avatar } from "@/components/avatar";
 import { RoleBadge } from "@/components/badges";
 import { OrgNav } from "@/components/org-nav";
@@ -71,6 +72,27 @@ export function SettingsView({
           </dl>
         </aside>
       </div>
+
+      {/* Stage 13.2: integrations (integrations:manage = owner/admin, the same people). */}
+      <section
+        aria-labelledby="integrations-link-title"
+        className="ui-card flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+      >
+        <div>
+          <h3 id="integrations-link-title" className="font-semibold text-[var(--ui-text)]">
+            Integrations
+          </h3>
+          <p className="mt-1 text-sm text-[var(--ui-text-muted)]">
+            Connect other systems with API credentials and webhook signing secrets.
+          </p>
+        </div>
+        <Link
+          href={`/org/${slug}/settings/integrations`}
+          className="ui-btn ui-btn-secondary self-start sm:self-auto"
+        >
+          Manage integrations
+        </Link>
+      </section>
     </div>
   );
 }

@@ -29,6 +29,25 @@ describe("member actions translate database refusals into safe messages", () => 
     );
   });
 
+  it.each([
+    ["changeMemberRole", () => changeMemberRole(ACCESS, MEMBERSHIP, "coordinator")],
+    ["removeMember", () => removeMember(ACCESS, MEMBERSHIP)],
+  ])("%s: integration acting-member guard (23514) -> its own message", async (_name, run) => {
+    vi.mocked(withDbContext).mockRejectedValue(
+      Object.assign(new Error("Failed query"), {
+        cause: {
+          code: "23514",
+          message: "This member acts for an integration: reassign the integration first",
+        },
+      }),
+    );
+    await expect(run()).rejects.toThrow(
+      new MemberActionError(
+        "This member acts for an integration. Reassign the integration to another owner or admin first.",
+      ),
+    );
+  });
+
   it("permission refusal (42501) -> friendly message", async () => {
     vi.mocked(withDbContext).mockRejectedValue(dbError("42501"));
     await expect(changeMemberRole(ACCESS, MEMBERSHIP, "admin")).rejects.toThrow(

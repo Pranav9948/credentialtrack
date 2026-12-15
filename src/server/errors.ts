@@ -300,6 +300,42 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
   "A revocation reason cannot contain line breaks or control characters":
     "The reason must be a single line of text.",
   "This certificate has already been revoked": "This certificate has already been revoked.",
+  // Stage 13: integrations (drizzle/0048_integrations.sql, 0049, 0051, 0053). Messages that contain a
+  // value (e.g. "Scope % is not allowed") are not listed: the service validates those first.
+  "This member acts for an integration: reassign the integration first":
+    "This member acts for an integration. Reassign the integration to another owner or admin first.",
+  "Scopes and event types are required": "Choose at least one scope and one event type.",
+  "Unknown event type": "Choose a supported event type.",
+  "enrollment.requested needs the enrollments.write scope":
+    "The enrollment.requested event needs the enrollments.write scope.",
+  "Archived integrations cannot be changed": "Archived integrations cannot be changed.",
+  "Only an active integration can be disabled": "Only an active integration can be disabled.",
+  "Only a disabled integration can be enabled": "Only a disabled integration can be enabled.",
+  "Archived integrations cannot be reassigned": "Archived integrations cannot be reassigned.",
+  "The new acting member must be an active Owner or Admin":
+    "The new acting member must be an active owner or admin.",
+  "Archived integrations cannot get new secrets": "Archived integrations cannot get new secrets.",
+  "Two signing secrets exist already: revoke one first":
+    "Two signing secrets exist already. Revoke one first.",
+  "Archived integrations cannot get API clients":
+    "Archived integrations cannot get API credentials.",
+  "Two API clients exist already: revoke one first":
+    "Two API credentials exist already. Revoke one first.",
+  "The integration is already archived": "The integration is already archived.",
+  "The credential reservation has expired": "This request took too long. Please try again.",
+  "That API client is in use": "That API credential is in use.",
+  "Only clean-up tasks that need attention can be retried":
+    "Only clean-up tasks that need attention can be retried.",
+  // 0053: API client-secret operations.
+  "Another secret change for this API client is in progress":
+    "Another secret change for this API credential is still in progress. Please wait for it to finish.",
+  "The secret list is out of date":
+    "The list of secrets changed in the meantime. Please reload the page and try again.",
+  "Two client secrets exist already: finish the rotation first":
+    "This credential already has two secrets. Finish the rotation first.",
+  "The last client secret cannot be deleted": "The last secret of a credential cannot be deleted.",
+  "Only secret changes that need attention can be retried":
+    "Only secret changes that need attention can be retried.",
 };
 
 /**

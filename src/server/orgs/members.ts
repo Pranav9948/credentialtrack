@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { OrgAccess } from "@/server/authz/org-access";
 import { hasPermission } from "@/server/authz/permissions";
 import { withDbContext } from "@/server/db/context";
-import { AppError, databaseErrorCode, type ErrorCode } from "@/server/errors";
+import { AppError, databaseError, databaseErrorCode, type ErrorCode } from "@/server/errors";
 import {
   MEMBER_ROLES,
   auditEvents,
@@ -282,14 +282,24 @@ async function loadTarget(
   return target;
 }
 
+/** Raised by app.memberships_integration_guard() (drizzle/0048_integrations.sql). */
+const ACTING_MEMBER_GUARD = "This member acts for an integration: reassign the integration first";
+
 /**
- * Membership-specific messages for database refusals. In this context a check violation is
- * always the last-owner rule (guard trigger); other errors go to the shared translator.
+ * Membership-specific messages for database refusals. A check violation is either the
+ * integration acting-member rule (Stage 13, recognized by its exact message) or the last-owner
+ * rule (guard trigger); other errors go to the shared translator.
  */
 function mapGuardError(error: unknown): never {
   if (error instanceof AppError) throw error;
-  const code = databaseErrorCode(error);
+  const db = databaseError(error);
+  const code = db?.code;
   if (code === "23514") {
+    if (db?.rawMessage === ACTING_MEMBER_GUARD) {
+      throw new MemberActionError(
+        "This member acts for an integration. Reassign the integration to another owner or admin first.",
+      );
+    }
     throw new MemberActionError("An organization must keep at least one active owner.");
   }
   if (code === "42501") {

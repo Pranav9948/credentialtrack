@@ -24,6 +24,11 @@ const SECRET_KEY_PARTS = [
   "privatekey",
   "credential",
   "session",
+  // Stage 13.2 integrations: webhook signatures and KMS envelope material.
+  "signature",
+  "ciphertext",
+  "datakey",
+  "plaintext",
 ];
 const EXACT_SECRET_KEYS = new Set(["state", "code_verifier", "pkcecodeverifier"]);
 const EMAIL_KEY = /email/i;
@@ -65,6 +70,8 @@ const PATTERNS: [RegExp, string | ((match: string, ...groups: string[]) => strin
   [/(\/api\/files\/local\/)[^\s?#"'/]+/g, "$1" + REDACTED],
   // Our session / sign-in flow cookies.
   [/\b((?:__Host-)?ct_(?:session|auth_flow)(?:\.\d)?=)[^;\s"']+/g, "$1" + REDACTED],
+  // Stage 13.2: webhook signing secrets, whatever their length.
+  [/\bwhsec_[A-Za-z0-9_-]{8,}/g, REDACTED],
   // Long secret-looking strings: 41+ hex/base64url characters (our client secret, session
   // secret and DB passwords are 48-64). No "/" so file paths in stack traces survive;
   // longer than the 40-character maximum of an organization URL.

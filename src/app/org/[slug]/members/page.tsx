@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { requireOrgPermission } from "@/server/authz/org-access";
 import { hasPermission } from "@/server/authz/permissions";
 import { MEMBER_ROLES } from "@/server/db/schema";
+import { actingIntegrationsByUser } from "@/server/integrations/admin";
 import { listMembers, listOpenInvitations } from "@/server/orgs/members";
 import { OrgPageSkeleton } from "../_training/org-skeleton";
 import { MembersView } from "./members-view";
@@ -26,10 +27,18 @@ async function Members({ params }: { params: Promise<{ slug: string }> }) {
   const canManageOwners = hasPermission(access.role, "members:manage-owners");
   const grantable = MEMBER_ROLES.filter((r) => canManageOwners || r !== "owner");
 
-  const [members, invitations] = await Promise.all([
+  // Stage 13.2: who acts for an integration (must be reassigned before being removed/demoted).
+  const canManageIntegrations = hasPermission(access.role, "integrations:manage");
+  const [members, invitations, acting] = await Promise.all([
     listMembers(access),
     canManage ? listOpenInvitations(access) : Promise.resolve([]),
+    canManageIntegrations
+      ? actingIntegrationsByUser(access)
+      : Promise.resolve<Awaited<ReturnType<typeof actingIntegrationsByUser>>>({}),
   ]);
+  const actingFor = members
+    .filter((m) => (acting[m.userId]?.length ?? 0) > 0)
+    .map((m) => ({ userId: m.userId, name: m.name, integrations: acting[m.userId] }));
 
   return (
     <MembersView
@@ -41,6 +50,7 @@ async function Members({ params }: { params: Promise<{ slug: string }> }) {
       canManage={canManage}
       canManageOwners={canManageOwners}
       grantableRoles={grantable}
+      actingFor={actingFor}
     />
   );
 }
