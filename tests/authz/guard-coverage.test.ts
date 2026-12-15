@@ -77,6 +77,13 @@ const ROUTE_ALLOW_LIST: Record<string, { reason: string; mustContain: string[] }
       "token that is issued only after an organization permission check.",
     mustContain: ["instanceof LocalFileStorage", "verifyUploadToken"],
   },
+  "src/app/api/integrations/local/webhooks/[publicId]/route.ts": {
+    reason:
+      "Stage 13.3 LOCAL webhook adapter only (404 unless not production + fake integrations " +
+      "driver + an ingest-role database URL); authenticated by the webhook's HMAC signature, " +
+      "checked by the ingest service before anything is stored.",
+    mustContain: ["getLocalIngestService", "if (!service) return json(404", "service.ingest("],
+  },
   "src/app/api/files/local/[token]/route.ts": {
     reason:
       "LOCAL storage driver only (404 otherwise); authorized by a signed, short-lived download " +
