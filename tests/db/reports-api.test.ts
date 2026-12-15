@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { TEST_DB, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireExpiryJobLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 12.4: the report API end to end - real route handlers, the apiRoute wrapper (signed
@@ -116,6 +116,14 @@ describe.skipIf(!hasTestDatabase)("report API (real database)", () => {
   }
   /** What the API should return: the loader's result as JSON (dates become strings). */
   const asJson = (v: unknown) => JSON.parse(JSON.stringify(v));
+
+  // This file commits certificates that the global expiry job (run by other test files) picks up.
+  // Without this lock the job and the clean-up below can deadlock: see certificate-documents.test.ts.
+  // Its own step: it only waits its turn. Held until the clean-up is done.
+  let releaseExpiryJobLock: (() => Promise<void>) | undefined;
+  beforeAll(async () => {
+    releaseExpiryJobLock = await acquireExpiryJobLock();
+  }, 120_000);
 
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_DB.app;
@@ -333,6 +341,7 @@ describe.skipIf(!hasTestDatabase)("report API (real database)", () => {
     await q("DELETE FROM users WHERE cognito_sub LIKE $1", [`t124-${run}-%`]);
     await admin.end();
     await client.closeDb();
+    await releaseExpiryJobLock?.();
   });
 
   // ================================================================== authorization

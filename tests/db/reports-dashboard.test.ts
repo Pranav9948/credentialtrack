@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Session } from "@/server/auth/session";
-import { TEST_DB, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireExpiryJobLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 12.3: the reporting dashboard's service (src/server/training/reports.ts) end to end
@@ -213,6 +213,14 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
       () => reports.getCertificateReport(a, d.certificates),
     ];
   };
+
+  // This file commits certificates that the global expiry job (run by other test files) picks up.
+  // Without this lock the job and the clean-up below can deadlock: see certificate-documents.test.ts.
+  // Its own step: it only waits its turn. Held until the clean-up is done.
+  let releaseExpiryJobLock: (() => Promise<void>) | undefined;
+  beforeAll(async () => {
+    releaseExpiryJobLock = await acquireExpiryJobLock();
+  }, 120_000);
 
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_DB.app;
@@ -433,6 +441,7 @@ describe.skipIf(!hasTestDatabase)("reporting dashboard (real database)", () => {
     await appPool.end();
     await admin.end();
     await client.closeDb();
+    await releaseExpiryJobLock?.();
   });
 
   // ================================================================== who may see what

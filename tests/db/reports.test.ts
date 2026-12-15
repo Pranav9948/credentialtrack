@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { TEST_DB, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireExpiryJobLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 12.2: report data functions (drizzle/0035_report_functions.sql) against the real
@@ -325,6 +325,14 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
     ["report_certificates", certsSql, (w, org) => certsArgs(w, { org })],
   ];
 
+  // This file commits certificates that the global expiry job (run by other test files) picks up.
+  // Without this lock the job and the clean-up below can deadlock: see certificate-documents.test.ts.
+  // Its own step: it only waits its turn. Held until the clean-up is done.
+  let releaseExpiryJobLock: (() => Promise<void>) | undefined;
+  beforeAll(async () => {
+    releaseExpiryJobLock = await acquireExpiryJobLock();
+  }, 120_000);
+
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_DB.app;
     asr = await import("@/server/training/assessment-requests");
@@ -641,6 +649,7 @@ describe.skipIf(!hasTestDatabase)("report data functions (real database)", () =>
     await appPool.end();
     await admin.end();
     await client.closeDb();
+    await releaseExpiryJobLock?.();
   });
 
   // ================================================================== function security

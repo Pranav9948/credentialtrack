@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { TEST_DB, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireExpiryJobLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 11.10: the certificate register, a certificate's staff detail/history and a learner's
@@ -221,6 +221,14 @@ describe.skipIf(!hasTestDatabase)("certificate register (real database)", () => 
     return d.toISOString().slice(0, 10);
   };
 
+  // This file commits certificates that the global expiry job (run by other test files) picks up.
+  // Without this lock the job and the clean-up below can deadlock: see certificate-documents.test.ts.
+  // Its own step: it only waits its turn. Held until the clean-up is done.
+  let releaseExpiryJobLock: (() => Promise<void>) | undefined;
+  beforeAll(async () => {
+    releaseExpiryJobLock = await acquireExpiryJobLock();
+  }, 120_000);
+
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_DB.app;
     reg = await import("@/server/training/certificate-register");
@@ -356,6 +364,7 @@ describe.skipIf(!hasTestDatabase)("certificate register (real database)", () => 
     await appPool.end();
     await admin.end();
     await client.closeDb();
+    await releaseExpiryJobLock?.();
   });
 
   // ---------------------------------------------------------------- structure and security

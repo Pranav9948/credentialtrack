@@ -342,9 +342,14 @@ describe.skipIf(!hasTestDatabase)(
       return out;
     }
 
+    // Its own step: this only waits its turn behind the other export-job test files. The real
+    // setup below keeps the default time limit.
+    beforeAll(async () => {
+      releaseLock = await acquireExportJobLock();
+    }, 120_000);
+
     beforeAll(async () => {
       process.env.DATABASE_URL = TEST_DB.app;
-      releaseLock = await acquireExportJobLock();
       routes = {
         certificates: await import("@/app/api/v1/orgs/[slug]/certificates/route"),
         certificate: await import("@/app/api/v1/orgs/[slug]/certificates/[certificateId]/route"),

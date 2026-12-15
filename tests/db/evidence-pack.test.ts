@@ -7,7 +7,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { pdfText } from "../pdf-text";
 import { readZip, type ZipEntry } from "../zip-entries";
-import { TEST_DB, acquireExportJobLock, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireExpiryJobLock, acquireExportJobLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 12.8: evidence packs end to end on the real database as the application role, with the
@@ -37,7 +37,8 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
   let certDocs: typeof import("@/server/training/certificate-documents");
   let admin: pg.Client;
   let workerPool: pg.Pool;
-  let releaseLock: () => Promise<void>;
+  let releaseLock: (() => Promise<void>) | undefined;
+  let releaseExpiryJobLock: (() => Promise<void>) | undefined;
   let dir: string;
   let local: InstanceType<typeof import("@/server/storage/local").LocalFileStorage>;
   let files: ReturnType<typeof import("@/server/exports/storage").exportFileStorage>;
@@ -278,8 +279,19 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
       client.release();
     }
   }
+  // Two locks, always in this order: export jobs first, then the expiry job. No file that holds the
+  // expiry-job lock ever waits for the export lock, so the two cannot block each other in a circle.
   beforeAll(async () => {
     releaseLock = await acquireExportJobLock();
+  }, 120_000);
+  // This file commits certificates that the global expiry job (run by other test files) picks up.
+  // Without this lock the job and the clean-up below can deadlock: see certificate-documents.test.ts.
+  // Its own step: it only waits its turn. Held until the clean-up is done.
+  beforeAll(async () => {
+    releaseExpiryJobLock = await acquireExpiryJobLock();
+  }, 120_000);
+
+  beforeAll(async () => {
     process.env.DATABASE_URL = TEST_DB.app;
     requests = await import("@/server/exports/requests");
     download = await import("@/server/exports/download");
@@ -434,7 +446,8 @@ describe.skipIf(!hasTestDatabase)("evidence packs (real database)", () => {
     await admin.end();
     await workerPool.end();
     await rm(dir, { recursive: true, force: true });
-    await releaseLock();
+    await releaseExpiryJobLock?.(); // reverse order
+    await releaseLock?.();
   });
 
   beforeEach(async () => {

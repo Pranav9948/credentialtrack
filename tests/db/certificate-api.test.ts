@@ -5,7 +5,7 @@ import path from "node:path";
 import { NextRequest } from "next/server";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { TEST_DB, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireExpiryJobLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 11.10: the certificate API end to end - real route handlers, the apiRoute wrapper, the
@@ -171,6 +171,14 @@ describe.skipIf(!hasTestDatabase)("certificate API (real database)", () => {
   let theirs: Awaited<ReturnType<typeof certificate>>; // learner2
   let otherOrg: Awaited<ReturnType<typeof certificate>>; // org B
 
+  // This file commits certificates that the global expiry job (run by other test files) picks up.
+  // Without this lock the job and the clean-up below can deadlock: see certificate-documents.test.ts.
+  // Its own step: it only waits its turn. Held until the clean-up is done.
+  let releaseExpiryJobLock: (() => Promise<void>) | undefined;
+  beforeAll(async () => {
+    releaseExpiryJobLock = await acquireExpiryJobLock();
+  }, 120_000);
+
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_DB.app;
     routes = {
@@ -238,6 +246,7 @@ describe.skipIf(!hasTestDatabase)("certificate API (real database)", () => {
     await admin.end();
     await client.closeDb();
     await rm(dir, { recursive: true, force: true });
+    await releaseExpiryJobLock?.();
   });
 
   /** Nothing secret in a response body. */

@@ -5,7 +5,7 @@ import path from "node:path";
 import { NextRequest } from "next/server";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { TEST_DB, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireExpiryJobLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 11.7: certificate documents, secure downloads and public verification
@@ -252,6 +252,16 @@ describe.skipIf(!hasTestDatabase)("certificate documents and verification (real 
   }
   const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
+  // This file commits expired certificates, which the global expiry job (run by two other test
+  // files) picks up. The job locks a certificate, then needs its organization row (foreign keys);
+  // the clean-up below locks the organization, then its certificates (cascade): a deadlock.
+  // Holding the expiry-job lock for the whole file keeps the two apart. Its own step: it only
+  // waits its turn; the real setup keeps the default time limit.
+  let releaseExpiryJobLock: (() => Promise<void>) | undefined;
+  beforeAll(async () => {
+    releaseExpiryJobLock = await acquireExpiryJobLock();
+  }, 120_000);
+
   beforeAll(async () => {
     process.env.DATABASE_URL = TEST_DB.app;
     req = await import("@/server/training/requirements");
@@ -332,6 +342,7 @@ describe.skipIf(!hasTestDatabase)("certificate documents and verification (real 
     await admin.end();
     await client.closeDb();
     await rm(dir, { recursive: true, force: true });
+    await releaseExpiryJobLock?.();
   });
 
   // ---------------------------------------------------------------- structure and security
