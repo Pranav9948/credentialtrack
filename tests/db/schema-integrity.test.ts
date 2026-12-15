@@ -61,6 +61,8 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "inbound_event_attempts",
       "inbound_events",
       "integration_api_clients",
+      "integration_api_secret_ops",
+      "integration_cognito_tasks",
       "integration_signing_secrets",
       "integrations",
       "invitations",
@@ -75,7 +77,7 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "report_exports",
       "users",
     ]);
-    expect(catalog.foreignKeys).toHaveLength(84);
+    expect(catalog.foreignKeys).toHaveLength(89);
     expect(catalog.indexes.length).toBeGreaterThanOrEqual(28);
   });
 
@@ -116,6 +118,8 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "inbound_event_attempts",
       "inbound_events",
       "integration_api_clients",
+      "integration_api_secret_ops",
+      "integration_cognito_tasks",
       "integration_signing_secrets",
       "integrations",
       "invitations",

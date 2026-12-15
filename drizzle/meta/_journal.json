@@ -358,6 +358,48 @@
       "when": 1797240437917,
       "tag": "0050_api_idempotency",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797264465205,
+      "tag": "0051_integration_cognito_tasks",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797265535573,
+      "tag": "0052_integration_api_client_list",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797268642850,
+      "tag": "0053_integration_api_secret_ops",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797272538322,
+      "tag": "0054_event_processor_lease",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797345559716,
+      "tag": "0055_event_replay_safety",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797347352683,
+      "tag": "0056_event_archive_recovery",
+      "breakpoints": true
     }
   ]
 }

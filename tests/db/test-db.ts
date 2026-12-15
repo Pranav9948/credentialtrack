@@ -26,6 +26,19 @@ export const TEST_DB = {
 export const hasTestDatabase = Boolean(TEST_DB.app && TEST_DB.admin && TEST_DB.migration);
 
 /**
+ * app.processor_claim_events works across EVERY organization (it claims any due event). Test
+ * files that call it hold this lock for the whole file, so a file that COMMITS events
+ * (event-processor.test.ts) never has them claimed by another file running in parallel. Same
+ * mechanism as acquireExpiryJobLock below; do not take it twice in one file.
+ */
+export async function acquireProcessorQueueLock(): Promise<() => Promise<void>> {
+  const client = new pg.Client({ connectionString: TEST_DB.admin });
+  await client.connect();
+  await client.query("SELECT pg_advisory_lock(hashtext('credentialtrack-test:processor-queue'))");
+  return () => client.end();
+}
+
+/**
  * The certificate expiry job (app.flag_certificate_expiry) works across EVERY organization.
  * Test files that run it - or that need it to flag, or not flag, a particular certificate - hold
  * this lock for the whole file (beforeAll -> afterAll), so they never overlap when Vitest runs

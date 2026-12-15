@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { INTEGRATION_ROLES, inTransaction, type Org, type Session } from "./integration-fixture";
-import { hasTestDatabase } from "./test-db";
+import { acquireProcessorQueueLock, hasTestDatabase } from "./test-db";
 
 /**
  * Test 22e: a real two-organization database test. Organizations A and B each have a full
@@ -24,6 +24,15 @@ async function twoOrgs(fn: (s: Session, a: Org, b: Org) => Promise<void>) {
 const ids = (rows: Record<string, unknown>[], key: string) => rows.map((r) => r[key]).sort();
 
 describe.skipIf(!hasTestDatabase)("22e cross-tenant isolation of integration functions", () => {
+  // This file claims events (processor_claim_events): see acquireProcessorQueueLock.
+  let releaseQueueLock: () => Promise<void>;
+  beforeAll(async () => {
+    releaseQueueLock = await acquireProcessorQueueLock();
+  }, 120_000);
+  afterAll(async () => {
+    await releaseQueueLock?.();
+  });
+
   it("list functions return only the calling integration's organization", async () => {
     await twoOrgs(async (s, a, b) => {
       for (const [org, other] of [
@@ -190,7 +199,7 @@ describe.skipIf(!hasTestDatabase)("22e cross-tenant isolation of integration fun
       // The claim result never carries the payload (it stays in PostgreSQL).
       expect(Object.keys(mine).sort()).toEqual(["claim_token", "event_id", "event_type"]);
       expect(
-        await s.refused(P_ROLE, "SELECT app.processor_handle_enrollment_requested($1, $2)", [
+        await s.refused(P_ROLE, "SELECT app.processor_process_event($1, $2)", [
           mine.event_id,
           mine.claim_token,
         ]),
@@ -204,7 +213,7 @@ describe.skipIf(!hasTestDatabase)("22e cross-tenant isolation of integration fun
       const theirs = claimed.find((c) => c.event_id === b.eventEnroll);
       expect(
         (
-          await s.refused(P_ROLE, "SELECT app.processor_complete_event($1, $2, '{}'::jsonb)", [
+          await s.refused(P_ROLE, "SELECT app.processor_process_event($1, $2)", [
             theirs.event_id,
             randomUUID(),
           ])

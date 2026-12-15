@@ -13,7 +13,7 @@ import {
   nullCall,
   type IntegrationRole,
 } from "./integration-fixture";
-import { TEST_DB, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireProcessorQueueLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 13.2: the three integration login roles (design 14.2; tests 22a-22d, 22f-22i).
@@ -35,13 +35,17 @@ const SCOPE_PERMISSION: Record<string, string> = {
 
 describe.skipIf(!hasTestDatabase)("Stage 13 integration roles", () => {
   let admin: pg.Client;
+  // This file claims events (processor_claim_events): see acquireProcessorQueueLock.
+  let releaseQueueLock: () => Promise<void>;
 
   beforeAll(async () => {
+    releaseQueueLock = await acquireProcessorQueueLock();
     admin = new pg.Client({ connectionString: TEST_DB.admin });
     await admin.connect();
-  });
+  }, 120_000);
   afterAll(async () => {
     await admin.end();
+    await releaseQueueLock?.();
   });
 
   /** Every non-extension function in schemas app and public `role` may execute. */
@@ -402,7 +406,7 @@ describe.skipIf(!hasTestDatabase)("Stage 13 integration roles", () => {
         expect(mine).toHaveLength(2);
         const enroll = mine.find((r) => r.event_id === a.eventEnroll)!;
         const ping = mine.find((r) => r.event_id === a.eventPing)!;
-        const handle = "SELECT app.processor_handle_enrollment_requested($1, $2) AS r";
+        const handle = "SELECT app.processor_process_event($1, $2) AS r";
 
         const wrong = await s.refused(P, handle, [enroll.event_id, randomUUID()]);
         expect(wrong).toEqual({ code: "42501", message: "claim_invalid" });
@@ -436,20 +440,11 @@ describe.skipIf(!hasTestDatabase)("Stage 13 integration roles", () => {
           "claim_invalid",
         );
 
-        const done = await s.as(
-          P,
-          "SELECT app.processor_complete_event($1, $2, '{}'::jsonb) AS r",
-          [ping.event_id, ping.claim_token],
+        const done = await s.as(P, handle, [ping.event_id, ping.claim_token]);
+        expect(done.rows[0].r).toEqual({ result: "pong" });
+        expect((await s.refused(P, handle, [ping.event_id, ping.claim_token])).message).toBe(
+          "claim_invalid",
         );
-        expect(done.rows[0].r).toBe("succeeded");
-        expect(
-          (
-            await s.refused(P, "SELECT app.processor_handle_ping($1, $2)", [
-              ping.event_id,
-              ping.claim_token,
-            ])
-          ).message,
-        ).toBe("claim_invalid");
       });
     });
 
@@ -702,17 +697,11 @@ describe.skipIf(!hasTestDatabase)("Stage 13 integration roles", () => {
         );
         expect(claimed).toHaveLength(1);
         const { event_id, claim_token } = claimed[0];
-        const handled = await s.as(
-          P,
-          "SELECT app.processor_handle_enrollment_requested($1, $2) AS r",
-          [event_id, claim_token],
-        );
-        expect(handled.rows[0].r).toMatchObject({ outcome: "created" });
-        await s.as(P, "SELECT app.processor_complete_event($1, $2, $3::jsonb)", [
+        const handled = await s.as(P, "SELECT app.processor_process_event($1, $2) AS r", [
           event_id,
           claim_token,
-          JSON.stringify(handled.rows[0].r),
         ]);
+        expect(handled.rows[0].r).toMatchObject({ outcome: "created" });
         const ev = await s.q(
           "SELECT status, attempts, completed_at IS NOT NULL AS done FROM inbound_events WHERE id=$1",
           [event_id],
@@ -724,7 +713,8 @@ describe.skipIf(!hasTestDatabase)("Stage 13 integration roles", () => {
         );
         expect(attempts.rows).toEqual([{ attempt_no: 1, outcome: "succeeded" }]);
 
-        // Transient failures: backoff 1 m, 5 m, 15 m, 1 h, 4 h, then dead letter after 6.
+        // Transient failures: backoff 1 m, 5 m, 15 m, 1 h, 4 h (each +-20 %, 0054), then dead
+        // letter after 6.
         const second = await s.as(I, record, [
           a.integration,
           a.secret,
@@ -733,7 +723,7 @@ describe.skipIf(!hasTestDatabase)("Stage 13 integration roles", () => {
           sha,
         ]);
         const id2 = second.rows[0].event_id;
-        const delays: string[] = [];
+        const delays: number[] = [];
         for (let n = 1; n <= 6; n++) {
           await s.q(
             "UPDATE inbound_events SET next_attempt_at = now() - interval '1 second' WHERE id=$1",
@@ -751,7 +741,7 @@ describe.skipIf(!hasTestDatabase)("Stage 13 integration roles", () => {
           if (n < 6) {
             expect(f.rows[0].event_status).toBe("retrying");
             const d = await s.q(
-              "SELECT (next_attempt_at - now())::text AS d FROM inbound_events WHERE id=$1",
+              "SELECT extract(epoch FROM next_attempt_at - clock_timestamp())::float8 AS d FROM inbound_events WHERE id=$1",
               [id2],
             );
             delays.push(d.rows[0].d);
@@ -759,7 +749,11 @@ describe.skipIf(!hasTestDatabase)("Stage 13 integration roles", () => {
             expect(f.rows[0]).toEqual({ event_status: "dead_lettered", next_attempt_at: null });
           }
         }
-        expect(delays).toEqual(["00:01:00", "00:05:00", "00:15:00", "01:00:00", "04:00:00"]);
+        const bases = [60, 300, 900, 3600, 14400];
+        delays.forEach((d, i) => {
+          expect(d, `delay ${i + 1}`).toBeGreaterThanOrEqual(bases[i] * 0.8 - 5);
+          expect(d, `delay ${i + 1}`).toBeLessThanOrEqual(bases[i] * 1.2);
+        });
         const dl = await s.q(
           "SELECT count(*)::int AS n FROM audit_events WHERE action='integration.event_dead_lettered' AND target_id=$1",
           [id2],
@@ -943,12 +937,14 @@ describe.skipIf(!hasTestDatabase)("Stage 13 integration roles", () => {
           { version: 2, status: "active", week: null },
         ]);
 
-        const client = "SELECT app.integration_api_client_add($1, $2, $3)";
-        await s.as(W, client, [a.id, id, `c1${id.slice(0, 8)}`], web);
-        await s.as(W, client, [a.id, id, `c2${id.slice(0, 8)}`], web);
-        expect((await s.refused(W, client, [a.id, id, `c3${id.slice(0, 8)}`], web)).code).toBe(
-          "23514",
-        );
+        // API clients only through reserve -> confirm (0051); at most two.
+        const reserve = "SELECT app.integration_api_client_reserve($1, $2) AS t";
+        const confirm = "SELECT app.integration_api_client_confirm($1, $2, $3, $4)";
+        for (const n of [1, 2]) {
+          const task = (await s.as(W, reserve, [a.id, id], web)).rows[0].t;
+          await s.as(W, confirm, [a.id, id, task, `c${n}${id.slice(0, 8)}`], web);
+        }
+        expect((await s.refused(W, reserve, [a.id, id], web)).code).toBe("23514");
 
         // The web role can read its integration but never the secret table.
         expect(

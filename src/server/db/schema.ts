@@ -2221,6 +2221,8 @@ export const inboundEvents = pgTable(
     }).onDelete("cascade"),
     // Covers the foreign key above; one integration's events, newest first.
     index("inbound_events_integration_idx").on(t.organizationId, t.integrationId, t.receivedAt),
+    // 0055: all events of an organization, newest first (the integration is optional there).
+    index("inbound_events_received_idx").on(t.organizationId, t.receivedAt, t.id),
     // Claiming due events; reclaiming expired leases.
     index("inbound_events_due_idx").on(t.status, t.nextAttemptAt),
     index("inbound_events_lease_idx").on(t.status, t.leaseExpiresAt),
@@ -2334,6 +2336,186 @@ export const apiIdempotencyKeys = pgTable(
     check(
       "api_idempotency_keys_response_body",
       sql`${t.responseBody} IS NULL OR pg_column_size(${t.responseBody}) <= 8192`,
+    ),
+  ],
+);
+
+/**
+ * Stage 13.2: durable Cognito clean-up records (drizzle/0051). The web app reserves a task
+ * BEFORE it creates a Cognito app client (named ct-<task id>) and a trigger adds one when an API
+ * client is revoked, so a Cognito client is never forgotten - not after a failed save, a failed
+ * delete or a restart. PostgreSQL alone decides which clients the API accepts; these tasks only
+ * tidy Cognito. No secret material is ever stored here.
+ */
+export const integrationCognitoTasks = pgTable(
+  "integration_cognito_tasks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    integrationId: uuid("integration_id").notNull(),
+    /** create: a reserved app client (ct-<id>); delete: a revoked client to remove. */
+    kind: text("kind").notNull(),
+    cognitoClientId: text("cognito_client_id"),
+    state: text("state").notNull().default("open"),
+    outcome: text("outcome"),
+    attempts: smallint("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    /** create only: the reservation can be confirmed until then. */
+    reserveExpiresAt: timestamp("reserve_expires_at", { withTimezone: true }),
+    lastErrorCode: text("last_error_code"),
+    leaseToken: uuid("lease_token"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    foreignKey({
+      name: "integration_cognito_tasks_integration_fk",
+      columns: [t.organizationId, t.integrationId],
+      foreignColumns: [integrations.organizationId, integrations.id],
+    }).onDelete("cascade"),
+    // Covers the foreign key above; the tasks of one integration.
+    index("integration_cognito_tasks_integration_idx").on(t.organizationId, t.integrationId),
+    index("integration_cognito_tasks_created_by_idx").on(t.createdByUserId),
+    // Due tasks of one organization (the web runner) and overall (the 13.8 worker).
+    index("integration_cognito_tasks_due_idx")
+      .on(t.nextAttemptAt)
+      .where(sql`${t.state} = 'open'`),
+    // At most one unfinished delete task per Cognito client.
+    uniqueIndex("integration_cognito_tasks_open_delete_key")
+      .on(t.cognitoClientId)
+      .where(sql`${t.kind} = 'delete' AND ${t.state} <> 'done'`),
+    check("integration_cognito_tasks_kind", sql`${t.kind} IN ('create', 'delete')`),
+    check(
+      "integration_cognito_tasks_state",
+      sql`${t.state} IN ('open', 'done', 'needs_attention')`,
+    ),
+    check(
+      "integration_cognito_tasks_client_id_format",
+      sql`${t.cognitoClientId} IS NULL OR ${t.cognitoClientId} ~ '^[A-Za-z0-9_+]{1,128}$'`,
+    ),
+    check(
+      "integration_cognito_tasks_kind_fields",
+      sql`(${t.kind} = 'delete' AND ${t.cognitoClientId} IS NOT NULL AND ${t.reserveExpiresAt} IS NULL)
+       OR (${t.kind} = 'create' AND ${t.reserveExpiresAt} IS NOT NULL)`,
+    ),
+    check("integration_cognito_tasks_attempts", sql`${t.attempts} BETWEEN 0 AND 10`),
+    check(
+      "integration_cognito_tasks_lease",
+      sql`(${t.leaseToken} IS NULL) = (${t.leaseExpiresAt} IS NULL)`,
+    ),
+    check(
+      "integration_cognito_tasks_lifecycle",
+      sql`(${t.state} = 'done' AND ${t.completedAt} IS NOT NULL AND ${t.leaseToken} IS NULL
+            AND ${t.outcome} IN ('confirmed', 'not_created', 'deleted', 'already_gone'))
+       OR (${t.state} <> 'done' AND ${t.completedAt} IS NULL AND ${t.outcome} IS NULL)`,
+    ),
+    check(
+      "integration_cognito_tasks_error_code",
+      sql`${t.lastErrorCode} IS NULL OR ${t.lastErrorCode} ~ '^[a-z][a-z0-9_]{0,63}$'`,
+    ),
+  ],
+);
+
+/**
+ * Stage 13.2 follow-up (0053): every Cognito client-SECRET change (rotation add / delete) is
+ * recorded here BEFORE Cognito is called and finished afterwards; a recovery runner completes
+ * or reverts what a request could not. Only Cognito secret IDs are stored, never values.
+ * No grant for the web app: SECURITY DEFINER functions only (design: rotation-recovery 5.3).
+ */
+export const integrationApiSecretOps = pgTable(
+  "integration_api_secret_ops",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    integrationId: uuid("integration_id").notNull(),
+    apiClientId: uuid("api_client_id").notNull(),
+    cognitoClientId: text("cognito_client_id").notNull(),
+    /** add: a second secret (rotation); delete: remove one secret (finish rotation). */
+    kind: text("kind").notNull(),
+    state: text("state").notNull().default("pending"),
+    outcome: text("outcome"),
+    /** The secret IDs that existed when the operation began (1-2). */
+    knownSecretIds: text("known_secret_ids").array().notNull(),
+    /** delete: the secret to delete; add: the new secret once recorded (outcome added). */
+    secretId: text("secret_id"),
+    attempts: smallint("attempts").notNull().default(1),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    lastErrorCode: text("last_error_code"),
+    leaseToken: uuid("lease_token"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    requestedByUserId: uuid("requested_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    foreignKey({
+      name: "integration_api_secret_ops_integration_fk",
+      columns: [t.organizationId, t.integrationId],
+      foreignColumns: [integrations.organizationId, integrations.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "integration_api_secret_ops_api_client_fk",
+      columns: [t.apiClientId],
+      foreignColumns: [integrationApiClients.id],
+    }).onDelete("cascade"),
+    // Covers the foreign key above; the operations of one integration.
+    index("integration_api_secret_ops_integration_idx").on(t.organizationId, t.integrationId),
+    // Covers the api_client_id foreign key; the recorded secrets of one client.
+    index("integration_api_secret_ops_api_client_idx").on(t.apiClientId),
+    index("integration_api_secret_ops_requested_by_idx").on(t.requestedByUserId),
+    index("integration_api_secret_ops_due_idx")
+      .on(t.nextAttemptAt)
+      .where(sql`${t.state} = 'pending'`),
+    // At most one unfinished secret change per API client (no concurrent rotations).
+    uniqueIndex("integration_api_secret_ops_open_key")
+      .on(t.apiClientId)
+      .where(sql`${t.state} <> 'done'`),
+    check("integration_api_secret_ops_kind", sql`${t.kind} IN ('add', 'delete')`),
+    check(
+      "integration_api_secret_ops_state",
+      sql`${t.state} IN ('pending', 'needs_attention', 'done')`,
+    ),
+    check(
+      "integration_api_secret_ops_client_id_format",
+      sql`${t.cognitoClientId} ~ '^[A-Za-z0-9_+]{1,128}$'`,
+    ),
+    check(
+      "integration_api_secret_ops_known_ids",
+      sql`cardinality(${t.knownSecretIds}) BETWEEN 1 AND 2
+       AND array_to_string(${t.knownSecretIds}, ',', '') ~ CASE cardinality(${t.knownSecretIds}) WHEN 1 THEN '^[A-Za-z0-9_+=:.-]{1,128}$' ELSE '^[A-Za-z0-9_+=:.-]{1,128},[A-Za-z0-9_+=:.-]{1,128}$' END`,
+    ),
+    check(
+      "integration_api_secret_ops_secret_id_format",
+      sql`${t.secretId} IS NULL OR ${t.secretId} ~ '^[A-Za-z0-9_+=:.-]{1,128}$'`,
+    ),
+    check(
+      "integration_api_secret_ops_kind_fields",
+      sql`(${t.kind} = 'delete' AND ${t.secretId} IS NOT NULL)
+       OR (${t.kind} = 'add' AND (${t.secretId} IS NULL) = (${t.outcome} IS DISTINCT FROM 'added'))`,
+    ),
+    check("integration_api_secret_ops_attempts", sql`${t.attempts} BETWEEN 0 AND 10`),
+    check(
+      "integration_api_secret_ops_lease",
+      sql`(${t.leaseToken} IS NULL) = (${t.leaseExpiresAt} IS NULL)
+       AND (${t.leaseToken} IS NULL OR ${t.state} = 'pending')`,
+    ),
+    check(
+      "integration_api_secret_ops_lifecycle",
+      sql`(${t.state} = 'done' AND ${t.completedAt} IS NOT NULL
+            AND ((${t.kind} = 'add' AND ${t.outcome} IN ('added', 'reverted', 'client_revoked'))
+              OR (${t.kind} = 'delete'
+                  AND ${t.outcome} IN ('deleted', 'already_gone', 'not_deleted', 'client_revoked'))))
+       OR (${t.state} <> 'done' AND ${t.completedAt} IS NULL AND ${t.outcome} IS NULL)`,
+    ),
+    check(
+      "integration_api_secret_ops_error_code",
+      sql`${t.lastErrorCode} IS NULL OR ${t.lastErrorCode} ~ '^[a-z][a-z0-9_]{0,63}$'`,
     ),
   ],
 );

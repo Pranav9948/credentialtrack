@@ -25,10 +25,9 @@ export const ALLOW_LISTS: Record<IntegrationRole, string[]> = {
   ],
   credentialtrack_integration_processor: [
     "app.processor_claim_events(integer)",
-    "app.processor_complete_event(uuid,uuid,jsonb)",
     "app.processor_fail_event(uuid,uuid,text,boolean)",
-    "app.processor_handle_enrollment_requested(uuid,uuid)",
-    "app.processor_handle_ping(uuid,uuid)",
+    // 0054: handler + completion in one call (replaces handle_ping/_enrollment, complete).
+    "app.processor_process_event(uuid,uuid)",
     "app.processor_retention_cleanup()",
   ],
   credentialtrack_integration_api: [
@@ -51,8 +50,14 @@ export const ALLOW_LISTS: Record<IntegrationRole, string[]> = {
 export const INTERNAL_FUNCTIONS = [
   "app.api_context(text)",
   "app.integration_admin_check(uuid)",
+  // 0051: no longer executable by the web app (reserve -> confirm instead).
+  "app.integration_api_client_add(uuid,uuid,text)",
+  "app.integration_api_clients_cognito_cleanup()",
+  // 0053: secret IDs recorded by completed adds (used by begin and claim only).
+  "app.integration_api_secret_recorded_ids(uuid)",
   "app.integration_check_config(member_role,text[],text[])",
-  "app.integration_enroll_core(uuid,uuid,uuid,uuid,uuid,text)",
+  // 0054: + p_event_id (recorded in the webhook enrollment audit entry).
+  "app.integration_enroll_core(uuid,uuid,uuid,uuid,uuid,text,uuid)",
   "app.integration_guard(uuid,text,text)",
   "app.integration_lock_for_admin(uuid,uuid)",
   "app.integration_new_public_id()",
@@ -60,20 +65,38 @@ export const INTERNAL_FUNCTIONS = [
   "app.integration_scope_roles(text)",
   "app.memberships_integration_guard()",
   "app.processor_claimed_event(uuid,uuid)",
+  // 0054: the handlers, called only by processor_process_event with the locked row.
+  "app.processor_run_enrollment(inbound_events)",
+  "app.processor_run_ping(inbound_events)",
 ];
 
 /** Web-only integration admin functions (credentialtrack_app only). */
 export const WEB_ADMIN_FUNCTIONS = [
   "app.integration_admin_replay(uuid,uuid)",
-  "app.integration_api_client_add(uuid,uuid,text)",
+  "app.integration_api_client_abandon(uuid,uuid,uuid,text)",
+  "app.integration_api_client_confirm(uuid,uuid,uuid,text)",
+  "app.integration_api_client_list(uuid,uuid)",
+  "app.integration_api_client_reserve(uuid,uuid)",
   "app.integration_api_client_revoke(uuid,uuid,text)",
+  "app.integration_api_secret_op_begin(uuid,uuid,text,text,text[],text)",
+  "app.integration_api_secret_op_fail(uuid,uuid,uuid,text)",
+  "app.integration_api_secret_op_finish(uuid,uuid,uuid,text,text,boolean)",
+  "app.integration_api_secret_op_list(uuid,uuid)",
+  "app.integration_api_secret_op_retry(uuid,uuid)",
+  "app.integration_api_secret_ops_claim(uuid,integer)",
   "app.integration_archive(uuid,uuid)",
+  "app.integration_cognito_task_complete(uuid,uuid,uuid,text)",
+  "app.integration_cognito_task_fail(uuid,uuid,uuid,text)",
+  "app.integration_cognito_task_list(uuid,uuid)",
+  "app.integration_cognito_task_retry(uuid,uuid)",
+  "app.integration_cognito_tasks_claim(uuid,integer)",
   "app.integration_create(uuid,text,text[],text[])",
   "app.integration_disable(uuid,uuid)",
   "app.integration_enable(uuid,uuid)",
   "app.integration_reassign(uuid,uuid,uuid)",
   "app.integration_secret_add(uuid,uuid,uuid,text,bytea,bytea,bytea,bytea)",
   "app.integration_secret_revoke(uuid,uuid,uuid)",
+  "app.integration_signing_secret_list(uuid,uuid)",
   "app.integration_update(uuid,uuid,text,text[],text[])",
 ];
 
