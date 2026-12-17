@@ -1929,14 +1929,17 @@ export const assessmentRequestQuestions = pgTable(
 );
 
 // ------------------------------------------------------------------------ notifications
-// In-app notifications (bell in the top bar). Only the trusted assessment functions create
-// them. A user reads and marks as read only their OWN notifications of the current organization.
+// In-app notifications (bell in the top bar). Only the trusted assessment functions and the
+// reminder job (app.create_due_reminders, drizzle/0058) create them. A user reads and marks as read only their OWN notifications of the current organization.
 
 export const NOTIFICATION_KINDS = [
   "assessment_requested",
   "assessment_questions_sent",
   "assessment_submitted",
   "assessment_marked",
+  // Stage 15: reminders. Not to be USED inside migration 0058 itself (new enum values).
+  "certificate_expiry",
+  "cohort_ending",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 export const notificationKind = pgEnum("notification_kind", NOTIFICATION_KINDS);
@@ -1951,6 +1954,14 @@ export const notifications = pgTable(
     /** One line, written by the database, e.g. "Asha Patel asked for an assessment". */
     title: text("title").notNull(),
     assessmentRequestId: uuid("assessment_request_id"),
+    /** What a reminder is about (Stage 15): a certificate or a cohort, never both. */
+    certificateId: uuid("certificate_id"),
+    cohortId: uuid("cohort_id"),
+    /**
+     * Only for reminders: what makes one unique for its user, e.g. "certificate:<id>:30" or
+     * "cohort:<id>:2026-12-31". Ids and dates only.
+     */
+    reminderKey: text("reminder_key"),
     readAt: timestamp("read_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
@@ -1966,11 +1977,36 @@ export const notifications = pgTable(
       columns: [t.organizationId, t.assessmentRequestId],
       foreignColumns: [assessmentRequests.organizationId, assessmentRequests.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "notifications_certificate_fk",
+      columns: [t.organizationId, t.certificateId],
+      foreignColumns: [certificates.organizationId, certificates.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "notifications_cohort_fk",
+      columns: [t.organizationId, t.cohortId],
+      foreignColumns: [cohorts.organizationId, cohorts.id],
+    }).onDelete("cascade"),
+    // The final protection against a second copy of the same reminder.
+    uniqueIndex("notifications_reminder_key")
+      .on(t.organizationId, t.userId, t.reminderKey)
+      .where(sql`${t.reminderKey} IS NOT NULL`),
+    // Cover the two foreign keys above.
+    index("notifications_certificate_idx").on(t.organizationId, t.certificateId),
+    index("notifications_cohort_idx").on(t.organizationId, t.cohortId),
     // Covers notifications_member_fk; the user's list, newest first.
     index("notifications_user_idx").on(t.organizationId, t.userId, t.createdAt),
     // Covers notifications_request_fk.
     index("notifications_request_idx").on(t.organizationId, t.assessmentRequestId),
     check("notifications_title_length", sql`char_length(${t.title}) BETWEEN 1 AND 300`),
+    // A reminder has a key and exactly one subject; every other notification has neither.
+    check(
+      "notifications_reminder",
+      sql`(${t.reminderKey} IS NULL AND ${t.certificateId} IS NULL AND ${t.cohortId} IS NULL)
+       OR (${t.reminderKey} IS NOT NULL AND char_length(${t.reminderKey}) BETWEEN 1 AND 100
+           AND ${t.assessmentRequestId} IS NULL
+           AND num_nonnulls(${t.certificateId}, ${t.cohortId}) = 1)`,
+    ),
   ],
 );
 

@@ -407,6 +407,13 @@
       "when": 1797352068109,
       "tag": "0057_event_list_policy",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797520907465,
+      "tag": "0058_reminders",
+      "breakpoints": true
     }
   ]
 }

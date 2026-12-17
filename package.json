@@ -27,6 +27,7 @@
     "admin:revoke": "node scripts/db/grant-admin.mts --revoke",
     "exports:worker": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --no-warnings --import ./scripts/lib/register-src-hooks.mjs scripts/exports/report-export-worker.mts",
     "integrations:processor": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --no-warnings --import ./scripts/lib/register-src-hooks.mjs scripts/integrations/event-processor.mts",
+    "reminders": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --no-warnings --import ./scripts/lib/register-src-hooks.mjs scripts/reminders/run.mts",
     "docker:dev": "docker compose --env-file .env.db up --build"
   },
   "dependencies": {

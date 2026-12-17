@@ -14,7 +14,7 @@ export const metadata = { title: "Notifications" };
 
 /**
  * Stage 13: the caller's OWN notifications in this organization (newest 100). Opening one
- * goes to the assessment; "Mark all as read" clears the bell.
+ * goes to the assessment, or for a reminder (Stage 15) to their certificates or training; "Mark all as read" clears the bell.
  */
 export default function NotificationsPage({ params }: PageProps<"/org/[slug]/notifications">) {
   return (
@@ -60,7 +60,8 @@ async function Notifications({ params }: { params: Promise<{ slug: string }> }) 
       <Panel id="notifications" title="Latest" count={list.length}>
         {list.length === 0 ? (
           <EmptyState icon="notifications" title="No notifications yet">
-            You will be notified here about assessments.
+            You will be notified here about assessments, expiring certificates and cohorts that end
+            soon.
           </EmptyState>
         ) : (
           <ul className="divide-y divide-[var(--ui-border)]">

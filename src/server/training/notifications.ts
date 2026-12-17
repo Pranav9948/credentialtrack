@@ -6,7 +6,7 @@ import { dbContext, idParam, type OrgActor } from "./common";
 
 /**
  * In-app notifications (Stage 13). Created only by the trusted assessment functions
- * (drizzle/0046). RLS: a user reads only their OWN notifications of the current organization;
+ * (drizzle/0046) and the reminder job (Stage 15, drizzle/0058). RLS: a user reads only their OWN notifications of the current organization;
  * marking as read goes through app.notifications_mark_read (own rows only).
  */
 
@@ -19,8 +19,13 @@ export interface AppNotification {
   createdAt: Date;
 }
 
-/** Where a notification leads: learners to their assessment, staff to the request. */
+/**
+ * Where a notification leads: learners to their assessment, staff to the request; reminders to the
+ * learner's certificates or training.
+ */
 export function notificationHref(slug: string, n: Pick<AppNotification, "kind" | "requestId">) {
+  if (n.kind === "certificate_expiry") return `/org/${slug}/my-certificates`;
+  if (n.kind === "cohort_ending") return `/org/${slug}/my-training`;
   if (!n.requestId) return `/org/${slug}/notifications`;
   return n.kind === "assessment_questions_sent" || n.kind === "assessment_marked"
     ? `/org/${slug}/my-assessments/${n.requestId}`
