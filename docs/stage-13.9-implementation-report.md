@@ -1,18 +1,19 @@
 # Stage 13.9 – Final integration check: report
 
-Finished on this computer on 2026-12-17. Not committed, not deployed.
+Finished on this computer on 2026-12-17. **Committed locally as `9896c78`. Not pushed to GitHub yet.** The verification on AWS and the deployment are
+still pending.
 
 > [!IMPORTANT]
 > **Stage 13 is complete for local development. It is not ready for production.** Nothing of it has run on AWS yet.
 
 ## 1. Status
 
-| Level                        | State            | What it covers                                                                                                                                                |
-| ---------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Verified locally**         | ✅               | Everything in Sections 2 to 5. AWS services are replaced by stand-ins                                                                                         |
-| **Verified by CI (GitHub)**  | ✅ for `ee34c9c` | Stages 13.1 to 13.8: all tests, migrations on an empty database, production build, infrastructure, Docker images. **Not** the 13.9 files: they are not pushed |
-| **Verification on AWS**      | ⬜ open          | Section 7                                                                                                                                                     |
-| **Deployment to production** | ⬜ open          | Section 8. Every step needs its own approval                                                                                                                  |
+| Level                        | State            | What it covers                                                                                                                                                            |
+| ---------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Verified locally**         | ✅               | Everything in Sections 2 to 5. AWS services are replaced by stand-ins                                                                                                     |
+| **Verified by CI (GitHub)**  | ✅ for `ee34c9c` | Stages 13.1 to 13.8: all tests, migrations on an empty database, production build, infrastructure, Docker images. **Not** the 13.9 commit `9896c78`: it is not pushed yet |
+| **Verification on AWS**      | ⬜ open          | Section 7                                                                                                                                                                 |
+| **Deployment to production** | ⬜ open          | Section 8. Every step needs its own approval                                                                                                                              |
 
 ## 2. A fault found and corrected
 

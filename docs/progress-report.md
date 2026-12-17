@@ -4,17 +4,17 @@ Updated after every stage or larger step. Plan and details: [plan to 20 December
 
 ## Status on Thursday, 2026-12-17
 
-| Stage                                | Status                                                                                                       | Build time left |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------ | --------------- |
-| 1 to 12, 13.1 to 13.5                | ✅ Done, pushed to GitHub                                                                                    | –               |
-| 13.6 Event page, replay, clean-up    | ✅ Done                                                                                                      | –               |
-| 13.7 External API                    | ✅ **Complete and approved**                                                                                 | –               |
-| 13.8 Infrastructure code             | ✅ Code written, checked offline and pushed ([report](stage-13.8-implementation-report.md)). Not deployed    | –               |
-| 13.9 Final integration check         | ✅ Local part done ([report](stage-13.9-implementation-report.md)). Not committed. ☁️ Checks on AWS are open | –               |
-| 14 AI assistant                      | 📋 Waits for D3 ([decision paper](stage-14-15-decisions.md), [preparation](stage-14-16-preparation.md))      | 1.5 hours       |
-| 15 Reminders                         | ✅ Built and tested locally ([report](stage-15-implementation-report.md)). Not committed, not deployed       | –               |
-| 16 Security and production readiness | 📋 Prepared ([facts and proposals](stage-14-16-preparation.md))                                              | 2 hours         |
-| Deployment on AWS                    | ⬜ Not started. Every step has its own approval                                                              | not estimated   |
+| Stage                                | Status                                                                                                                                                           | Build time left |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| 1 to 12, 13.1 to 13.5                | ✅ Done, pushed to GitHub                                                                                                                                        | –               |
+| 13.6 Event page, replay, clean-up    | ✅ Done                                                                                                                                                          | –               |
+| 13.7 External API                    | ✅ **Complete and approved**                                                                                                                                     | –               |
+| 13.8 Infrastructure code             | ✅ Code written, checked offline and pushed ([report](stage-13.8-implementation-report.md)). Not deployed                                                        | –               |
+| 13.9 Final integration check         | ✅ Local part done ([report](stage-13.9-implementation-report.md)), committed locally (`9896c78`), not pushed yet. ☁️ Verification on AWS and deployment pending | –               |
+| 14 AI assistant                      | 📋 Waits for D3 ([decision paper](stage-14-15-decisions.md), [preparation](stage-14-16-preparation.md))                                                          | 1.5 hours       |
+| 15 Reminders                         | ✅ Built and tested locally ([report](stage-15-implementation-report.md)). Not committed, not deployed                                                           | –               |
+| 16 Security and production readiness | 📋 Prepared ([facts and proposals](stage-14-16-preparation.md))                                                                                                  | 2 hours         |
+| Deployment on AWS                    | ⬜ Not started. Every step has its own approval                                                                                                                  | not estimated   |
 
 The [checklists for 13.9 to 16](stage-13.9-to-16-checklists.md) are ready.
 
@@ -40,7 +40,7 @@ Build time is Claude's own working time. Approvals, manual tests and AWS waiting
 
 | Decision                                                               | Recommendation                         | Blocks                |
 | ---------------------------------------------------------------------- | -------------------------------------- | --------------------- |
-| Commit and push Stage 13.9 (and separately Stage 15)                   | Yes, after your review                 | Safety, GitHub checks |
+| Push Stage 13.9 (`9896c78`). Commit Stage 15 separately                | Yes, after your review                 | Safety, GitHub checks |
 | Hosting documents: review the versions without account and network ids | They are ready to read                 | Committing them       |
 | D3: search method, migration and two packages for the assistant        | Full-text search; packages shown first | 14                    |
 | D5: ask AWS for SES email and Bedrock access (account owner)           | Today: the answers take time           | Real emails, real AI  |
@@ -52,7 +52,7 @@ Build time is Claude's own working time. Approvals, manual tests and AWS waiting
 
 | Risk                                                                                                                                   | Level  | What helps                                                                        |
 | -------------------------------------------------------------------------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------- |
-| Stage 15 and the 13.9 work exist only on one computer                                                                                  | Medium | Commit and push approval                                                          |
+| Stage 15 (not committed) and the 13.9 commit exist only on one computer                                                                | Medium | Push approval, then a commit of Stage 15                                          |
 | The Lambda limit of the AWS account must be at least 112. New accounts can start with 10                                               | High   | Check it first (read-only), then request a higher limit: free, but AWS needs time |
 | Decisions arrive late                                                                                                                  | High   | D3 until Friday                                                                   |
 | Live on AWS by the 20th                                                                                                                | High   | Aim for "code complete" first; deployment step by step                            |

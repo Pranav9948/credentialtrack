@@ -1,6 +1,6 @@
 # Checklists for Stages 13.9 to 16
 
-Written 2026-12-17, updated the same day. Stage 15 is built. The local part of 13.9 is done ([report](stage-13.9-implementation-report.md)); its AWS part is open. There is no code of 14 and 16 yet ([preparation](stage-14-16-preparation.md)). Scope and reasons are in the
+Written 2026-12-17, updated the same day. Stage 15 is built. The local part of 13.9 is done ([report](stage-13.9-implementation-report.md)); it is committed locally (`9896c78`) and not pushed yet. Its AWS part is open. There is no code of 14 and 16 yet ([preparation](stage-14-16-preparation.md)). Scope and reasons are in the
 [plan to 20 December](accelerated-plan-to-2026-12-20.md), decisions D1 to D7 in its Section 5.
 
 🔒 = needs an approval first. ☁️ = only possible on real AWS.
@@ -22,7 +22,8 @@ Written 2026-12-17, updated the same day. Stage 15 is built. The local part of 1
       client, database not reachable
 - [x] Compare the [integrator guide](integrator-guide.md) with the real answers: 47 checks, every status code of the guide except 500. Guide corrected
 - [x] Update the design and the progress report; final [report](stage-13.9-implementation-report.md)
-- [ ] 🔒 Commit and push the 13.9 files, then the GitHub checks
+- [x] Local commit of the 13.9 files: `9896c78`
+- [ ] 🔒 Push it to GitHub, then the GitHub checks
 
 ### On AWS ☁️ 🔒
 
