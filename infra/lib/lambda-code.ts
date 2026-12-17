@@ -33,6 +33,8 @@ export interface AppFunctionProps {
   /** Lambda's own retries of an asynchronous invocation (0-2). */
   retryAttempts: number;
   maxEventAge?: Duration;
+  /** Most copies running at once. Unset: no limit of its own. */
+  reservedConcurrentExecutions?: number;
 }
 
 export function appFunction(
@@ -55,6 +57,7 @@ export function appFunction(
     allowPublicSubnet: false,
     retryAttempts: props.retryAttempts,
     maxEventAge: props.maxEventAge,
+    reservedConcurrentExecutions: props.reservedConcurrentExecutions,
   };
   if (mode === "stub") {
     return new lambda.Function(scope, id, {

@@ -12,6 +12,31 @@ export interface Queryable {
   ): Promise<{ rows: R[] }>;
 }
 
+export const INGEST_ROLE = "credentialtrack_integration_ingest";
+
+/** Wraps a pool so the first query proves we are connected as the ingest role. */
+export function ingestRoleGuard(db: Queryable): Queryable {
+  let checked: Promise<void> | undefined;
+  const check = () =>
+    (checked ??= db
+      .query<{ role: string }>("SELECT current_user AS role")
+      .then(({ rows }) => {
+        if (rows[0]?.role !== INGEST_ROLE) {
+          throw new Error("The ingest connection must use the ingest database role");
+        }
+      })
+      .catch((error: unknown) => {
+        checked = undefined;
+        throw error;
+      }));
+  return {
+    async query(text, params) {
+      await check();
+      return db.query(text, params);
+    },
+  };
+}
+
 export interface ResolvedIntegration {
   integrationId: string;
   organizationId: string;

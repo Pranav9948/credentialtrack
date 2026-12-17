@@ -5,7 +5,7 @@ import { resolveIntegrations } from "../config";
 import { resolveEdge, type EdgeSettings } from "../edge/config";
 import { FakeKms } from "../kms-fake";
 import { createIngestService, type IngestService } from "./ingest";
-import { createPgIngestStore, type Queryable } from "./store";
+import { INGEST_ROLE, createPgIngestStore, ingestRoleGuard, type Queryable } from "./store";
 
 /**
  * LOCAL webhook adapter (Stage 13.3): lets a developer send signed webhooks to
@@ -22,7 +22,7 @@ import { createPgIngestStore, type Queryable } from "./store";
  * The connection is checked on first use: any other database role is refused, so the web app's
  * own role is never used for ingestion (role separation, design 14.2).
  */
-export const INGEST_ROLE = "credentialtrack_integration_ingest";
+export { INGEST_ROLE, ingestRoleGuard };
 
 type Env = Record<string, string | undefined>;
 
@@ -45,29 +45,6 @@ export function localIngestSettings(
     databaseUrl,
     fakeKey: env.INTEGRATIONS_FAKE_KMS_KEY ?? "",
     edge: edge.settings,
-  };
-}
-
-/** Wraps a pool so the first query proves we are connected as the ingest role. */
-export function ingestRoleGuard(db: Queryable): Queryable {
-  let checked: Promise<void> | undefined;
-  const check = () =>
-    (checked ??= db
-      .query<{ role: string }>("SELECT current_user AS role")
-      .then(({ rows }) => {
-        if (rows[0]?.role !== INGEST_ROLE) {
-          throw new Error("The local ingest connection must use the ingest database role");
-        }
-      })
-      .catch((error: unknown) => {
-        checked = undefined;
-        throw error;
-      }));
-  return {
-    async query(text, params) {
-      await check();
-      return db.query(text, params);
-    },
   };
 }
 
