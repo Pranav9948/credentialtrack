@@ -3,7 +3,7 @@
 |            |                                                                                                    |
 | ---------- | -------------------------------------------------------------------------------------------------- |
 | Written    | 2026-12-17                                                                                         |
-| Status     | Approved on 2026-12-17. In progress                                                                |
+| Status     | Approved and built on 2026-12-17: [report](stage-13.8-implementation-report.md). Not deployed      |
 | Basis      | [Stage 13 design](stage-13-integrations-design.md), Sections 4, 9, 10.7, 14.2.2, 15 and 19         |
 | Result     | CDK code and Lambda entry files, tested offline. **No deployment, no AWS access**                  |
 | Packages   | None new. Everything needed is in `aws-cdk-lib` and the installed AWS SDK                          |
@@ -49,25 +49,25 @@ that, with one connection per Lambda copy.
 
 ## 3. Files
 
-| File                                                        | Change                                                                                                                                                 |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `infra/lib/integration-stack.ts`                            | new: the stack                                                                                                                                         |
-| `infra/lib/integration-settings.ts`                         | new: reads and checks the ids                                                                                                                          |
-| `infra/bin/integrations.ts`                                 | new: **own start file**, so `infra/bin/infra.ts` stays unchanged                                                                                       |
-| `infra/test/integrations.test.ts`                           | new                                                                                                                                                    |
-| `src/lambda/integration-webhook.ts`                         | new: webhook intake entry                                                                                                                              |
-| `src/lambda/integration-processor.ts`                       | new: processor and clean-up entries                                                                                                                    |
-| `src/server/integrations/processor/store.ts`                | **fix:** it has the same weakness as M1 in the 13.7 review. A database connection that breaks during an event would end the process. Also used locally |
-| `tests/lambda/integration-*.test.ts`, processor store tests | new and extended                                                                                                                                       |
-| `docs/`                                                     | report, cost table, deployment steps for the integrations                                                                                              |
+| File                                                                 | Change                                                                                                                                                 |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `infra/lib/integration-stack.ts`                                     | new: the stack                                                                                                                                         |
+| `infra/lib/integration-settings.ts`                                  | new: reads and checks the ids                                                                                                                          |
+| `infra/bin/integrations.ts`                                          | new: **own start file**, so `infra/bin/infra.ts` stays unchanged                                                                                       |
+| `infra/test/integrations.test.ts`                                    | new                                                                                                                                                    |
+| `src/lambda/integration-webhook.ts`                                  | new: webhook intake entry                                                                                                                              |
+| `src/lambda/integration-processor.ts`                                | new: processor and clean-up entries                                                                                                                    |
+| `src/server/integrations/processor/store.ts`                         | **fix:** it has the same weakness as M1 in the 13.7 review. A database connection that breaks during an event would end the process. Also used locally |
+| `tests/lambda/integration-*.test.ts`, processor store tests          | new and extended                                                                                                                                       |
+| `infra/lib/lambda-code.ts`, `webhooks/store.ts`, `webhooks/local.ts` | small additions found while building: one optional Lambda setting; the role check moved to the shared file                                             |
+| `docs/`                                                              | report, cost table, deployment steps for the integrations                                                                                              |
 
 **Not touched:** every Option B and hosting file, the App stack and the Auth stack.
 
 ## 4. One later change to the App stack
 
 The web container needs five settings (driver, region, key, user pool, API address), and the migration task needs the three new
-passwords. Both live in `infra/lib/app-stack.ts`. This small change is prepared as text only. It gets **its own approval** after Option B
-is committed. Until then the integrations pages in the app stay switched off on AWS, as they are today.
+passwords. Both live in `infra/lib/app-stack.ts`. This small change is prepared as text only. It gets **its own approval**. Until then the integrations pages in the app stay switched off on AWS, as they are today.
 
 ## 5. Optional, left out of the first release
 
@@ -103,8 +103,8 @@ is committed. Until then the integrations pages in the app stay switched off on 
 
 ## 8. Approvals
 
-| Approval                                                         | When                        |
-| ---------------------------------------------------------------- | --------------------------- |
-| Start 13.8 with the separate stack and ids (Section 1)           | now, together with 13.7     |
-| The small App stack change (Section 4)                           | after Option B is committed |
-| Logins for the three database roles, costs, and every deployment | before the deployment       |
+| Approval                                                         | When                    |
+| ---------------------------------------------------------------- | ----------------------- |
+| Start 13.8 with the separate stack and ids (Section 1)           | now, together with 13.7 |
+| The small App stack change (Section 4)                           | open                    |
+| Logins for the three database roles, costs, and every deployment | before the deployment   |
