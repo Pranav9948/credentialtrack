@@ -1,11 +1,12 @@
 /**
- * Stage 13.5 - the processor's view of PostgreSQL (design 10.2). Exactly the three queue
- * functions the `credentialtrack_integration_processor` role may execute (0054):
+ * Stage 13.5 - the processor's view of PostgreSQL (design 10.2). Exactly the four functions the
+ * `credentialtrack_integration_processor` role may execute (0054-0056):
  *
  *  T1 claim    app.processor_claim_events(1)          one event, 10-minute lease, new token
  *  T2 process  app.processor_process_event(id, token) ONE transaction: lease check on the real
  *              clock after the row lock, authorization re-check, handler, completion
  *  T3 fail     app.processor_fail_event(id, token, code, permanent)
+ *  clean-up    app.processor_retention_cleanup()      Stage 13.6 Gate 5; not part of a run
  *
  * The worker passes only the event id and claim token. Organization, integration and acting
  * member come from the event and integration rows inside PostgreSQL (rule 6). Every connection
@@ -34,6 +35,24 @@ export interface FailResult {
   nextAttemptAt: Date | null;
 }
 
+/** Most payloads purged, and most events deleted, by ONE clean-up call (0055). */
+export const CLEANUP_BATCH_LIMIT = 5000;
+
+/** What one clean-up call did, in ALL organizations. Counts only, never ids or values. */
+export interface CleanupCounts {
+  /** Payloads removed 30 days after the final status. At most CLEANUP_BATCH_LIMIT. */
+  payloadsPurged: number;
+  /**
+   * Events deleted 180 days after the final status, with their attempts (not counted apart).
+   * At most CLEANUP_BATCH_LIMIT. An event purged by the same call is in both numbers.
+   */
+  eventsDeleted: number;
+  /** Expired API idempotency keys. No batch limit. */
+  idempotencyKeysDeleted: number;
+  /** Signing secrets erased and revoked after their overlap ended. No batch limit. */
+  secretsRetired: number;
+}
+
 export interface ProcessorStore {
   /** T1: claims at most one due event, or null when nothing is due. */
   claimOne(): Promise<ClaimedEvent | null>;
@@ -41,6 +60,12 @@ export interface ProcessorStore {
   process(event: ClaimedEvent): Promise<ProcessResult>;
   /** T3: records a failed attempt; throws claim_invalid when the claim is no longer ours. */
   fail(event: ClaimedEvent, code: string, permanent: boolean): Promise<FailResult>;
+}
+
+/** Separate from ProcessorStore: the event worker never sees the clean-up. */
+export interface CleanupStore {
+  /** ONE call of the retention clean-up: one statement, so all of it is saved or none of it. */
+  cleanup(): Promise<CleanupCounts>;
 }
 
 /** The part of a pg client the store uses. */
@@ -64,7 +89,7 @@ export class ProcessorRoleError extends Error {
   }
 }
 
-export function createPgProcessorStore(pool: ProcessorPool): ProcessorStore {
+export function createPgProcessorStore(pool: ProcessorPool): ProcessorStore & CleanupStore {
   const checked = new WeakSet<ProcessorClient>();
 
   async function assertRole(client: ProcessorClient) {
@@ -147,6 +172,15 @@ export function createPgProcessorStore(pool: ProcessorPool): ProcessorStore {
         return { status: rows[0].event_status, nextAttemptAt: rows[0].next_attempt_at };
       });
     },
+
+    cleanup() {
+      return single(async (client) => {
+        const { rows } = await client.query<{ r: Record<string, unknown> | null }>(
+          "SELECT app.processor_retention_cleanup() AS r",
+        );
+        return cleanupCounts(rows[0]?.r);
+      });
+    },
   };
 }
 
@@ -154,6 +188,23 @@ export function createPgProcessorStore(pool: ProcessorPool): ProcessorStore {
 function safeOutcome(result: Record<string, unknown> | null | undefined): string {
   const value = result?.outcome ?? result?.result;
   return value === "created" || value === "already_enrolled" || value === "pong" ? value : "done";
+}
+
+/** Copies the four known counts and nothing else. A missing count is an error, never a zero. */
+function cleanupCounts(result: Record<string, unknown> | null | undefined): CleanupCounts {
+  const count = (name: keyof CleanupCounts): number => {
+    const value = result?.[name];
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+      throw new Error(`The clean-up returned no valid count for ${name}`);
+    }
+    return value;
+  };
+  return {
+    payloadsPurged: count("payloadsPurged"),
+    eventsDeleted: count("eventsDeleted"),
+    idempotencyKeysDeleted: count("idempotencyKeysDeleted"),
+    secretsRetired: count("secretsRetired"),
+  };
 }
 
 /**

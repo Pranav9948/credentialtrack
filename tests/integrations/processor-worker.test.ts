@@ -3,11 +3,14 @@ import {
   PROCESSOR_USAGE,
   localProcessorDatabaseUrl,
   parseProcessorArgs,
+  runRetentionCleanup,
 } from "@/server/integrations/processor/local";
 import {
+  CLEANUP_BATCH_LIMIT,
   ProcessorRoleError,
   createPgProcessorStore,
   type ClaimedEvent,
+  type CleanupCounts,
   type FailResult,
   type ProcessorClient,
   type ProcessorStore,
@@ -297,6 +300,40 @@ describe("createPgProcessorStore", () => {
     await expect(store.process(ev("e1"))).rejects.toBeInstanceOf(ProcessorRoleError);
     expect(queries.some((q) => q.includes("app.processor_"))).toBe(false);
     expect(queries).toContain("ROLLBACK");
+    await expect(store.cleanup()).rejects.toBeInstanceOf(ProcessorRoleError);
+    expect(queries.some((q) => q.includes("app.processor_"))).toBe(false);
+  });
+
+  const COUNTS = {
+    payloadsPurged: 4,
+    eventsDeleted: 3,
+    idempotencyKeysDeleted: 2,
+    secretsRetired: 1,
+  };
+
+  it("clean-up: checks the role, calls the function exactly once, returns only the four counts", async () => {
+    const { pool, queries, released } = fakePool("credentialtrack_integration_processor", {
+      processor_retention_cleanup: [{ r: { ...COUNTS, unexpected: "SECRET" } }],
+    });
+    expect(await createPgProcessorStore(pool).cleanup()).toEqual(COUNTS);
+    expect(queries).toEqual([
+      "SELECT current_user AS role",
+      "SELECT app.processor_retention_cleanup() AS r",
+    ]);
+    expect(released).toEqual([undefined]);
+  });
+
+  it.each([
+    ["no row", []],
+    ["null", [{ r: null }]],
+    ["a missing category", [{ r: { ...COUNTS, secretsRetired: undefined } }]],
+    ["text", [{ r: { ...COUNTS, eventsDeleted: "3" } }]],
+    ["a negative number", [{ r: { ...COUNTS, payloadsPurged: -1 } }]],
+  ])("clean-up: %s is an error, never reported as zero", async (_name, rows) => {
+    const { pool } = fakePool("credentialtrack_integration_processor", {
+      processor_retention_cleanup: rows,
+    });
+    await expect(createPgProcessorStore(pool).cleanup()).rejects.toThrow("no valid count");
   });
 });
 
@@ -312,6 +349,16 @@ describe("local processor command options", () => {
     expect(() => parseProcessorArgs(["--loop", "--interval=0"])).toThrow("1 to 300");
     expect(() => parseProcessorArgs(["--nope"])).toThrow("Unknown option");
     expect(PROCESSOR_USAGE).toContain("--once");
+  });
+
+  it("--cleanup is a mode of its own and cannot be combined", () => {
+    expect(parseProcessorArgs(["--cleanup"])).toEqual({ cleanup: true });
+    for (const other of ["--once", "--loop", "--interval=30", "--nope", "--cleanup"]) {
+      expect(() => parseProcessorArgs(["--cleanup", other])).toThrow("cannot be combined");
+      expect(() => parseProcessorArgs([other, "--cleanup"])).toThrow("cannot be combined");
+    }
+    expect(() => parseProcessorArgs(["--cleanup=1"])).toThrow("Unknown option");
+    expect(PROCESSOR_USAGE).toContain("--cleanup");
   });
 
   it("refuses production, missing or remote databases, without echoing the URL", () => {
@@ -334,5 +381,72 @@ describe("local processor command options", () => {
       expect(message).not.toBe("");
       expect(message).not.toContain("PASSWORD");
     }
+  });
+});
+
+describe("runRetentionCleanup", () => {
+  const NONE = {
+    payloadsPurged: 0,
+    eventsDeleted: 0,
+    idempotencyKeysDeleted: 0,
+    secretsRetired: 0,
+  };
+
+  async function run(answer: Partial<CleanupCounts> | Error) {
+    const { lines, log } = capture();
+    let calls = 0;
+    const cleanup = async () => {
+      calls++;
+      if (answer instanceof Error) throw answer;
+      return { ...NONE, ...answer };
+    };
+    const ok = await runRetentionCleanup({ store: { cleanup }, log });
+    return { ok, calls, lines };
+  }
+
+  it("reports every category, zeros too, after one call", async () => {
+    const counts = { payloadsPurged: 4999, eventsDeleted: 2, secretsRetired: 1 };
+    expect(await run(counts)).toEqual({
+      ok: true,
+      calls: 1,
+      lines: [
+        { level: "info", message: "Retention clean-up finished", fields: { ...NONE, ...counts } },
+      ],
+    });
+  });
+
+  it("warns at the batch limit, names the category and does not call again", async () => {
+    const one = await run({ payloadsPurged: CLEANUP_BATCH_LIMIT });
+    expect(one).toMatchObject({ ok: true, calls: 1 });
+    expect(one.lines).toHaveLength(2);
+    expect(one.lines[1]).toEqual({
+      level: "warn",
+      message: "Batch limit reached: more records may be waiting. Run the clean-up again",
+      fields: { batchLimit: 5000, atLimit: ["payloadsPurged"] },
+    });
+    const both = await run({ payloadsPurged: 5000, eventsDeleted: 5000 });
+    expect(both.lines[1].fields.atLimit).toEqual(["payloadsPurged", "eventsDeleted"]);
+  });
+
+  it("keys and secrets have no batch limit in SQL, so a high count is no warning", async () => {
+    const { lines } = await run({ idempotencyKeysDeleted: 6000, secretsRetired: 5000 });
+    expect(lines).toHaveLength(1);
+  });
+
+  it("a failure is reported with codes only and is not retried", async () => {
+    const failed = await run(pgError("57014", "Key (key)=(SECRET) canceling statement"));
+    expect(failed).toMatchObject({ ok: false, calls: 1 });
+    expect(failed.lines).toEqual([
+      {
+        level: "error",
+        message: "Retention clean-up failed or could not be confirmed. It can be run again safely",
+        fields: { code: "statement_timeout", sqlstate: "57014" },
+      },
+    ]);
+    expect((await run(new Error("SECRET"))).lines[0].fields).toEqual({ code: "internal" });
+  });
+
+  it("a wrong database role is thrown, not logged as an ordinary failure", async () => {
+    await expect(run(new ProcessorRoleError())).rejects.toBeInstanceOf(ProcessorRoleError);
   });
 });

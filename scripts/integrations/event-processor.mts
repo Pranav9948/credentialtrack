@@ -3,6 +3,7 @@
  *
  *   npm run integrations:processor -- --once     one run (until idle or the time budget)
  *   npm run integrations:processor -- --loop     a run every 5 s until Ctrl+C
+ *   npm run integrations:processor -- --cleanup  one retention clean-up, no events (13.6 Gate 5)
  *
  * It runs the SAME processor core as the future processor Lambda (Stage 13.8):
  * src/server/integrations/processor/worker.ts. The database is the queue: events are claimed
@@ -20,6 +21,7 @@ import {
   PROCESSOR_USAGE,
   localProcessorDatabaseUrl,
   parseProcessorArgs,
+  runRetentionCleanup,
 } from "@/server/integrations/processor/local";
 import { ProcessorRoleError, createPgProcessorStore } from "@/server/integrations/processor/store";
 import { runEventProcessor } from "@/server/integrations/processor/worker";
@@ -47,6 +49,19 @@ async function main(): Promise<number> {
   });
   pool.on("error", () => {});
   const store = createPgProcessorStore(pool);
+
+  if ("cleanup" in options) {
+    // One statement: Ctrl+C ends the process and PostgreSQL saves all of it or nothing.
+    try {
+      return (await runRetentionCleanup({ store, log })) ? 0 : 1;
+    } catch (error) {
+      if (!(error instanceof ProcessorRoleError)) throw error;
+      log.error({}, error.message);
+      return 2;
+    } finally {
+      await pool.end();
+    }
+  }
 
   const shutdown = new AbortController();
   let signals = 0;
