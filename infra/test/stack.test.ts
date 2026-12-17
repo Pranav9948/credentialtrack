@@ -13,6 +13,12 @@ import { AppStack } from "../lib/app-stack";
 import { AuthStack } from "../lib/auth-stack";
 import { CORP_FUNCTION_CODE } from "../lib/file-storage";
 import { parseFilesPublicKeyPem } from "../lib/files-public-key";
+import {
+  parseOriginStep,
+  parseVpcOriginSgId,
+  resolveOriginMigration,
+  type OriginMigration,
+} from "../lib/origin-migration";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 interface Statement {
@@ -28,7 +34,7 @@ const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PUBLIC_PEM = keys.publicKey.export({ type: "spki", format: "pem" }).toString().trim();
 const PRIVATE_PEM = keys.privateKey.export({ type: "pkcs8", format: "pem" }).toString().trim();
 
-function synth(stage: string): Template {
+function synth(stage: string, originMigration?: OriginMigration): Template {
   const cdkJson = JSON.parse(readFileSync(path.join(__dirname, "..", "cdk.json"), "utf8"));
   const app = new App({ context: { ...cdkJson.context, stage } });
   const env = { region: "ap-southeast-2" };
@@ -44,6 +50,7 @@ function synth(stage: string): Template {
     desiredCount: 1,
     filesPublicKeyPem: PUBLIC_PEM,
     lambdaCode: "stub",
+    originMigration,
   });
   return Template.fromStack(stack);
 }
@@ -84,8 +91,12 @@ function s3Grants(statements: Statement[]): Record<string, string[]> {
 }
 const sorted = (a: string | string[]) => [...asList(a)].sort();
 
-/** "AppSg" from { "Fn::GetAtt": ["AppSg1234ABCD", "GroupId"] } (logical id without CDK's hash). */
+/**
+ * "AppSg" from { "Fn::GetAtt": ["AppSg1234ABCD", "GroupId"] } (logical id without CDK's hash);
+ * a literal group id (e.g. the CloudFront VPC origin service group from -c vpcOriginSgId) as is.
+ */
 function sgName(ref: unknown): string | undefined {
+  if (typeof ref === "string" && ref.startsWith("sg-")) return ref;
   const id = (ref as Json)?.["Fn::GetAtt"]?.[0] as string | undefined;
   return id?.replace(/[0-9A-F]{8}$/, "");
 }
@@ -486,12 +497,14 @@ describe("export worker and file processor Lambdas", () => {
   });
 
   it("security groups: the complete rule list (no unrelated or open rules)", () => {
-    // Every rule in the stack. The only internet-facing one is the load balancer's HTTP 80 (its
-    // listener only forwards requests carrying CloudFront's secret header).
+    // Every rule in the stack (default = origin migration step 1). The only internet-facing one is
+    // the OLD load balancer's HTTP 80 (its listener only forwards requests carrying CloudFront's
+    // secret header); it disappears in step 3 (see "private load balancer migration" below).
     assert.deepEqual(securityGroupRules(dev), [
       "AlbSg in tcp 80 0.0.0.0/0",
       "AlbSg out tcp 3000 AppSg",
       "AppSg in tcp 3000 AlbSg",
+      "AppSg in tcp 3000 PrivateAlbSg",
       "AppSg out -1 all 0.0.0.0/0",
       "DbSg in tcp 5432 AppSg",
       "DbSg in tcp 5432 ExportWorkerSecurityGroup",
@@ -501,6 +514,7 @@ describe("export worker and file processor Lambdas", () => {
       "ExportWorkerSecretsEndpointSecurityGroup out icmp 252-86 255.255.255.255/32",
       "ExportWorkerSecurityGroup out tcp 443 0.0.0.0/0",
       "ExportWorkerSecurityGroup out tcp 5432 DbSg",
+      "PrivateAlbSg out tcp 3000 AppSg",
     ]);
   });
 
@@ -618,5 +632,431 @@ describe("web app wiring", () => {
         prefix,
       );
     }
+  });
+});
+
+// ------------------------------------------------------------------------------------------------
+// H1 (P2 security): private load balancer migration (lib/origin-migration.ts, DEPLOYMENT.md)
+// ------------------------------------------------------------------------------------------------
+
+/** A syntactically valid but made-up group id: local synthesis only, never a real AWS group. */
+const TEST_VPC_ORIGIN_SG = "sg-0123456789abcdef0";
+
+/**
+ * Logical ids of the resources deployed with v8 (cdk.out of that deployment). A different id
+ * means CloudFormation would create a new resource and delete the old one: never during the
+ * migration (the old load balancer stays until step 3; CloudFront and ECS are only modified).
+ */
+const LIVE = {
+  alb: "Alb16C2F182",
+  albSg: "AlbSg1155C1BE",
+  albListener: "AlbHttp7966E42E",
+  albRule: "AlbHttpFromCloudFrontRule96A65FAB",
+  albTargets: "WebTargets2F627E77",
+  albToApp: "AlbSgtoCredentialTrackAppdevAppSgCE24C5EF30002012C86E",
+  appFromAlb: "AppSgfromCredentialTrackAppdevAlbSgA829514A300051E34C04",
+  cdn: "Cdn9963B1AD",
+  service: "WebService7F8A1763",
+  webTask: "WebTask51ED7374",
+  migrateTask: "MigrateTaskFA2E2E9A",
+  appSg: "AppSg898BCA4E",
+} as const;
+const OLD_ALB_IDS: string[] = [
+  LIVE.alb,
+  LIVE.albSg,
+  LIVE.albListener,
+  LIVE.albRule,
+  LIVE.albTargets,
+  LIVE.albToApp,
+  LIVE.appFromAlb,
+];
+
+const step1 = dev; // the default
+const step2 = synth("dev", { step: 2, vpcOriginSgId: TEST_VPC_ORIGIN_SG });
+const step3 = synth("dev", { step: 3, vpcOriginSgId: TEST_VPC_ORIGIN_SG });
+const STEPS: [string, Template][] = [
+  ["step 1", step1],
+  ["step 2", step2],
+  ["step 3", step3],
+];
+
+/** Property paths that differ between two values ("" = the whole value). */
+function changedPaths(a: unknown, b: unknown, at = ""): string[] {
+  if (JSON.stringify(a) === JSON.stringify(b)) return [];
+  const isObj = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (isObj(a) && isObj(b)) {
+    const keys = new Set([...Object.keys(a as Json), ...Object.keys(b as Json)]);
+    return [...keys].flatMap((k) =>
+      changedPaths((a as Json)[k], (b as Json)[k], at ? `${at}.${k}` : k),
+    );
+  }
+  if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
+    return a.flatMap((v, i) => changedPaths(v, b[i], `${at}[${i}]`));
+  }
+  return [at];
+}
+
+/** What a deployment from template a to template b would do (Metadata ignored). */
+function templateChanges(a: Template, b: Template) {
+  const ra = resources(a);
+  const rb = resources(b);
+  const strip = (r: Json) => ({ ...r, Metadata: undefined });
+  const modified: Record<string, string[]> = {};
+  for (const id of Object.keys(rb)) {
+    if (id in ra) {
+      const paths = changedPaths(strip(ra[id]), strip(rb[id]));
+      if (paths.length) modified[id] = paths;
+    }
+  }
+  return {
+    added: Object.keys(rb)
+      .filter((id) => !(id in ra))
+      .sort(),
+    removed: Object.keys(ra)
+      .filter((id) => !(id in rb))
+      .sort(),
+    modified,
+  };
+}
+
+const res = (t: Template, id: string): Json => resources(t)[id] as Json;
+/** The resource whose logical id is exactly `name` + CDK's 8-character hash (e.g. PrivateAlb). */
+const theOne = (t: Template, name: string): [string, Json] => {
+  const exact = new RegExp(`^${name}[0-9A-F]{8}$`);
+  const found = Object.entries(resources(t)).filter(([id]) => exact.test(id)) as [string, Json][];
+  assert.equal(found.length, 1, `exactly one ${name}<hash>`);
+  return found[0];
+};
+const cdnConfig = (t: Template): Json => res(t, LIVE.cdn).Properties.DistributionConfig;
+const cdnOrigin = (t: Template): Json => cdnConfig(t).Origins[0];
+const serviceTargetGroups = (t: Template): string[] =>
+  (res(t, LIVE.service).Properties.LoadBalancers as Json[]).map((l) => l.TargetGroupArn.Ref).sort();
+const rulesOf = (t: Template, group: string) =>
+  securityGroupRules(t).filter((r) => r.startsWith(`${group} `));
+
+describe("origin migration context (-c originStep, -c vpcOriginSgId)", () => {
+  it("originStep: 1, 2 or 3 (string or number); default 1; anything else is refused", () => {
+    assert.equal(parseOriginStep(undefined), 1);
+    assert.equal(parseOriginStep("1"), 1);
+    assert.equal(parseOriginStep("2"), 2);
+    assert.equal(parseOriginStep(3), 3);
+    for (const bad of ["0", "4", "1.0", "two", "", " ", "12", null, true, 2.5, {}]) {
+      assert.throws(() => parseOriginStep(bad), /originStep must be 1, 2 or 3/, String(bad));
+    }
+  });
+
+  it("vpcOriginSgId: absent, or sg- with 8 or 17 lowercase hex characters; nothing else", () => {
+    assert.equal(parseVpcOriginSgId(undefined), undefined);
+    assert.equal(parseVpcOriginSgId("sg-0123456789abcdef0"), "sg-0123456789abcdef0");
+    assert.equal(parseVpcOriginSgId("sg-0123abcd"), "sg-0123abcd");
+    for (const bad of [
+      "",
+      "sg-",
+      "sg-123",
+      "sg-0123456789abcdef",
+      "sg-0123456789abcdef01",
+      "SG-0123456789abcdef0",
+      "sg-0123456789ABCDEF0",
+      "sg-0123456789abcdeg0",
+      " sg-0123456789abcdef0",
+      "sg-0123456789abcdef0 ",
+      "sg-0123456789abcdef0;sg-0123abcd",
+      "pl-0123456789abcdef0",
+      "CloudFront-VPCOrigins-Service-SG",
+      123,
+      null,
+    ]) {
+      assert.throws(() => parseVpcOriginSgId(bad), /vpcOriginSgId must be/, String(bad));
+    }
+  });
+
+  it("steps 2 and 3 need the group id; step 1 refuses one (no rule can be applied too early)", () => {
+    assert.deepEqual(resolveOriginMigration({}), { step: 1, vpcOriginSgId: undefined });
+    assert.throws(() => resolveOriginMigration({ originStep: "2" }), /needs -c vpcOriginSgId/);
+    assert.throws(() => resolveOriginMigration({ originStep: "3" }), /needs -c vpcOriginSgId/);
+    assert.throws(
+      () => resolveOriginMigration({ originStep: "1", vpcOriginSgId: TEST_VPC_ORIGIN_SG }),
+      /only used from originStep=2/,
+    );
+    assert.throws(
+      () => resolveOriginMigration({ originStep: "2", vpcOriginSgId: "sg-bad" }),
+      /vpcOriginSgId must be/,
+    );
+  });
+
+  it("the stack itself refuses an invalid combination (not only bin/)", () => {
+    const build = (originMigration: OriginMigration) => {
+      const app = new App();
+      const auth = new AuthStack(app, "A", { stage: "dev", appUrl: "http://localhost:3000" });
+      new AppStack(app, "B", {
+        stage: "dev",
+        auth,
+        desiredCount: 1,
+        filesPublicKeyPem: PUBLIC_PEM,
+        lambdaCode: "stub",
+        originMigration,
+      });
+    };
+    assert.throws(() => build({ step: 2 }), /needs -c vpcOriginSgId/);
+    assert.throws(() => build({ step: 3, vpcOriginSgId: "sg-nope" }), /vpcOriginSgId must be/);
+    assert.throws(
+      () => build({ step: 1, vpcOriginSgId: TEST_VPC_ORIGIN_SG }),
+      /only used from originStep=2/,
+    );
+  });
+});
+
+describe("private load balancer migration (H1)", () => {
+  it("every step: an INTERNAL load balancer in the isolated (database) subnets", () => {
+    for (const [name, t] of STEPS) {
+      const [, alb] = theOne(t, "PrivateAlb");
+      assert.equal(alb.Type, "AWS::ElasticLoadBalancingV2::LoadBalancer", name);
+      assert.equal(alb.Properties.Scheme, "internal", name);
+      const subnets = (alb.Properties.Subnets as Json[]).map((s) => s.Ref).sort();
+      assert.equal(subnets.length, 2, name);
+      assert.ok(
+        subnets.every((s) => /^VpcdatabaseSubnet[12]Subnet/.test(s)),
+        `${name}: ${subnets}`,
+      );
+      assert.deepEqual(alb.Properties.SecurityGroups, [
+        { "Fn::GetAtt": [theOne(t, "PrivateAlbSg")[0], "GroupId"] },
+      ]);
+    }
+  });
+
+  it("every step: the internal load balancer's group has no CIDR ingress at all", () => {
+    assert.deepEqual(rulesOf(step1, "PrivateAlbSg"), ["PrivateAlbSg out tcp 3000 AppSg"]);
+    for (const t of [step2, step3]) {
+      assert.deepEqual(rulesOf(t, "PrivateAlbSg"), [
+        `PrivateAlbSg in tcp 80 ${TEST_VPC_ORIGIN_SG}`,
+        "PrivateAlbSg out tcp 3000 AppSg",
+      ]);
+    }
+    for (const [name, t] of STEPS) {
+      for (const rule of rulesOf(t, "PrivateAlbSg")) {
+        assert.ok(!/\d+\.\d+\.\d+\.\d+\/\d+|::\//.test(rule), `${name}: ${rule}`);
+      }
+      assert.ok(!("SecurityGroupIngress" in theOne(t, "PrivateAlbSg")[1].Properties), name);
+    }
+  });
+
+  it("every step: listener 80 answers 403 unless CloudFront's secret header matches", () => {
+    for (const [name, t] of STEPS) {
+      const [listenerId, listener] = theOne(t, "PrivateAlbPrivateHttp");
+      assert.equal(listener.Properties.Port, 80, name);
+      assert.equal(listener.Properties.Protocol, "HTTP", name);
+      assert.deepEqual(listener.Properties.DefaultActions, [
+        {
+          Type: "fixed-response",
+          FixedResponseConfig: {
+            ContentType: "text/plain",
+            MessageBody: "Forbidden",
+            StatusCode: "403",
+          },
+        },
+      ]);
+      const rules = ofType(t, "AWS::ElasticLoadBalancingV2::ListenerRule").filter(
+        ([, r]) => r.Properties.ListenerArn.Ref === listenerId,
+      );
+      assert.equal(rules.length, 1, name);
+      const rule = rules[0][1].Properties;
+      assert.equal(rule.Priority, 10);
+      assert.deepEqual(rule.Conditions, [
+        {
+          Field: "http-header",
+          HttpHeaderConfig: {
+            HttpHeaderName: "X-Origin-Verify",
+            Values: [{ "Fn::Select": [2, { "Fn::Split": ["/", { Ref: "AWS::StackId" }] }] }],
+          },
+        },
+      ]);
+      assert.deepEqual(rule.Actions, [
+        { Type: "forward", TargetGroupArn: { Ref: theOne(t, "PrivateWebTargets")[0] } },
+      ]);
+    }
+  });
+
+  it("every step: the VPC origin is plain HTTP on port 80 to the internal load balancer", () => {
+    for (const [name, t] of STEPS) {
+      const [, origin] = theOne(t, "AppVpcOrigin");
+      assert.equal(origin.Type, "AWS::CloudFront::VpcOrigin", name);
+      const c = origin.Properties.VpcOriginEndpointConfig;
+      assert.equal(c.OriginProtocolPolicy, "http-only", name);
+      assert.equal(c.HTTPPort, 80, name);
+      assert.deepEqual(c.Arn, { Ref: theOne(t, "PrivateAlb")[0] }, name);
+      assert.equal(c.Name, "credentialtrack-dev-web", name);
+    }
+  });
+
+  it("the private target group has the same settings and health check as the old one", () => {
+    const settings = (r: Json) => {
+      const p = { ...r.Properties };
+      delete p.Tags;
+      return p;
+    };
+    assert.deepEqual(
+      settings(theOne(step1, "PrivateWebTargets")[1]),
+      settings(res(step1, LIVE.albTargets)),
+    );
+    assert.equal(theOne(step3, "PrivateWebTargets")[1].Properties.HealthCheckPath, "/api/health");
+  });
+
+  it("steps 1 and 2: the web service is registered with BOTH target groups; step 3: private only", () => {
+    const privateTg = theOne(step1, "PrivateWebTargets")[0];
+    assert.deepEqual(serviceTargetGroups(step1), [privateTg, LIVE.albTargets].sort());
+    assert.deepEqual(serviceTargetGroups(step2), [privateTg, LIVE.albTargets].sort());
+    assert.deepEqual(serviceTargetGroups(step3), [privateTg]);
+    for (const [name, t] of STEPS) {
+      for (const lb of res(t, LIVE.service).Properties.LoadBalancers as Json[]) {
+        assert.equal(lb.ContainerName, "web", name);
+        assert.equal(lb.ContainerPort, 3000, name);
+      }
+    }
+  });
+
+  it("the web service keeps its deployment settings (only its target groups change)", () => {
+    const keep = (t: Template) => {
+      const p = { ...res(t, LIVE.service).Properties };
+      delete p.LoadBalancers;
+      return p;
+    };
+    assert.deepEqual(keep(step2), keep(step1));
+    assert.deepEqual(keep(step3), keep(step1));
+    const p = res(step1, LIVE.service).Properties;
+    assert.deepEqual(p.DeploymentConfiguration, {
+      DeploymentCircuitBreaker: { Enable: true, Rollback: true },
+      MaximumPercent: 200,
+      MinimumHealthyPercent: 100,
+    });
+    assert.equal(p.HealthCheckGracePeriodSeconds, 90);
+  });
+
+  it("steps 1 and 2 keep the old load balancer with its v8 logical ids and settings", () => {
+    for (const t of [step1, step2]) {
+      for (const id of OLD_ALB_IDS) assert.ok(res(t, id), id);
+      assert.equal(res(t, LIVE.alb).Properties.Scheme, "internet-facing");
+      assert.deepEqual(res(step2, LIVE.alb), res(step1, LIVE.alb));
+    }
+    // Step 1: CloudFront still uses it, exactly as before.
+    assert.deepEqual(cdnOrigin(step1).DomainName, { "Fn::GetAtt": [LIVE.alb, "DNSName"] });
+    assert.equal(cdnOrigin(step1).CustomOriginConfig.OriginProtocolPolicy, "http-only");
+    assert.equal(cdnOrigin(step1).VpcOriginConfig, undefined);
+  });
+
+  it("steps 2 and 3: CloudFront uses the VPC origin; header, origin id and behavior unchanged", () => {
+    for (const t of [step2, step3]) {
+      const o = cdnOrigin(t);
+      assert.equal(o.CustomOriginConfig, undefined);
+      assert.deepEqual(o.VpcOriginConfig, {
+        OriginReadTimeout: 30,
+        VpcOriginId: { "Fn::GetAtt": [theOne(t, "AppVpcOrigin")[0], "Id"] },
+      });
+      assert.deepEqual(o.DomainName, { "Fn::GetAtt": [theOne(t, "PrivateAlb")[0], "DNSName"] });
+      assert.equal(o.Id, cdnOrigin(step1).Id, "origin id unchanged");
+      assert.deepEqual(o.OriginCustomHeaders, cdnOrigin(step1).OriginCustomHeaders);
+      assert.deepEqual(cdnConfig(t).DefaultCacheBehavior, cdnConfig(step1).DefaultCacheBehavior);
+    }
+    assert.deepEqual(cdnOrigin(step1).OriginCustomHeaders, [
+      {
+        HeaderName: "X-Origin-Verify",
+        HeaderValue: { "Fn::Select": [2, { "Fn::Split": ["/", { Ref: "AWS::StackId" }] }] },
+      },
+    ]);
+  });
+
+  it("every step: ALL_VIEWER origin requests (Host header forwarded) and no caching", () => {
+    for (const [name, t] of STEPS) {
+      const b = cdnConfig(t).DefaultCacheBehavior;
+      assert.equal(b.OriginRequestPolicyId, "216adef6-5c7f-47e4-b989-5492eafa07d3", name); // AllViewer
+      assert.equal(b.CachePolicyId, "4135ea2d-6df8-44a3-9df3-4b5a84be39ad", name); // CachingDisabled
+      assert.equal(b.ViewerProtocolPolicy, "redirect-to-https", name);
+      assert.equal(cdnConfig(t).Aliases, undefined, `${name}: no custom domain`);
+    }
+  });
+
+  it("step 2: the VPC origin ingress rule exists BEFORE CloudFront switches (DependsOn)", () => {
+    const ingress = res(step2, "PrivateAlbFromVpcOrigin");
+    assert.equal(ingress.Type, "AWS::EC2::SecurityGroupIngress");
+    assert.equal(ingress.Properties.SourceSecurityGroupId, TEST_VPC_ORIGIN_SG);
+    assert.ok(asList(res(step2, LIVE.cdn).DependsOn ?? []).includes("PrivateAlbFromVpcOrigin"));
+    assert.ok(asList(res(step3, LIVE.cdn).DependsOn ?? []).includes("PrivateAlbFromVpcOrigin"));
+    assert.equal(res(step1, "PrivateAlbFromVpcOrigin"), undefined);
+  });
+
+  it("deploy 2 (step 1 -> 2) adds the ingress rule and MODIFIES CloudFront's origin only", () => {
+    const c = templateChanges(step1, step2);
+    assert.deepEqual(c.added, ["PrivateAlbFromVpcOrigin"]);
+    assert.deepEqual(c.removed, []);
+    assert.deepEqual(Object.keys(c.modified), [LIVE.cdn]);
+    // Same logical id and type = an in-place update of the same distribution (same domain name).
+    assert.equal(res(step2, LIVE.cdn).Type, "AWS::CloudFront::Distribution");
+    assert.deepEqual(c.modified[LIVE.cdn].sort(), [
+      "DependsOn",
+      "Properties.DistributionConfig.Origins[0].CustomOriginConfig",
+      "Properties.DistributionConfig.Origins[0].DomainName.Fn::GetAtt[0]",
+      "Properties.DistributionConfig.Origins[0].VpcOriginConfig",
+    ]);
+  });
+
+  it("deploy 3 (step 2 -> 3) removes exactly the old load balancer and modifies only ECS", () => {
+    const c = templateChanges(step2, step3);
+    assert.deepEqual(c.added, []);
+    assert.deepEqual(c.removed, [...OLD_ALB_IDS].sort());
+    assert.deepEqual(Object.keys(c.modified), [LIVE.service]);
+    assert.deepEqual(c.modified[LIVE.service].sort(), ["DependsOn", "Properties.LoadBalancers"]);
+  });
+
+  it("no step touches the task definitions, IAM, database, storage or CloudFront ids", () => {
+    const stable = Object.keys(resources(step1)).filter(
+      (id) =>
+        !id.startsWith("PrivateAlb") &&
+        !OLD_ALB_IDS.includes(id) &&
+        id !== LIVE.cdn &&
+        id !== LIVE.service,
+    );
+    for (const [name, t] of [
+      ["step 2", step2],
+      ["step 3", step3],
+    ] as const) {
+      for (const id of stable) {
+        assert.deepEqual(
+          { ...res(t, id), Metadata: undefined },
+          { ...res(step1, id), Metadata: undefined },
+          `${name}: ${id}`,
+        );
+      }
+    }
+    for (const id of [LIVE.webTask, LIVE.migrateTask, LIVE.appSg]) {
+      assert.ok(stable.includes(id), id);
+    }
+  });
+
+  it("step 3: no internet ingress left; every other restriction exactly as before", () => {
+    const withoutOldAlb = securityGroupRules(step1).filter(
+      (r) => !r.startsWith("AlbSg ") && r !== "AppSg in tcp 3000 AlbSg",
+    );
+    assert.deepEqual(
+      securityGroupRules(step3),
+      [...withoutOldAlb, `PrivateAlbSg in tcp 80 ${TEST_VPC_ORIGIN_SG}`].sort(),
+    );
+    assert.ok(
+      !securityGroupRules(step3).some((r) => / in .* (0\.0\.0\.0\/0|::\/0)$/.test(r)),
+      "no ingress from anywhere",
+    );
+    assert.deepEqual(
+      securityGroupRules(step3).filter((r) => r.startsWith("AppSg in")),
+      ["AppSg in tcp 3000 PrivateAlbSg"],
+    );
+  });
+
+  it("outputs: the VPC and VPC origin ids for the read-only lookup, and the step", () => {
+    const outputs = (t: Template) => t.toJSON().Outputs as Json;
+    for (const [name, t] of STEPS) {
+      assert.ok(outputs(t).VpcId, name);
+      assert.ok(outputs(t).VpcOriginId, name);
+      assert.equal(outputs(t).AppUrl.Value["Fn::Join"][1][1]["Fn::GetAtt"][0], LIVE.cdn, name);
+    }
+    assert.equal(outputs(step1).OriginMigrationStep.Value, "1");
+    assert.equal(outputs(step3).OriginMigrationStep.Value, "3");
   });
 });

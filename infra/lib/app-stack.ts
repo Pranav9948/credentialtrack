@@ -1,4 +1,12 @@
-import { CfnOutput, Duration, Fn, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import {
+  Annotations,
+  CfnOutput,
+  Duration,
+  Fn,
+  RemovalPolicy,
+  Stack,
+  type StackProps,
+} from "aws-cdk-lib";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
 import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
@@ -15,6 +23,7 @@ import { ExportWorker } from "./export-worker";
 import { FileProcessor } from "./file-processor";
 import { FileStorage } from "./file-storage";
 import type { LambdaCodeMode } from "./lambda-code";
+import { resolveOriginMigration, type OriginMigration } from "./origin-migration";
 
 export interface AppStackProps extends StackProps {
   stage: string;
@@ -27,6 +36,11 @@ export interface AppStackProps extends StackProps {
   filesPublicKeyPem: string;
   /** "bundle" (default) or "stub" (infrastructure tests). */
   lambdaCode?: LambdaCodeMode;
+  /**
+   * Private load balancer migration step (./origin-migration.ts, -c originStep and
+   * -c vpcOriginSgId). Default: step 1.
+   */
+  originMigration?: OriginMigration;
 }
 
 const DB_NAME = "credentialtrack";
@@ -41,15 +55,21 @@ const LAMBDA_RDS_CA = "/var/runtime/ca-cert.pem";
 /**
  * CredentialTrack application hosting (Stage 7.7). See docs/DEPLOYMENT.md.
  *
- *   Browser --HTTPS--> CloudFront --HTTP + secret header--> Load balancer --> Fargate (Next.js)
- *                                                                                  |
- *                                                     RDS PostgreSQL 17 (private, TLS verified)
+ *   Browser --HTTPS--> CloudFront --VPC origin (AWS private network): HTTP + secret header-->
+ *       INTERNAL load balancer (isolated subnets) --> Fargate (Next.js)
+ *                                                       |
+ *                                    RDS PostgreSQL 17 (private, TLS verified)
  *
  * - No NAT gateway (cost): containers run in public subnets with a public IP; the security
- *   group only accepts traffic from the load balancer. The database is in isolated subnets with
+ *   group only accepts traffic from the load balancers. The database is in isolated subnets with
  *   no internet route, reachable only from the app security group.
- * - The load balancer forwards only requests carrying CloudFront's secret header; anything
- *   else (someone calling the load balancer directly) gets 403.
+ * - H1 (P2 security), ./origin-migration.ts: CloudFront reaches the INTERNAL load balancer through
+ *   a CloudFront VPC origin, so application traffic never crosses the public internet and the
+ *   load balancer has no public address. Its security group admits only the CloudFront VPC origin
+ *   service security group. Until step 3, the old internet-facing load balancer stays for
+ *   rollback (step 1: CloudFront still uses it; step 2: unused).
+ * - Every load balancer forwards only requests carrying CloudFront's secret header; anything
+ *   else gets 403.
  * - The app connects as credentialtrack_app (no superuser, no BYPASSRLS) with
  *   sslmode=verify-full against the Amazon RDS CA bundle baked into the image.
  * - Passwords live in Secrets Manager and are injected into the containers, never in code.
@@ -62,6 +82,15 @@ export class AppStack extends Stack {
     const imageTag = props.imageTag ?? "none";
     const desiredCount = props.imageTag ? props.desiredCount : 0;
     const removalPolicy = isProd ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
+    // Validated again here, so a stack built directly (tests) obeys the same rules as bin/.
+    const migration = resolveOriginMigration({
+      originStep: props.originMigration?.step,
+      vpcOriginSgId: props.originMigration?.vpcOriginSgId,
+    });
+    /** Steps 1 and 2 keep the internet-facing load balancer (rollback); step 3 removes it. */
+    const keepPublicAlb = migration.step < 3;
+    /** Steps 2 and 3: CloudFront uses the VPC origin. */
+    const useVpcOrigin = migration.step >= 2;
 
     // ------------------------------------------------------------------- Network
     const vpc = new ec2.Vpc(this, "Vpc", {
@@ -73,10 +102,21 @@ export class AppStack extends Stack {
       ],
     });
 
-    const albSg = new ec2.SecurityGroup(this, "AlbSg", {
+    // The old internet-facing load balancer's group (unchanged; removed in step 3).
+    const albSg = keepPublicAlb
+      ? new ec2.SecurityGroup(this, "AlbSg", {
+          vpc,
+          allowAllOutbound: false,
+          description: "Load balancer: HTTP from CloudFront (checked by secret header)",
+        })
+      : undefined;
+    // The internal load balancer's group: NO public ingress. From step 2 it admits only the
+    // CloudFront VPC origin service security group (added further down, with the CloudFront
+    // switch depending on it).
+    const privateAlbSg = new ec2.SecurityGroup(this, "PrivateAlbSg", {
       vpc,
       allowAllOutbound: false,
-      description: "Load balancer: HTTP from CloudFront (checked by secret header)",
+      description: "Internal load balancer: HTTP from the CloudFront VPC origin only",
     });
     const appSg = new ec2.SecurityGroup(this, "AppSg", {
       vpc,
@@ -88,9 +128,13 @@ export class AppStack extends Stack {
       allowAllOutbound: false,
       description: "Database: PostgreSQL from the app containers only",
     });
-    albSg.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(80), "HTTP (CloudFront)");
-    albSg.addEgressRule(appSg, ec2.Port.tcp(3000), "To the app");
-    appSg.addIngressRule(albSg, ec2.Port.tcp(3000), "From the load balancer");
+    if (albSg) {
+      albSg.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(80), "HTTP (CloudFront)");
+      albSg.addEgressRule(appSg, ec2.Port.tcp(3000), "To the app");
+      appSg.addIngressRule(albSg, ec2.Port.tcp(3000), "From the load balancer");
+    }
+    privateAlbSg.addEgressRule(appSg, ec2.Port.tcp(3000), "To the app");
+    appSg.addIngressRule(privateAlbSg, ec2.Port.tcp(3000), "From the internal load balancer");
     dbSg.addIngressRule(appSg, ec2.Port.tcp(5432), "From the app containers");
 
     // ------------------------------------------------------------------- Secrets
@@ -157,29 +201,91 @@ export class AppStack extends Stack {
     // Shared secret between CloudFront and the load balancer: the stack's unique id.
     const originVerify = Fn.select(2, Fn.split("/", this.stackId));
 
-    const alb = new elbv2.ApplicationLoadBalancer(this, "Alb", {
-      vpc,
-      internetFacing: true,
-      securityGroup: albSg,
-      vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
-    });
-    const listener = alb.addListener("Http", {
-      port: 80,
-      open: false,
-      defaultAction: elbv2.ListenerAction.fixedResponse(403, {
+    const forbidden = () =>
+      elbv2.ListenerAction.fixedResponse(403, {
         contentType: "text/plain",
         messageBody: "Forbidden",
-      }),
+      });
+
+    // The old internet-facing load balancer: construct ids unchanged (steps 1 and 2), removed in
+    // step 3. Renaming or changing it would REPLACE it - never do that during the migration.
+    const publicAlb = albSg
+      ? (() => {
+          const alb = new elbv2.ApplicationLoadBalancer(this, "Alb", {
+            vpc,
+            internetFacing: true,
+            securityGroup: albSg,
+            vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+          });
+          const listener = alb.addListener("Http", {
+            port: 80,
+            open: false,
+            defaultAction: forbidden(),
+          });
+          return { alb, listener };
+        })()
+      : undefined;
+
+    // The internal load balancer (H1): isolated subnets, no public address, reachable only through
+    // the CloudFront VPC origin. Same listener design: 403 unless the secret header matches.
+    const privateAlb = new elbv2.ApplicationLoadBalancer(this, "PrivateAlb", {
+      vpc,
+      internetFacing: false,
+      securityGroup: privateAlbSg,
+      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
     });
+    const privateListener = privateAlb.addListener("PrivateHttp", {
+      port: 80,
+      open: false, // no automatic 0.0.0.0/0 rule
+      defaultAction: forbidden(),
+    });
+
+    // The CloudFront VPC origin for the internal load balancer. Created in step 1 (unused) so that
+    // AWS creates the CloudFront-VPCOrigins-Service-SG security group, whose id step 2 needs.
+    // Protocol and port are set explicitly: CloudFront talks plain HTTP on 80 over the AWS private
+    // network (never "match viewer", which would try HTTPS on a listener that does not exist).
+    const vpcOrigin = new cloudfront.VpcOrigin(this, "AppVpcOrigin", {
+      endpoint: cloudfront.VpcOriginEndpoint.applicationLoadBalancer(privateAlb),
+      vpcOriginName: `credentialtrack-${stage}-web`,
+      protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
+      httpPort: 80,
+      httpsPort: 443,
+    });
+
+    // Step 2+: the ONLY ingress of the internal load balancer - HTTP from the CloudFront VPC origin
+    // service security group (looked up read-only after step 1; -c vpcOriginSgId). A separate
+    // resource so CloudFront can depend on it: the rule exists before CloudFront switches.
+    const vpcOriginIngress = migration.vpcOriginSgId
+      ? new ec2.CfnSecurityGroupIngress(this, "PrivateAlbFromVpcOrigin", {
+          groupId: privateAlbSg.securityGroupId,
+          ipProtocol: "tcp",
+          fromPort: 80,
+          toPort: 80,
+          sourceSecurityGroupId: migration.vpcOriginSgId,
+          description: "HTTP from the CloudFront VPC origin service security group",
+        })
+      : undefined;
+
+    const originOptions = {
+      customHeaders: { "X-Origin-Verify": originVerify },
+      readTimeout: Duration.seconds(30),
+    };
+    let origin: cloudfront.IOrigin;
+    if (useVpcOrigin) {
+      origin = origins.VpcOrigin.withVpcOrigin(vpcOrigin, originOptions);
+    } else if (publicAlb) {
+      origin = new origins.HttpOrigin(publicAlb.alb.loadBalancerDnsName, {
+        protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
+        ...originOptions,
+      });
+    } else {
+      throw new Error("No origin for CloudFront"); // unreachable: step 1 keeps the public ALB
+    }
 
     const cdn = new cloudfront.Distribution(this, "Cdn", {
       comment: `CredentialTrack ${stage}`,
       defaultBehavior: {
-        origin: new origins.HttpOrigin(alb.loadBalancerDnsName, {
-          protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
-          customHeaders: { "X-Origin-Verify": originVerify },
-          readTimeout: Duration.seconds(30),
-        }),
+        origin,
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
         // Every page is per-user (cookies): never cache. Forward everything, including the
@@ -188,6 +294,12 @@ export class AppStack extends Stack {
         originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER,
       },
     });
+    if (vpcOriginIngress) cdn.node.addDependency(vpcOriginIngress);
+    if (migration.step === 1) {
+      Annotations.of(this).addInfo(
+        "Origin migration step 1: CloudFront still uses the internet-facing load balancer.",
+      );
+    }
     const appUrl = `https://${cdn.distributionDomainName}`;
 
     // ------------------------------------------- File storage (Stage 9.8 / 12.10)
@@ -283,20 +395,31 @@ export class AppStack extends Stack {
       healthCheckGracePeriod: Duration.seconds(90),
     });
 
-    const targetGroup = new elbv2.ApplicationTargetGroup(this, "WebTargets", {
-      vpc,
-      port: 3000,
-      protocol: elbv2.ApplicationProtocol.HTTP,
-      targetType: elbv2.TargetType.IP,
-      targets: [service],
-      deregistrationDelay: Duration.seconds(30),
-      healthCheck: { path: "/api/health", healthyHttpCodes: "200", interval: Duration.seconds(30) },
-    });
-    listener.addAction("FromCloudFront", {
-      priority: 10,
-      conditions: [elbv2.ListenerCondition.httpHeader("X-Origin-Verify", [originVerify])],
-      action: elbv2.ListenerAction.forward([targetGroup]),
-    });
+    // One target group per load balancer, both with the same settings and health check. In steps 1
+    // and 2 the service registers with BOTH (ECS keeps every task in both; a new task must be
+    // healthy in both before an old one stops). Step 3: the internal one only.
+    const webTargets = (targetGroupId: string) =>
+      new elbv2.ApplicationTargetGroup(this, targetGroupId, {
+        vpc,
+        port: 3000,
+        protocol: elbv2.ApplicationProtocol.HTTP,
+        targetType: elbv2.TargetType.IP,
+        targets: [service],
+        deregistrationDelay: Duration.seconds(30),
+        healthCheck: {
+          path: "/api/health",
+          healthyHttpCodes: "200",
+          interval: Duration.seconds(30),
+        },
+      });
+    const fromCloudFront = (listener: elbv2.ApplicationListener, targets: elbv2.ITargetGroup) =>
+      listener.addAction("FromCloudFront", {
+        priority: 10,
+        conditions: [elbv2.ListenerCondition.httpHeader("X-Origin-Verify", [originVerify])],
+        action: elbv2.ListenerAction.forward([targets as elbv2.IApplicationTargetGroup]),
+      });
+    if (publicAlb) fromCloudFront(publicAlb.listener, webTargets("WebTargets"));
+    fromCloudFront(privateListener, webTargets("PrivateWebTargets"));
 
     // ------------------------------------------------- One-off migration task
     const migrateTask = new ecs.FargateTaskDefinition(this, "MigrateTask", {
@@ -344,6 +467,13 @@ export class AppStack extends Stack {
     // ------------------------------------------------------------------ Outputs
     const publicSubnets = vpc.selectSubnets({ subnetType: ec2.SubnetType.PUBLIC }).subnetIds;
     new CfnOutput(this, "AppUrl", { value: appUrl, description: "Open this in the browser" });
+    // For the read-only lookup of CloudFront-VPCOrigins-Service-SG after step 1 (DEPLOYMENT.md).
+    new CfnOutput(this, "VpcId", { value: vpc.vpcId });
+    new CfnOutput(this, "VpcOriginId", {
+      value: vpcOrigin.vpcOriginId,
+      description: "CloudFront VPC origin of the internal load balancer",
+    });
+    new CfnOutput(this, "OriginMigrationStep", { value: String(migration.step) });
     new CfnOutput(this, "EcrRepositoryUri", { value: repository.repositoryUri });
     new CfnOutput(this, "ClusterName", { value: cluster.clusterName });
     new CfnOutput(this, "LogGroupName", { value: logGroup.logGroupName });
