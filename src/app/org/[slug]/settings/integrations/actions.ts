@@ -23,6 +23,7 @@ import {
   type CleanupSummary,
   type CognitoSyncResult,
 } from "@/server/integrations/admin";
+import { replayEvent } from "@/server/integrations/event-replay";
 import { requestLogger } from "@/server/log/request";
 
 /**
@@ -369,5 +370,20 @@ export async function retrySecretOperationAction(
       message:
         "The secret change was restarted but is not finished yet. It will be retried automatically.",
     };
+  });
+}
+
+/**
+ * Puts a failed event back in the queue (Stage 13.6 Gate 4). The event id and the replay number
+ * the page showed come from the browser and are checked again by the service and PostgreSQL.
+ */
+export async function replayEventAction(
+  slug: string,
+  eventId: string,
+  shownReplayNo: number,
+): Promise<IntegrationActionState> {
+  return run(slug, "replayEvent", async (access) => {
+    await replayEvent(access, { eventId, shownReplayNo });
+    return { message: "The event was put back in the queue." };
   });
 }

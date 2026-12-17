@@ -33,6 +33,7 @@ import {
   syncApiClientsAction,
   updateIntegrationAction,
 } from "../actions";
+import { eventsHref } from "../events/event-format";
 import { formatTime } from "../format";
 import { IntegrationForm } from "../integration-form";
 import { IntegrationStatusBadge, NotConfiguredNotice, SectionCard } from "../parts";
@@ -104,6 +105,12 @@ async function Integration({
           {detail.actingUserName ?? "an owner or admin"} · created{" "}
           {formatTime(detail.integration.createdAt)}
         </p>
+        <Link
+          href={eventsHref(orgSlug, { integration: id })}
+          className="mt-2 inline-block text-sm font-medium text-brand-700 hover:underline dark:text-brand-300"
+        >
+          View events of this integration →
+        </Link>
       </div>
 
       {!configured && !archived && <NotConfiguredNotice />}

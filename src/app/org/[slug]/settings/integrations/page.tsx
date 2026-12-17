@@ -8,6 +8,7 @@ import { cleanupOnPageView, listIntegrations } from "@/server/integrations/admin
 import { getIntegrationServices } from "@/server/integrations/config";
 import { OrgPageSkeleton } from "../../_training/org-skeleton";
 import { createIntegrationAction } from "./actions";
+import { eventsPath } from "./events/event-format";
 import { formatTime } from "./format";
 import { IntegrationForm } from "./integration-form";
 import { IntegrationStatusBadge, NotConfiguredNotice } from "./parts";
@@ -57,6 +58,12 @@ async function Integrations({ params }: { params: Promise<{ slug: string }> }) {
           Connect other systems to CredentialTrack: API credentials let them call the API, and a
           webhook signing secret lets them send events. Owners and admins manage integrations.
         </p>
+        <Link
+          href={eventsPath(access.org.slug)}
+          className="mt-2 inline-block text-sm font-medium text-brand-700 hover:underline dark:text-brand-300"
+        >
+          View events →
+        </Link>
       </div>
 
       {!configured && <NotConfiguredNotice />}

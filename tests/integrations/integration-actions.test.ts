@@ -1,15 +1,18 @@
+import { refresh } from "next/cache";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   archiveIntegrationAction,
   createIntegrationAction,
   issueApiCredentialAction,
   issueSigningSecretAction,
+  replayEventAction,
   revokeApiCredentialAction,
   updateIntegrationAction,
 } from "@/app/org/[slug]/settings/integrations/actions";
 import { checkOrgPermission } from "@/server/authz/org-access";
 import { RuleViolationError, UnavailableError } from "@/server/errors";
 import * as admin from "@/server/integrations/admin";
+import { replayEvent } from "@/server/integrations/event-replay";
 
 /** Integrations Server Actions (Stage 13.2): permission re-check, messages, one-time values. */
 vi.mock("@/server/authz/org-access", () => ({ checkOrgPermission: vi.fn() }));
@@ -39,6 +42,8 @@ vi.mock("@/server/integrations/admin", () => ({
   syncApiClients: vi.fn(),
   updateIntegration: vi.fn(),
 }));
+
+vi.mock("@/server/integrations/event-replay", () => ({ replayEvent: vi.fn() }));
 
 const ACCESS = {
   status: "ok" as const,
@@ -192,5 +197,59 @@ describe("integrations actions", () => {
     );
     const result = await issueApiCredentialAction("northwind", ID);
     expect(result.message).toBe("Two API credentials exist already. Revoke one first.");
+  });
+});
+
+/** Stage 13.6 Gate 4 (T21). */
+describe("replayEventAction", () => {
+  // What a browser can send: the three bound values, then the form.
+  const call = (fields: Record<string, string> = {}) =>
+    (replayEventAction as (...args: unknown[]) => ReturnType<typeof replayEventAction>)(
+      "northwind",
+      ID,
+      2,
+      idle,
+      fd(fields),
+    );
+
+  it("replays for the checked caller and refreshes the page", async () => {
+    expect(await call()).toEqual({
+      status: "success",
+      message: "The event was put back in the queue.",
+    });
+    expect(checkOrgPermission).toHaveBeenCalledWith("northwind", "integrations:manage");
+    expect(replayEvent).toHaveBeenCalledExactlyOnceWith(CALLER, { eventId: ID, shownReplayNo: 2 });
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores an organization, user or role sent by the browser", async () => {
+    await call({ organizationId: "x", orgId: "x", userId: "x", role: "owner", shownReplayNo: "9" });
+    expect(replayEvent).toHaveBeenCalledExactlyOnceWith(CALLER, { eventId: ID, shownReplayNo: 2 });
+  });
+
+  it.each(["forbidden", "not-found", "suspended"] as const)(
+    "permission check says %s: the service is not called",
+    async (status) => {
+      vi.mocked(checkOrgPermission).mockResolvedValue({ status } as never);
+      expect((await call()).status).toBe("error");
+      expect(replayEvent).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["unauthenticated", "stale-session"] as const)("%s: sign in", async (status) => {
+    vi.mocked(checkOrgPermission).mockResolvedValue({ status } as never);
+    await expect(call()).rejects.toThrow("REDIRECT:/auth/login?returnTo=");
+    expect(replayEvent).not.toHaveBeenCalled();
+  });
+
+  it("shows a refusal and the current state; hides an unexpected error", async () => {
+    vi.mocked(replayEvent).mockRejectedValueOnce(new RuleViolationError("Already waiting."));
+    expect(await call()).toMatchObject({ status: "error", message: "Already waiting." });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    vi.mocked(replayEvent).mockRejectedValueOnce(new Error("event_not_replayable SECRETMARK"));
+    expect(await call()).toEqual({
+      status: "error",
+      message: "Something went wrong. Please try again.",
+    });
   });
 });
