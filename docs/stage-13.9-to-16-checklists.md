@@ -1,6 +1,6 @@
 # Checklists for Stages 13.9 to 16
 
-Written 2026-12-17. Preparation only: no code of these stages exists yet. Scope and reasons are in the
+Written 2026-12-17, updated the same day. Stage 15 is built. The local part of 13.9 is done ([report](stage-13.9-implementation-report.md)); its AWS part is open. There is no code of 14 and 16 yet ([preparation](stage-14-16-preparation.md)). Scope and reasons are in the
 [plan to 20 December](accelerated-plan-to-2026-12-20.md), decisions D1 to D7 in its Section 5.
 
 🔒 = needs an approval first. ☁️ = only possible on real AWS.
@@ -9,19 +9,20 @@ Written 2026-12-17. Preparation only: no code of these stages exists yet. Scope 
 
 ### On this computer
 
-- [ ] New test of the whole path: signed webhook → stored event → processor → enrollment → visible through the API, with two organizations
-- [ ] The same webhook twice: one event, one enrollment
-- [ ] Replay through the API: the event runs again, and no second enrollment appears
-- [ ] Disabled integration: the webhook and the API are refused at once
-- [ ] Full test suite with one worker; infrastructure tests
-- [ ] Types, lint, formatting, migration check
-- [ ] Production build (with little memory: the known workaround, then restore the setting)
-- [ ] Secret scan of all outgoing changes
-- [ ] Manual test of the integrations pages in the browser
-- [ ] Runbook: rotate a signing secret, rotate an API secret, rotate a database password, replay a failed event, remove a left-over Cognito
+- [x] New test of the whole path (`tests/db/integration-full-path.test.ts`): signed webhook → stored event → processor → enrollment → visible through the API, with two organizations
+- [x] The same webhook twice: one event, one enrollment
+- [x] Replay through the API: the event runs again, and no second enrollment appears
+- [x] Disabled integration: the webhook and the API are refused at once
+- [x] Full test suite with one worker; infrastructure tests
+- [x] Types, lint, formatting, migration check
+- [x] Production build with its type check, in a temporary copy without any secret
+- [x] Secret scan of all outgoing changes (16 commits; repeat before every push)
+- [x] Test of the integrations pages in the browser: 85 checks. Found and corrected: the new secret was not shown after a rotation
+- [x] [Runbook](integration-runbook.md), draft: rotate a signing secret, rotate an API secret, rotate a database password, replay a failed event, remove a left-over Cognito
       client, database not reachable
-- [ ] Compare the [integrator guide](integrator-guide.md) with the real answers
-- [ ] Update the design and the progress report
+- [x] Compare the [integrator guide](integrator-guide.md) with the real answers: 47 checks, every status code of the guide except 500. Guide corrected
+- [x] Update the design and the progress report; final [report](stage-13.9-implementation-report.md)
+- [ ] 🔒 Commit and push the 13.9 files, then the GitHub checks
 
 ### On AWS ☁️ 🔒
 
@@ -37,14 +38,14 @@ Written 2026-12-17. Preparation only: no code of these stages exists yet. Scope 
 
 ### Before the code 🔒
 
-- [ ] D3: search method (recommended: full-text search of PostgreSQL)
+- [ ] D3 ([decision paper](stage-14-15-decisions.md)): search method (recommended: full-text search of PostgreSQL)
 - [ ] Migration: text pieces with the organization, material and page; daily counter per person. Row security on both
 - [ ] Packages: one for PDF text, one for Bedrock. Name, licence and size are shown first
 - [ ] Cost limit per day; Bedrock access (D5)
 
 ### Build
 
-- [ ] Read text from PDF, Word, PowerPoint and text files, with limits for size, pages and time
+- [ ] Read text from PDF, Word and PowerPoint files, with limits for size, pages and time
 - [ ] Text is created with the material and removed with it
 - [ ] Search as the signed-in person: only materials of their own courses, decided by the database
 - [ ] Model adapter: Bedrock, and a test model without network. In production the test model is refused
@@ -66,27 +67,31 @@ Written 2026-12-17. Preparation only: no code of these stages exists yet. Scope 
 
 ## Stage 15 – Automation and reminders
 
+Report: [Stage 15](stage-15-implementation-report.md). Not committed, not deployed.
+
 ### Before the code 🔒
 
-- [ ] D4: own Lambda now, n8n later
-- [ ] Migration: new message types, and one function that creates the messages. A unique key per person, reason and day count
-- [ ] Days for the reminders: 90, 60, 30 and expired (recommended)
+- [x] D4 ([decision paper](stage-14-15-decisions.md)): own Lambda now, n8n later
+- [x] Migration: new message types, and one function that creates the messages. A unique key per person, reason and day count
+- [x] Days for the reminders: 90, 60, 30 and expired (recommended)
 
 ### Build
 
-- [ ] Function for certificates that expire soon or have expired. Revoked and replaced ones are skipped
-- [ ] Function for cohorts that end soon while required training is not finished
-- [ ] Decide days in the time zone of the organization
-- [ ] Daily Lambda with the existing pattern. Its schedule is new infrastructure code, deployment has its own approval
-- [ ] Texts and links in the list of messages
+- [x] Function for certificates that expire soon or have expired. Revoked and replaced ones are skipped
+- [x] Function for cohorts that end soon, for learners whose enrollment is still active
+- [x] Count days in UTC (the database has no time zone per organization)
+- [x] Lambda with the existing pattern, every 6 hours. Its schedule is new infrastructure code
+- [ ] 🔒 ☁️ Deployment
+- [x] Texts and links in the list of messages
+- [ ] Look at the messages in the browser (needs a database with 0058)
 
 ### Tests
 
-- [ ] Two runs at the same time and a repeated run: each message exists once
-- [ ] A missed day is made up for on the next run
-- [ ] Only active members of the organization get messages. Suspended organizations get none
-- [ ] Days around a time change and at the end of a month
-- [ ] The log holds counts only
+- [x] Two runs at the same time and a repeated run: each message exists once
+- [x] A missed day is made up for on the next run
+- [x] Only active members of the organization get messages. Suspended organizations get none
+- [x] Days around a time change and at the end of a month
+- [x] The log holds counts only
 - [ ] Later: email (SES answer), n8n (written licence answer)
 
 ## Stage 16 – Security and production readiness
@@ -111,7 +116,8 @@ Written 2026-12-17. Preparation only: no code of these stages exists yet. Scope 
 - [ ] Files: type, size, quarantine, links that expire
 - [ ] Logs: no names, emails, tokens or secrets
 - [ ] Integrations and assistant: limits, refusals, safe errors
-- [ ] Known weaknesses in packages (`npm audit`), and a secret scan of the whole Git history
+- [ ] 🔒 Update `convex` 1.51.0 to 1.52.0: `npm audit` of 2026-12-17 reports a high weakness in its package `ws`. Infrastructure: one low finding in `aws-cdk-lib`
+- [ ] Known weaknesses in packages (`npm audit`, again at the end), and a secret scan of the whole Git history
 - [ ] Administrator accounts: second factor (decision needed)
 - [ ] Live addresses and ids in documents: the GitHub repository is **public**
 

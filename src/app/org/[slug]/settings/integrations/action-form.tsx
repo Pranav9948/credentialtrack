@@ -7,6 +7,10 @@ import type { IntegrationActionState } from "./actions";
  * A small form around one integrations Server Action (Stage 13.2): hidden fields, a submit
  * button, an optional "Are you sure?" prompt, the result message and - for actions that issue a
  * credential - the one-time credential panel.
+ *
+ * A successful action can make its own button obsolete (a rotation is then "in progress"). Render
+ * the form anyway with `available={false}`: the button goes, the result stays. Removing the whole
+ * form would also remove a secret that is shown only once.
  */
 type Action = (
   state: IntegrationActionState,
@@ -22,6 +26,7 @@ export function ActionForm({
   hidden = {},
   confirmText,
   variant = "secondary",
+  available = true,
   children,
 }: {
   action: Action;
@@ -30,30 +35,34 @@ export function ActionForm({
   hidden?: Record<string, string>;
   confirmText?: string;
   variant?: "primary" | "secondary" | "danger";
+  available?: boolean;
   children?: React.ReactNode;
 }) {
   const [state, formAction, pending] = useActionState(action, idle);
+  if (!available && state.status === "idle") return null;
   return (
     <div className="flex flex-col gap-2">
-      <form
-        action={formAction}
-        onSubmit={(event) => {
-          if (confirmText && !window.confirm(confirmText)) event.preventDefault();
-        }}
-        className="flex flex-wrap items-end gap-2"
-      >
-        {Object.entries(hidden).map(([name, value]) => (
-          <input key={name} type="hidden" name={name} value={value} />
-        ))}
-        {children}
-        <button
-          type="submit"
-          disabled={pending}
-          className={`ui-btn ${BUTTON[variant]} disabled:cursor-not-allowed disabled:opacity-60`}
+      {available && (
+        <form
+          action={formAction}
+          onSubmit={(event) => {
+            if (confirmText && !window.confirm(confirmText)) event.preventDefault();
+          }}
+          className="flex flex-wrap items-end gap-2"
         >
-          {pending ? pendingLabel : label}
-        </button>
-      </form>
+          {Object.entries(hidden).map(([name, value]) => (
+            <input key={name} type="hidden" name={name} value={value} />
+          ))}
+          {children}
+          <button
+            type="submit"
+            disabled={pending}
+            className={`ui-btn ${BUTTON[variant]} disabled:cursor-not-allowed disabled:opacity-60`}
+          >
+            {pending ? pendingLabel : label}
+          </button>
+        </form>
+      )}
       <ActionMessage state={state} />
       <OneTimeCredential state={state} />
     </div>

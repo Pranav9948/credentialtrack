@@ -324,14 +324,14 @@ function ActiveClient({
       )}
 
       <div className="flex flex-wrap gap-4">
-        {canChange && secrets && !rotating && (
-          <ActionForm
-            action={bind(rotateApiSecretAction)}
-            hidden={hidden}
-            label="Rotate secret"
-            pendingLabel="Adding a new secret…"
-          />
-        )}
+        {/* Always rendered: after a rotation it still shows the new secret (see ActionForm). */}
+        <ActionForm
+          action={bind(rotateApiSecretAction)}
+          hidden={hidden}
+          label="Rotate secret"
+          pendingLabel="Adding a new secret…"
+          available={canChange && secrets !== null && !rotating}
+        />
         <ActionForm
           action={bind(revokeApiCredentialAction)}
           hidden={hidden}
@@ -447,14 +447,14 @@ function SigningSecrets({
           ))}
         </ul>
       )}
-      {!archived && configured && live.length < 2 && (
-        <ActionForm
-          action={bind(issueSigningSecretAction)}
-          label={hasActive ? "Rotate signing secret" : "Create signing secret"}
-          pendingLabel="Creating…"
-          variant="primary"
-        />
-      )}
+      {/* Always rendered: after a rotation it still shows the new secret (see ActionForm). */}
+      <ActionForm
+        action={bind(issueSigningSecretAction)}
+        label={hasActive ? "Rotate signing secret" : "Create signing secret"}
+        pendingLabel="Creating…"
+        variant="primary"
+        available={!archived && configured && live.length < 2}
+      />
       {!archived && live.length >= 2 && (
         <p className={small}>
           Two signing secrets exist already. Revoke one before creating another.

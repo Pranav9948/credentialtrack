@@ -109,23 +109,28 @@ the `events.read` scope too. Replaying an `enrollment.requested` event can enrol
 { "error": { "code": "invalid_body", "message": "…", "requestId": "…", "fields": ["learnerId"] } }
 ```
 
+`fields` comes only with 400 and with 422 `invalid_body`. `_` stands for a field that we do not know.
+
 Use `code` in your program, not `message`. Give us the `requestId` (also in the `x-request-id` header) when you need help.
 
-| Status             | Meaning                                                                                                               | What to do                                                |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| 400, 413, 415, 422 | The request is wrong. `fields` names the problem                                                                      | Correct it. Do not repeat it unchanged                    |
-| 401                | The token is missing, not valid or expired, or this client was revoked                                                | Get a new token once; then ask the organization           |
-| 403                | The token is good, but a scope is missing, or the integration or organization is not active                           | A new token does not help. Ask the organization           |
-| 404                | Unknown id, or an id of another organization. For an enrollment the code is `cohort_not_found` or `learner_not_found` | Check the id                                              |
-| 409                | Not possible in the current state, e.g. `event_not_replayable`, `enrollment_not_allowed`                              | Read the current data first                               |
-| 429                | Too many requests                                                                                                     | Wait for the seconds in `Retry-After`                     |
-| 500                | A problem on our side                                                                                                 | Contact us with the `requestId`                           |
-| 503                | Temporarily not available                                                                                             | Wait for `Retry-After`, then repeat with the **same key** |
+| Status   | Meaning                                                                                                               | What to do                                                |
+| -------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 400      | The request is wrong: a filter, the `Idempotency-Key` header, or JSON that cannot be read. `fields` names the problem | Correct it. Do not repeat it unchanged                    |
+| 413, 415 | The body is larger than 64 KB, or the `Content-Type` is not `application/json`                                        | Correct it. Do not repeat it unchanged                    |
+| 422      | `invalid_body`: a field is missing, unknown or wrong; `fields` names it. `idempotency_key_reused`: see Section 4      | Correct it. Do not repeat it unchanged                    |
+| 401      | The token is missing, not valid or expired, or this client was revoked                                                | Get a new token once; then ask the organization           |
+| 403      | The token is good, but a scope is missing, or the integration or organization is not active                           | A new token does not help. Ask the organization           |
+| 404      | Unknown id, or an id of another organization. For an enrollment the code is `cohort_not_found` or `learner_not_found` | Check the id                                              |
+| 409      | Not possible in the current state, e.g. `event_not_replayable`, `enrollment_not_allowed`                              | Read the current data first                               |
+| 429      | Too many requests                                                                                                     | Wait for the seconds in `Retry-After`                     |
+| 500      | A problem on our side                                                                                                 | Contact us with the `requestId`                           |
+| 503      | Temporarily not available                                                                                             | Wait for `Retry-After`, then repeat with the **same key** |
 
 Normal limits per integration and minute: 300 reads, 60 changes, 120 webhooks.
 
-**Always look at the status first.** If a request is refused at the entrance (401 for the token, 403 for a missing scope, or a short problem on
-our side), the answer is only `{ "message": "…" }`, **without** the `error` object above.
+**Always look at the status first.** If a request is refused at the entrance, the answer is only `{ "message": "…" }`, **without** the `error` object above
+and possibly without `Retry-After`. This can be a 401 for the token, a 403 for a missing scope, a 404 for an unknown address, a 429 when very many
+requests arrive at once, or a short problem on our side (500 or 503). After a 429 or 503 without `Retry-After`, wait a few seconds, and longer each time.
 
 ## 6. Webhooks
 
@@ -164,13 +169,26 @@ export function signedHeaders(secret, deliveryId, body) {
 }
 ```
 
-| Status        | Meaning                                                                             |
-| ------------- | ----------------------------------------------------------------------------------- |
-| 202           | Accepted. It is processed afterwards; use the `eventId` to follow it                |
-| 200           | We already had this delivery. Nothing is done twice                                 |
-| 401           | Signature, timestamp (more than 5 minutes off) or integration not valid             |
-| 409           | This delivery id was used for a different body                                      |
-| 413, 415, 422 | The body is too large (64 KB), not JSON, or not a valid event                       |
-| 429, 503      | Try again later with the **same delivery id** and a **new timestamp and signature** |
+| Status        | Meaning                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| 202           | Accepted. It is processed afterwards; use the `eventId` to follow it                              |
+| 200           | We already had this delivery. Nothing is done twice                                               |
+| 401           | Signature, timestamp (more than 5 minutes off) or integration not valid                           |
+| 409           | This delivery id was used for a different body                                                    |
+| 413, 415, 422 | The body is too large (64 KB), not JSON (also when the JSON cannot be read), or not a valid event |
+| 429, 503      | Try again later with the **same delivery id** and a **new timestamp and signature**               |
+
+The answer to an accepted webhook, and to a refused one:
+
+```json
+{ "data": { "eventId": "5c0e…", "status": "pending" } }
+```
+
+```json
+{ "error": { "code": "invalid_payload", "message": "…", "fields": ["data"] } }
+```
+
+The status is `duplicate` for a delivery we already had. Webhook errors have no `requestId`; give us the delivery id and the time when you need
+help. `fields` comes only with 422. With 429 and 503, wait for `Retry-After`.
 
 **Changing the signing secret:** for a time, the old and the new secret both work. Switch to the new one before the old one ends.
