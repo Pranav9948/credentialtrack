@@ -1002,6 +1002,125 @@ describe.skipIf(!hasTestDatabase)("Stage 13.5 event processor (real PostgreSQL)"
     });
   });
 
+  // ====================================================================== broken connection
+  describe("a database connection that breaks while an event is processed", () => {
+    /** Starts one run, waits until it is blocked on the event row, and gives its backend id. */
+    async function blockedRun(o: Org) {
+      await makeDue(o.eventEnroll);
+      const store = createPgProcessorStore(pool());
+      const claimed = (await store.claimOne())!;
+      tokens.add(claimed.claimToken);
+      expect(claimed.eventId).toBe(o.eventEnroll);
+      const blocker = new pg.Client({ connectionString: TEST_DB.admin });
+      await blocker.connect();
+      clients.push(blocker);
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT 1 FROM inbound_events WHERE id = $1 FOR UPDATE", [o.eventEnroll]);
+      // The event is already claimed: hand it to the worker as its next event.
+      let next: ClaimedEvent | null = claimed;
+      const handed: ProcessorStore = {
+        claimOne: async () => {
+          const e = next;
+          next = null;
+          return e;
+        },
+        process: (e) => store.process(e),
+        fail: (e, code, permanent) => store.fail(e, code, permanent),
+      };
+      const running = runEventProcessor({ store: handed, log }, { maxEvents: 1 });
+      const blockerPid = await pidOf(blocker);
+      let pid: number | undefined;
+      for (let i = 0; i < 200 && pid === undefined; i++) {
+        const { rows } = await q(
+          "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+          [blockerPid],
+        );
+        pid = rows[0]?.pid;
+        if (pid === undefined) await new Promise((r) => setTimeout(r, 20));
+      }
+      if (pid === undefined) {
+        await blocker.query("ROLLBACK");
+        throw new Error("the run never waited for the event");
+      }
+      return { running, blocker, pid };
+    }
+
+    it("the run survives, the failure is recorded, and the retry enrolls exactly once", async () => {
+      const o = await newOrg("broken");
+      const { running, blocker, pid } = await blockedRun(o);
+      const ended = async () =>
+        (await q("SELECT 1 FROM pg_stat_activity WHERE pid = $1", [pid])).rowCount === 0;
+      await q("SELECT pg_terminate_backend($1)", [pid]);
+      for (let i = 0; i < 200 && !(await ended()); i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      await blocker.query("ROLLBACK");
+
+      expect(await running).toMatchObject({ claimed: 1, succeeded: 0, retrying: 1, unrecorded: 0 });
+      expect(await event(o.eventEnroll)).toMatchObject({
+        status: "retrying",
+        claim_token: null,
+        last_error_code: "db_unavailable",
+      });
+      expect(await enrollments(o, o.learner2)).toBe(0);
+      expect(await enrollmentAudits(o)).toEqual([]);
+
+      await makeDue(o.eventEnroll);
+      expect(await runOnce()).toMatchObject({ succeeded: 1 });
+      expect(await enrollments(o, o.learner2)).toBe(1);
+      expect(await enrollmentAudits(o)).toHaveLength(1);
+      await retire(o);
+    }, 30_000);
+
+    it("closed between the change and COMMIT: only an event tells us; all undone, then one effect", async () => {
+      const o = await newOrg("broken2");
+      await makeDue(o.eventEnroll);
+      const real = pool() as unknown as pg.Pool;
+      let listeners = -1;
+      const breaking: ProcessorPool = {
+        async connect() {
+          const c = await real.connect();
+          const query = c.query.bind(c) as (text: string, params?: unknown[]) => Promise<never>;
+          return {
+            async query(text: string, params?: unknown[]) {
+              if (text === "COMMIT" && listeners < 0) {
+                const pid = await pidOf(c as unknown as pg.Client);
+                const gone = new Promise((resolve) => c.once("end", resolve));
+                // No query is running now. Without this listener the process would end here.
+                listeners = c.listenerCount("error");
+                if (listeners > 0) {
+                  await q("SELECT pg_terminate_backend($1)", [pid]);
+                  await gone;
+                }
+              }
+              return query(text, params);
+            },
+            release: (broken) => c.release(broken),
+            on: (name, listener) => c.on(name, listener),
+            removeListener: (name, listener) => c.removeListener(name, listener),
+          };
+        },
+      };
+      expect(await runOnce(recording(createPgProcessorStore(breaking)))).toMatchObject({
+        claimed: 1,
+        succeeded: 0,
+        retrying: 1,
+      });
+      expect(listeners).toBe(1);
+      expect(await event(o.eventEnroll)).toMatchObject({
+        status: "retrying",
+        last_error_code: "db_unavailable",
+      });
+      expect(await enrollments(o, o.learner2)).toBe(0);
+
+      await makeDue(o.eventEnroll);
+      expect(await runOnce()).toMatchObject({ succeeded: 1 });
+      expect(await enrollments(o, o.learner2)).toBe(1);
+      expect(await enrollmentAudits(o)).toHaveLength(1);
+      await retire(o);
+    }, 30_000);
+  });
+
   // ================================================================================= logs
   describe("logs", () => {
     it("no payload, claim token, learner/cohort id, PostgreSQL message or connection string in any log line", () => {

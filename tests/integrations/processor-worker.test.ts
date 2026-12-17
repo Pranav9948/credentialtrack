@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import {
   PROCESSOR_USAGE,
@@ -12,7 +13,6 @@ import {
   type ClaimedEvent,
   type CleanupCounts,
   type FailResult,
-  type ProcessorClient,
   type ProcessorStore,
 } from "@/server/integrations/processor/store";
 import { runEventProcessor, type ProcessorLogger } from "@/server/integrations/processor/worker";
@@ -239,22 +239,26 @@ describe("runEventProcessor", () => {
   });
 });
 
+type Store = ReturnType<typeof createPgProcessorStore>;
+
 describe("createPgProcessorStore", () => {
-  function fakePool(role: string, answers: Record<string, unknown[]> = {}) {
+  function fakePool(role: string, answers: Record<string, unknown[] | (() => unknown[])> = {}) {
     const queries: string[] = [];
     const released: unknown[] = [];
-    const client: ProcessorClient = {
+    // A real EventEmitter: like a pg client, it THROWS on an "error" event without a listener.
+    const client = Object.assign(new EventEmitter(), {
       async query<R extends Record<string, unknown>>(text: string) {
         queries.push(text);
         if (text.startsWith("SELECT current_user")) return { rows: [{ role }] as unknown as R[] };
         const key = Object.keys(answers).find((k) => text.includes(k));
-        const answer = key ? answers[key] : [];
+        const found = key ? answers[key] : [];
+        const answer = typeof found === "function" ? found() : found;
         if (answer instanceof Error) throw answer;
         return { rows: answer as R[] };
       },
-      release: (destroy) => void released.push(destroy),
-    };
-    return { pool: { connect: async () => client }, queries, released };
+      release: (destroy?: boolean | Error) => void released.push(destroy),
+    });
+    return { pool: { connect: async () => client }, queries, released, client };
   }
 
   it("T2 runs in one transaction with the timeouts, then commits", async () => {
@@ -264,10 +268,10 @@ describe("createPgProcessorStore", () => {
     const store = createPgProcessorStore(pool);
     expect(await store.process(ev("e1"))).toEqual({ outcome: "created" });
     expect(queries).toEqual([
+      "SELECT current_user AS role",
       "BEGIN",
       "SET LOCAL statement_timeout = '30s'",
       "SET LOCAL lock_timeout = '5s'",
-      "SELECT current_user AS role",
       "SELECT app.processor_process_event($1, $2) AS r",
       "COMMIT",
     ]);
@@ -280,7 +284,7 @@ describe("createPgProcessorStore", () => {
     });
     await expect(createPgProcessorStore(a.pool).process(ev("e1"))).rejects.toBe(socket);
     expect(a.released).toEqual([socket]);
-    expect(a.queries.at(-1)).toBe("ROLLBACK");
+    expect(a.queries).not.toContain("ROLLBACK"); // the connection is closed instead
 
     const database = Object.assign(new Error("invalid_payload"), {
       code: "22023",
@@ -290,7 +294,76 @@ describe("createPgProcessorStore", () => {
       processor_process_event: database as unknown as unknown[],
     });
     await expect(createPgProcessorStore(b.pool).process(ev("e1"))).rejects.toBe(database);
+    expect(b.queries.at(-1)).toBe("ROLLBACK");
     expect(b.released).toEqual([undefined]);
+  });
+
+  const LOST = () => new Error("Connection terminated unexpectedly");
+  const P = "credentialtrack_integration_processor";
+
+  it("a connection that breaks during an event is recorded as a failure, not an uncaught error", async () => {
+    const pools = [
+      fakePool(P, {
+        processor_claim_events: [{ event_id: "e1", claim_token: "t", event_type: "ping" }],
+      }),
+      fakePool(P, {
+        // What pg does: the event comes first, then the running query is rejected.
+        processor_process_event: () => {
+          pools[1].client.emit("error", LOST());
+          throw LOST();
+        },
+      }),
+      fakePool(P, { processor_fail_event: [{ event_status: "retrying", next_attempt_at: null }] }),
+    ];
+    let used = 0;
+    const store = createPgProcessorStore({ connect: () => pools[used++].pool.connect() });
+    const { lines, log } = capture();
+    const s = await runEventProcessor({ store, log }, { maxEvents: 1 });
+    expect(s).toMatchObject({ claimed: 1, succeeded: 0, retrying: 1, unrecorded: 0 });
+    expect(lines[0].fields).toMatchObject({ code: "db_unavailable", status: "retrying" });
+    // Nothing more is sent on the dead connection, and it is not reused.
+    expect(pools[1].queries.at(-1)).toContain("processor_process_event");
+    expect(pools.map((p) => p.released)).toEqual([[undefined], [expect.any(Error)], [undefined]]);
+    expect(pools.map((p) => p.client.listenerCount("error"))).toEqual([0, 0, 0]);
+  });
+
+  it.each([
+    ["claim", "processor_claim_events", (s: Store) => s.claimOne()],
+    ["fail", "processor_fail_event", (s: Store) => s.fail(ev("e1"), "internal", false)],
+    ["clean-up", "processor_retention_cleanup", (s: Store) => s.cleanup()],
+  ])("a connection that breaks during the %s call is not reused", async (_name, sql, run) => {
+    const p = fakePool(P, {
+      [sql]: () => {
+        p.client.emit("error", LOST());
+        throw LOST();
+      },
+    });
+    await expect(run(createPgProcessorStore(p.pool))).rejects.toThrow("terminated");
+    expect(p.released).toEqual([expect.any(Error)]);
+    expect(p.client.listenerCount("error")).toBe(0);
+  });
+
+  it("an answer that arrived before the connection broke counts, but the connection is closed", async () => {
+    const p = fakePool(P, {
+      COMMIT: () => {
+        p.client.emit("error", LOST());
+        return [];
+      },
+    });
+    expect(await createPgProcessorStore(p.pool).process(ev("e1"))).toEqual({ outcome: "done" });
+    expect(p.released).toEqual([expect.any(Error)]);
+  });
+
+  it("a FATAL error from PostgreSQL ends the connection: no ROLLBACK, not reused", async () => {
+    const fatal = Object.assign(pgError("57P01", "terminating connection"), { severity: "FATAL" });
+    const p = fakePool(P, {
+      processor_process_event: () => {
+        throw fatal;
+      },
+    });
+    await expect(createPgProcessorStore(p.pool).process(ev("e1"))).rejects.toBe(fatal);
+    expect(p.queries).not.toContain("ROLLBACK");
+    expect(p.released).toEqual([fatal]);
   });
 
   it("refuses any other database role before running anything", async () => {
@@ -299,7 +372,7 @@ describe("createPgProcessorStore", () => {
     await expect(store.claimOne()).rejects.toBeInstanceOf(ProcessorRoleError);
     await expect(store.process(ev("e1"))).rejects.toBeInstanceOf(ProcessorRoleError);
     expect(queries.some((q) => q.includes("app.processor_"))).toBe(false);
-    expect(queries).toContain("ROLLBACK");
+    expect(queries).not.toContain("BEGIN");
     await expect(store.cleanup()).rejects.toBeInstanceOf(ProcessorRoleError);
     expect(queries.some((q) => q.includes("app.processor_"))).toBe(false);
   });
