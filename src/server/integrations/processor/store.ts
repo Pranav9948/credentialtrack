@@ -75,6 +75,14 @@ export interface ProcessorClient {
     params?: unknown[],
   ): Promise<{ rows: R[] }>;
   release(destroy?: boolean | Error): void;
+  on(event: "error", listener: (error: Error) => void): unknown;
+  removeListener(event: "error", listener: (error: Error) => void): unknown;
+}
+
+/** A connection in use. `lost`: it broke and must not get another statement, not even ROLLBACK. */
+interface Connection extends Pick<ProcessorClient, "query"> {
+  readonly lost: boolean;
+  discard(reason: unknown): void;
 }
 
 /** The part of a pg pool the store uses. */
@@ -92,31 +100,56 @@ export class ProcessorRoleError extends Error {
 export function createPgProcessorStore(pool: ProcessorPool): ProcessorStore & CleanupStore {
   const checked = new WeakSet<ProcessorClient>();
 
-  async function assertRole(client: ProcessorClient) {
-    if (checked.has(client)) return;
-    const { rows } = await client.query<{ role: string }>("SELECT current_user AS role");
-    if (rows[0]?.role !== PROCESSOR_ROLE) throw new ProcessorRoleError();
-    checked.add(client);
-  }
-
-  /** One statement on a checked connection; a broken connection is not returned to the pool. */
-  async function single<T>(run: (client: ProcessorClient) => Promise<T>): Promise<T> {
+  /**
+   * Lends one connection to `run` and always takes it back (same rules as the external API store).
+   *
+   * The pool listens for connection errors only while a connection is IDLE. Without a listener of
+   * our own, a connection that breaks during an event would raise an uncaught "error" event and
+   * end the whole process. A broken connection is closed, never reused; PostgreSQL then rolls its
+   * open transaction back by itself.
+   */
+  async function withConnection<T>(run: (connection: Connection) => Promise<T>): Promise<T> {
     const client = await pool.connect();
     let broken: Error | undefined;
+    const discard = (reason: unknown) => {
+      broken ??= reason instanceof Error ? reason : new Error("The connection is not usable");
+    };
+    client.on("error", discard);
+    const connection: Connection = {
+      get lost() {
+        return broken !== undefined;
+      },
+      discard,
+      async query(text, params) {
+        try {
+          return await client.query(text, params);
+        } catch (error) {
+          if (!leavesConnectionUsable(error)) discard(error);
+          throw error;
+        }
+      },
+    };
     try {
-      await assertRole(client);
-      return await run(client);
-    } catch (error) {
-      if (!hasSqlState(error)) broken = error as Error;
-      throw error;
+      if (!checked.has(client)) {
+        const { rows } = await connection.query<{ role: string }>("SELECT current_user AS role");
+        if (rows[0]?.role !== PROCESSOR_ROLE) {
+          const error = new ProcessorRoleError();
+          discard(error);
+          throw error;
+        }
+        checked.add(client);
+      }
+      return await run(connection);
     } finally {
+      // In this order: the pool adds its own listener first, so there is no moment without one.
       client.release(broken);
+      client.removeListener("error", discard);
     }
   }
 
   return {
     claimOne() {
-      return single(async (client) => {
+      return withConnection(async (client) => {
         const { rows } = await client.query<{
           event_id: string;
           claim_token: string;
@@ -129,37 +162,31 @@ export function createPgProcessorStore(pool: ProcessorPool): ProcessorStore & Cl
       });
     },
 
-    async process(event) {
-      const client = await pool.connect();
-      let broken: Error | undefined;
-      let open = false;
-      try {
-        await client.query("BEGIN");
-        open = true;
-        await client.query(`SET LOCAL statement_timeout = '${PROCESS_STATEMENT_TIMEOUT}'`);
-        await client.query(`SET LOCAL lock_timeout = '${PROCESS_LOCK_TIMEOUT}'`);
-        await assertRole(client);
-        const { rows } = await client.query<{ r: Record<string, unknown> | null }>(
-          "SELECT app.processor_process_event($1, $2) AS r",
-          [event.eventId, event.claimToken],
-        );
-        // Success is reported only AFTER the commit (rule 9). If COMMIT itself fails the
-        // outcome is unknown: the error propagates, and the later fail call is refused with
-        // claim_invalid if the commit did happen.
-        await client.query("COMMIT");
-        open = false;
-        return { outcome: safeOutcome(rows[0]?.r) };
-      } catch (error) {
-        if (open) await client.query("ROLLBACK").catch(() => undefined);
-        if (!hasSqlState(error)) broken = error as Error;
-        throw error;
-      } finally {
-        client.release(broken);
-      }
+    process(event) {
+      return withConnection(async (client) => {
+        try {
+          await client.query("BEGIN");
+          await client.query(`SET LOCAL statement_timeout = '${PROCESS_STATEMENT_TIMEOUT}'`);
+          await client.query(`SET LOCAL lock_timeout = '${PROCESS_LOCK_TIMEOUT}'`);
+          const { rows } = await client.query<{ r: Record<string, unknown> | null }>(
+            "SELECT app.processor_process_event($1, $2) AS r",
+            [event.eventId, event.claimToken],
+          );
+          // Success is reported only AFTER the commit (rule 9). If COMMIT itself fails the
+          // outcome is unknown: the error propagates, and the later fail call is refused with
+          // claim_invalid if the commit did happen.
+          await client.query("COMMIT");
+          return { outcome: safeOutcome(rows[0]?.r) };
+        } catch (error) {
+          // A connection that cannot even roll back is not reused.
+          if (!client.lost) await client.query("ROLLBACK").catch(client.discard);
+          throw error;
+        }
+      });
     },
 
     fail(event, code, permanent) {
-      return single(async (client) => {
+      return withConnection(async (client) => {
         const { rows } = await client.query<{
           event_status: FailResult["status"];
           next_attempt_at: Date | null;
@@ -174,7 +201,7 @@ export function createPgProcessorStore(pool: ProcessorPool): ProcessorStore & Cl
     },
 
     cleanup() {
-      return single(async (client) => {
+      return withConnection(async (client) => {
         const { rows } = await client.query<{ r: Record<string, unknown> | null }>(
           "SELECT app.processor_retention_cleanup() AS r",
         );
@@ -208,13 +235,11 @@ function cleanupCounts(result: Record<string, unknown> | null | undefined): Clea
 }
 
 /**
- * An error SENT BY PostgreSQL (it carries a severity and a SQLSTATE): the connection is still
- * usable. Anything else (a socket error such as EPIPE, a timeout) may mean a broken connection,
- * which is then destroyed instead of returned to the pool.
+ * Only an ordinary error that PostgreSQL itself sent leaves the connection usable. FATAL and PANIC
+ * end it (a restart, or an administrator closed it), and an error without a severity comes from the
+ * driver or the network.
  */
-function hasSqlState(error: unknown): boolean {
-  const e = error as { code?: unknown; severity?: unknown } | null;
-  return (
-    typeof e?.severity === "string" && typeof e.code === "string" && /^[0-9A-Z]{5}$/.test(e.code)
-  );
+function leavesConnectionUsable(error: unknown): boolean {
+  const severity = (error as { severity?: unknown } | null)?.severity;
+  return typeof severity === "string" && severity !== "FATAL" && severity !== "PANIC";
 }
