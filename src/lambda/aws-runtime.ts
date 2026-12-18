@@ -37,8 +37,11 @@ export class AwsConfigError extends Error {
 const BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 const SECRET_ARN = /^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:\d{12}:secret:[A-Za-z0-9/_+=.@-]+$/;
 
-export function secretsManagerReader(region: string): SecretReader {
-  const client = new SecretsManagerClient({ region });
+/** `client`: only for tests (a simulated Secrets Manager). */
+export function secretsManagerReader(
+  region: string,
+  client: Pick<SecretsManagerClient, "send"> = new SecretsManagerClient({ region }),
+): SecretReader {
   return {
     async read(secretArn) {
       const r = await client.send(new GetSecretValueCommand({ SecretId: secretArn }));

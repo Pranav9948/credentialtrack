@@ -7,6 +7,9 @@ const PATHS: Record<string, string> = {
   certificates: "M5 4h14v11H5zM9 8h6M9 11h4M10 15l-1 5 3-1.5 3 1.5-1-5",
   reports: "M4 20V10m6 10V4m6 16v-7m4 7H2",
   "assessment-requests": "M9 4h6v3H9zM7 5.5H5.5V21h13V5.5H17M8.5 12l2 2 4-4M8.5 17h7",
+  assistant:
+    "M12 3l1.6 3.9L17.5 8.5l-3.9 1.6L12 14l-1.6-3.9L6.5 8.5l3.9-1.6L12 3ZM18 14l.8 1.9 1.9.8-1.9.8L18 19.4l-.8-1.9-1.9-.8 1.9-.8L18 14ZM6 15l.6 1.4 1.4.6-1.4.6L6 19l-.6-1.4L4 17l1.4-.6L6 15Z",
+  "assistant-materials": "M4 5h16v11H11l-4 4v-4H4V5Zm5 4h6M9 12h4",
   notifications: "M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15L6 16Zm4 4a2 2 0 0 0 4 0",
   "my-training":
     "M4 5.5A1.5 1.5 0 0 1 5.5 4H11v16H5.5A1.5 1.5 0 0 1 4 18.5v-13ZM13 4h5.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H13V4Z",

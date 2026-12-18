@@ -35,6 +35,9 @@ const EXPECTED: Record<Permission, [boolean, boolean, boolean, boolean, boolean]
   "records:view-own": [false, false, false, false, true],
   // Stage 13 integrations (design D3): owners and admins only.
   "integrations:manage": [true, true, false, false, false],
+  // Stage 14 (decision A2): owners, admins and coordinators review; only owners and admins switch.
+  "assistant:review": [true, true, true, false, false],
+  "assistant:switch": [true, true, false, false, false],
 };
 
 const ROLE_ORDER: MemberRole[] = ["owner", "admin", "coordinator", "assessor", "learner"];

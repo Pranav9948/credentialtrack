@@ -18,9 +18,11 @@ describe("Staff link in the organization navigation", () => {
   });
 
   it("learners do not see Staff (or Members or Settings)", () => {
-    // Stage 11.10 adds "My certificates"; Stage 12.3 "My report"; Stage 12.12 removes "My hours".
+    // Stage 11.10 adds "My certificates"; Stage 12.3 "My report"; Stage 12.12 removes "My hours";
+    // Stage 14.6 adds "Ask the assistant".
     expect(keys("learner")).toEqual([
       "overview",
+      "assistant",
       "my-training",
       "my-progress",
       "my-certificates",

@@ -39,6 +39,15 @@ export const ORG_NAV_ITEMS: readonly OrgNavItem[] = [
   },
   // Stage 12.3: the reporting dashboard (owner, admin, coordinator).
   { key: "reports", label: "Reports", path: "reports", permission: "reports:view" },
+  // Stage 14.6: questions to the AI assistant (every member; the page says when it is off).
+  { key: "assistant", label: "Ask the assistant", path: "assistant", permission: "org:view" },
+  // Stage 14.4: which materials the AI assistant may use, and its on/off switch.
+  {
+    key: "assistant-materials",
+    label: "AI assistant",
+    path: "assistant-materials",
+    permission: "assistant:review",
+  },
   { key: "my-training", label: "My training", path: "my-training", permission: "records:view-own" },
   { key: "my-progress", label: "My progress", path: "my-progress", permission: "records:view-own" },
   // Stage 11.10: the learner's own certificates.

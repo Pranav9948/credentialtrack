@@ -46,6 +46,10 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "assessment_request_questions",
       "assessment_requests",
       "assessments",
+      "assistant_chunks",
+      "assistant_materials",
+      "assistant_requests",
+      "assistant_settings",
       "audit_events",
       "certificate_documents",
       "certificate_expiry_flags",
@@ -77,7 +81,7 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "report_exports",
       "users",
     ]);
-    expect(catalog.foreignKeys).toHaveLength(91);
+    expect(catalog.foreignKeys).toHaveLength(97);
     expect(catalog.indexes.length).toBeGreaterThanOrEqual(28);
   });
 
@@ -103,6 +107,10 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "assessment_request_questions",
       "assessment_requests",
       "assessments",
+      "assistant_chunks",
+      "assistant_materials",
+      "assistant_requests",
+      "assistant_settings",
       "audit_events",
       "certificate_documents",
       "certificate_expiry_flags",

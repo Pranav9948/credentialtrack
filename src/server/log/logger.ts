@@ -25,6 +25,14 @@ const isTest = Boolean(process.env.VITEST);
 const isDev = process.env.NODE_ENV === "development";
 const format = process.env.LOG_FORMAT ?? (isDev ? "pretty" : "json");
 
+/**
+ * Drizzle puts the SQL and every parameter into the message of its own error. With a database code
+ * databaseError() catches it; without one (for example a lost connection) only this does.
+ */
+const holdsQuery = (error: unknown, depth = 0): boolean =>
+  error instanceof Error &&
+  (("query" in error && "params" in error) || (depth < 3 && holdsQuery(error.cause, depth + 1)));
+
 /** Logs an error safely: type and codes always; message only when it is safe. */
 export function serializeError(error: unknown): Record<string, unknown> {
   if (!(error instanceof Error)) return { type: typeof error, message: scrubString(String(error)) };
@@ -41,6 +49,7 @@ export function serializeError(error: unknown): Record<string, unknown> {
   if (error instanceof AppError) {
     return { type: error.name, code: error.code, message: error.message };
   }
+  if (holdsQuery(error)) return { type: error.name, message: "Database query failed" };
   return {
     type: error.name,
     message: scrubString(error.message).slice(0, 500),

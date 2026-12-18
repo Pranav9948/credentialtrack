@@ -28,9 +28,11 @@
     "exports:worker": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --no-warnings --import ./scripts/lib/register-src-hooks.mjs scripts/exports/report-export-worker.mts",
     "integrations:processor": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --no-warnings --import ./scripts/lib/register-src-hooks.mjs scripts/integrations/event-processor.mts",
     "reminders": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --no-warnings --import ./scripts/lib/register-src-hooks.mjs scripts/reminders/run.mts",
+    "assistant:reader": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --no-warnings --import ./scripts/lib/register-src-hooks.mjs scripts/assistant/run.mts",
     "docker:dev": "docker compose --env-file .env.db up --build"
   },
   "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1192.0",
     "@aws-sdk/client-cognito-identity-provider": "^3.1185.0",
     "@aws-sdk/client-dynamodb": "^3.1189.0",
     "@aws-sdk/client-kms": "^3.1185.0",
@@ -49,6 +51,7 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "server-only": "^0.0.1",
+    "unpdf": "3.1.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

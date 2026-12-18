@@ -36,6 +36,10 @@ export const PERMISSIONS = [
   // Stage 13: create, rotate, disable, archive and reassign integrations; read their events.
   // Also enforced in PostgreSQL (drizzle/0048: owner, admin).
   "integrations:manage",
+  // Stage 14: the AI assistant. Also enforced in PostgreSQL (drizzle/0059: reviewing for owner,
+  // admin, coordinator; the on/off switch for owner, admin).
+  "assistant:review",
+  "assistant:switch",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -56,6 +60,7 @@ const MANAGE_TRAINING: Permission[] = [
   "learners:enroll",
   "certificates:issue",
   "reports:view",
+  "assistant:review",
 ];
 const ASSESS: Permission[] = ["assessments:conduct"];
 
@@ -69,6 +74,7 @@ const MATRIX: Record<MemberRole, readonly Permission[]> = {
     ...MANAGE_TRAINING,
     ...ASSESS,
     "integrations:manage",
+    "assistant:switch",
   ],
   admin: [
     ...STAFF_COMMON,
@@ -77,6 +83,7 @@ const MATRIX: Record<MemberRole, readonly Permission[]> = {
     ...MANAGE_TRAINING,
     ...ASSESS,
     "integrations:manage",
+    "assistant:switch",
   ],
   coordinator: [...STAFF_COMMON, ...MANAGE_TRAINING, ...ASSESS],
   assessor: [...STAFF_COMMON, ...ASSESS],

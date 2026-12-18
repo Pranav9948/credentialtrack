@@ -39,6 +39,17 @@ export async function acquireProcessorQueueLock(): Promise<() => Promise<void>> 
 }
 
 /**
+ * The assistant's worker functions (Stage 14: reading queue, deletion of old log rows) work across
+ * EVERY organization. Test files that call them hold this lock for the whole file, like above.
+ */
+export async function acquireAssistantQueueLock(): Promise<() => Promise<void>> {
+  const client = new pg.Client({ connectionString: TEST_DB.admin });
+  await client.connect();
+  await client.query("SELECT pg_advisory_lock(hashtext('credentialtrack-test:assistant-queue'))");
+  return () => client.end();
+}
+
+/**
  * The certificate expiry job (app.flag_certificate_expiry) works across EVERY organization.
  * Test files that run it - or that need it to flag, or not flag, a particular certificate - hold
  * this lock for the whole file (beforeAll -> afterAll), so they never overlap when Vitest runs

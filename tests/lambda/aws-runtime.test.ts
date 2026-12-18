@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { loadDatabasePassword, s3StorageFromEnv } from "@/lambda/aws-runtime";
+import { describe, expect, it, vi } from "vitest";
+import type { GetSecretValueCommand } from "@aws-sdk/client-secrets-manager";
+import { loadDatabasePassword, s3StorageFromEnv, secretsManagerReader } from "@/lambda/aws-runtime";
 import type { S3Operations } from "@/server/storage/s3";
 
 /**
@@ -41,6 +42,34 @@ describe("database password from Secrets Manager", () => {
     const env: Record<string, string | undefined> = { DB_SECRET_ARN: ARN };
     await expect(loadDatabasePassword(env, reader)).rejects.toThrow("AccessDeniedException");
     expect(env.PGPASSWORD).toBeUndefined();
+  });
+});
+
+describe("the Secrets Manager reader, simulated (Stage 14.7)", () => {
+  function reader(...answers: (object | Error)[]) {
+    const send = vi.fn<(command: GetSecretValueCommand) => Promise<object>>(async () => {
+      const next = answers.shift();
+      if (next instanceof Error) throw next;
+      return next ?? {};
+    });
+    return {
+      send,
+      read: () => secretsManagerReader("ap-southeast-2", { send } as never).read(ARN),
+    };
+  }
+  it("asks for this secret and returns its text", async () => {
+    const r = reader({ SecretString: "synthetic-password" });
+    expect(await r.read()).toBe("synthetic-password");
+    expect(r.send.mock.calls[0][0].input).toEqual({ SecretId: ARN });
+  });
+  it("refuses a secret without text, and passes errors on without its value", async () => {
+    for (const answer of [{}, { SecretString: "" }, { SecretBinary: new Uint8Array([1]) }]) {
+      await expect(reader(answer).read()).rejects.toThrow("The database secret has no value");
+    }
+    const denied = Object.assign(new Error("AccessDeniedException"), {
+      name: "AccessDeniedException",
+    });
+    await expect(reader(denied).read()).rejects.toBe(denied);
   });
 });
 

@@ -336,6 +336,11 @@ const SAFE_RULE_MESSAGES: Readonly<Record<string, string>> = {
   "The last client secret cannot be deleted": "The last secret of a credential cannot be deleted.",
   "Only secret changes that need attention can be retried":
     "Only secret changes that need attention can be retried.",
+  // Stage 14: the AI assistant (drizzle/0059_assistant.sql)
+  "Please confirm that the material contains no personal data":
+    "Please confirm that the material contains no personal, patient or confidential data.",
+  "The assistant can read PDF, Word and PowerPoint files only":
+    "The assistant can read PDF, Word and PowerPoint files only.",
 };
 
 /**

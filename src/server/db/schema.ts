@@ -1042,6 +1042,8 @@ export const materials = pgTable(
     // Covers the module foreign key; a course's / module's materials.
     index("materials_course_module_idx").on(t.organizationId, t.courseId, t.moduleId),
     uniqueIndex("materials_storage_key_key").on(t.storageKey),
+    // Lets other tables point to a material of the SAME organization (Stage 14).
+    unique("materials_organization_id_id_key").on(t.organizationId, t.id),
     check("materials_title_length", sql`char_length(btrim(${t.title})) BETWEEN 1 AND 200`),
     check(
       "materials_description_length",
@@ -2553,5 +2555,188 @@ export const integrationApiSecretOps = pgTable(
       "integration_api_secret_ops_error_code",
       sql`${t.lastErrorCode} IS NULL OR ${t.lastErrorCode} ~ '^[a-z][a-z0-9_]{0,63}$'`,
     ),
+  ],
+);
+
+// ================================================================ Stage 14: AI training assistant
+// Answers questions from approved training material only. Security, functions and the reasons are
+// in drizzle/0059_assistant.sql. The app role reads assistant_materials (staff only, by policy)
+// and nothing else here; every change goes through the functions in that file.
+//
+// Nothing here ever holds a question or an answer. assistant_chunks holds text of the approved
+// materials, and is deleted together with the approval.
+
+/** PostgreSQL full-text search vector. */
+const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" });
+
+export const ASSISTANT_MATERIAL_STATUSES = ["queued", "reading", "ready", "failed"] as const;
+export type AssistantMaterialStatus = (typeof ASSISTANT_MATERIAL_STATUSES)[number];
+
+/** Why a material could not be read. The last three are tried again (3 attempts). */
+export const ASSISTANT_READ_FAILURES = [
+  "no_text",
+  "encrypted",
+  "broken_file",
+  "too_large",
+  "stale",
+  "storage_unavailable",
+  "database_unavailable",
+  "internal",
+] as const;
+export type AssistantReadFailure = (typeof ASSISTANT_READ_FAILURES)[number];
+
+export const ASSISTANT_RESULTS = ["answered", "not_found", "refused", "failed"] as const;
+export type AssistantResult = (typeof ASSISTANT_RESULTS)[number];
+
+/** Fixed codes: the log cannot hold free text, not even by mistake. */
+export const ASSISTANT_REFUSALS = [
+  "medical_advice",
+  "patient_data",
+  "credential_claim",
+  "personal_data",
+  "confidential",
+  "secret",
+  "not_checkable",
+  "model_refused",
+  "unsupported_answer",
+] as const;
+export const ASSISTANT_FAILURES = [
+  "search_failed",
+  "model_unavailable",
+  "model_timeout",
+  "invalid_reply",
+] as const;
+export type AssistantReason =
+  (typeof ASSISTANT_REFUSALS)[number] | (typeof ASSISTANT_FAILURES)[number];
+
+/** On or off for an organization. No row: off. */
+export const assistantSettings = pgTable("assistant_settings", {
+  organizationId: uuid("organization_id")
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").notNull().default(false),
+  updatedAt: updatedAt(),
+});
+
+/** One row = this material is approved for the assistant. It is also the reading job. */
+export const assistantMaterials = pgTable(
+  "assistant_materials",
+  {
+    organizationId: uuid("organization_id").notNull(),
+    materialId: uuid("material_id").notNull(),
+    approvedByUserId: uuid("approved_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    approvedAt: timestamp("approved_at", { withTimezone: true }).notNull().defaultNow(),
+    status: text("status").$type<AssistantMaterialStatus>().notNull().default("queued"),
+    attempts: smallint("attempts").notNull().default(0),
+    /** The worker's claim; a late result with an old token is refused. */
+    claimToken: uuid("claim_token"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+    failureCode: text("failure_code").$type<AssistantReadFailure>(),
+    chunkCount: integer("chunk_count"),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ name: "assistant_materials_pkey", columns: [t.organizationId, t.materialId] }),
+    foreignKey({
+      name: "assistant_materials_material_fk",
+      columns: [t.organizationId, t.materialId],
+      foreignColumns: [materials.organizationId, materials.id],
+    }).onDelete("cascade"),
+    index("assistant_materials_approved_by_idx").on(t.approvedByUserId),
+    // The worker's search for the next job.
+    index("assistant_materials_open_idx")
+      .on(t.approvedAt)
+      .where(sql`${t.status} IN ('queued', 'reading')`),
+    check("assistant_materials_attempts", sql`${t.attempts} BETWEEN 0 AND 3`),
+    check(
+      "assistant_materials_failure_code",
+      sql`${t.failureCode} IS NULL OR ${t.failureCode} IN (${sqlList(ASSISTANT_READ_FAILURES)})`,
+    ),
+    check(
+      "assistant_materials_lifecycle",
+      sql`(${t.claimToken} IS NULL) = (${t.claimedAt} IS NULL) AND CASE ${t.status}
+         WHEN 'queued' THEN ${t.claimToken} IS NULL AND ${t.failureCode} IS NULL AND ${t.chunkCount} IS NULL AND ${t.finishedAt} IS NULL
+         WHEN 'reading' THEN ${t.claimToken} IS NOT NULL AND ${t.nextAttemptAt} IS NULL AND ${t.failureCode} IS NULL AND ${t.chunkCount} IS NULL AND ${t.finishedAt} IS NULL
+         WHEN 'ready' THEN ${t.claimToken} IS NULL AND ${t.nextAttemptAt} IS NULL AND ${t.failureCode} IS NULL AND ${t.chunkCount} IS NOT NULL AND ${t.chunkCount} BETWEEN 1 AND 2000 AND ${t.finishedAt} IS NOT NULL
+         WHEN 'failed' THEN ${t.claimToken} IS NULL AND ${t.nextAttemptAt} IS NULL AND ${t.failureCode} IS NOT NULL AND ${t.chunkCount} IS NULL AND ${t.finishedAt} IS NOT NULL
+         ELSE false END`,
+    ),
+  ],
+);
+
+/** The text of an approved material in short pieces, with the search index. */
+export const assistantChunks = pgTable(
+  "assistant_chunks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    materialId: uuid("material_id").notNull(),
+    position: integer("position").notNull(),
+    /** Page of a PDF or slide of a presentation. Word files have no fixed pages: NULL. */
+    page: integer("page"),
+    content: text("content").notNull(),
+    search: tsvector("search")
+      .notNull()
+      .generatedAlwaysAs(sql`to_tsvector('pg_catalog.english'::regconfig, content)`),
+  },
+  (t) => [
+    foreignKey({
+      name: "assistant_chunks_material_fk",
+      columns: [t.organizationId, t.materialId],
+      foreignColumns: [assistantMaterials.organizationId, assistantMaterials.materialId],
+    }).onDelete("cascade"),
+    // Covers the foreign key; no two pieces at the same place.
+    uniqueIndex("assistant_chunks_position_key").on(t.organizationId, t.materialId, t.position),
+    index("assistant_chunks_search_idx").using("gin", t.search),
+    check("assistant_chunks_position", sql`${t.position} BETWEEN 1 AND 2000`),
+    check("assistant_chunks_page", sql`${t.page} IS NULL OR ${t.page} BETWEEN 1 AND 5000`),
+    check("assistant_chunks_content", sql`char_length(${t.content}) BETWEEN 1 AND 2000`),
+  ],
+);
+
+/** The request log, and at the same time the daily count. Never question, answer or sources. */
+export const assistantRequests = pgTable(
+  "assistant_requests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    askedAt: timestamp("asked_at", { withTimezone: true }).notNull().defaultNow(),
+    /** NULL: not finished (still running, or the server stopped). */
+    result: text("result").$type<AssistantResult>(),
+    /** Only for "refused" and "failed". */
+    reason: text("reason").$type<AssistantReason>(),
+    sourceCount: smallint("source_count"),
+    durationMs: integer("duration_ms"),
+    inputTokens: integer("input_tokens"),
+    outputTokens: integer("output_tokens"),
+    model: text("model"),
+  },
+  (t) => [
+    index("assistant_requests_day_idx").on(t.organizationId, t.askedAt),
+    index("assistant_requests_user_idx").on(t.userId, t.askedAt),
+    index("assistant_requests_asked_at_idx").on(t.askedAt),
+    check(
+      "assistant_requests_result",
+      sql`CASE WHEN ${t.result} IS NULL THEN ${t.reason} IS NULL AND ${t.sourceCount} IS NULL AND ${t.durationMs} IS NULL
+                 AND ${t.inputTokens} IS NULL AND ${t.outputTokens} IS NULL AND ${t.model} IS NULL
+            ELSE ${t.result} IN (${sqlList(ASSISTANT_RESULTS)}) AND ${t.sourceCount} IS NOT NULL AND ${t.durationMs} IS NOT NULL
+                 AND (${t.result} = 'answered') = (${t.sourceCount} > 0)
+                 AND CASE ${t.result}
+                      WHEN 'refused' THEN ${t.reason} IS NOT NULL AND ${t.reason} IN (${sqlList(ASSISTANT_REFUSALS)})
+                      WHEN 'failed' THEN ${t.reason} IS NOT NULL AND ${t.reason} IN (${sqlList(ASSISTANT_FAILURES)})
+                      ELSE ${t.reason} IS NULL END END`,
+    ),
+    check(
+      "assistant_requests_numbers",
+      sql`${t.sourceCount} BETWEEN 0 AND 20 AND ${t.durationMs} >= 0 AND ${t.inputTokens} >= 0 AND ${t.outputTokens} >= 0`,
+    ),
+    // The name of a model, e.g. "au.anthropic.claude-haiku-5-5": no spaces, at most 80 characters.
+    check("assistant_requests_model", sql`${t.model} ~ '^[a-z0-9.:-]{1,80}$'`),
   ],
 );
