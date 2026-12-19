@@ -2,8 +2,10 @@ import "server-only";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import {
   canonicalContext,
+  outgoingSecretContext,
   signingSecretContext,
   type KmsCallOptions,
+  type KmsContext,
   type KmsDataKeyGenerator,
   type KmsDecryptor,
 } from "./kms";
@@ -23,6 +25,13 @@ import {
 export interface SecretIds {
   organizationId: string;
   integrationId: string;
+  secretId: string;
+}
+
+/** Stage 15.4: an OUTGOING webhook secret belongs to an endpoint, not an integration. */
+export interface OutgoingSecretIds {
+  organizationId: string;
+  endpointId: string;
   secretId: string;
 }
 
@@ -57,8 +66,26 @@ export async function sealSigningSecret(
   secret: string,
   options?: KmsCallOptions,
 ): Promise<SealedSecret> {
+  return seal(kms, signingSecretContext(ids), secret, options);
+}
+
+/** Stage 15.4: seals an outgoing webhook secret (context: organization, endpoint, secret). */
+export async function sealOutgoingSigningSecret(
+  kms: KmsDataKeyGenerator,
+  ids: OutgoingSecretIds,
+  secret: string,
+  options?: KmsCallOptions,
+): Promise<SealedSecret> {
+  return seal(kms, outgoingSecretContext(ids), secret, options);
+}
+
+async function seal(
+  kms: KmsDataKeyGenerator,
+  context: KmsContext,
+  secret: string,
+  options?: KmsCallOptions,
+): Promise<SealedSecret> {
   if (!SIGNING_SECRET_PATTERN.test(secret)) throw new EnvelopeError("invalid_secret");
-  const context = signingSecretContext(ids);
   const dataKey = await kms.generateDataKey(context, options);
   try {
     if (dataKey.plaintext.length !== 32) throw new EnvelopeError("invalid_data_key");
@@ -91,7 +118,25 @@ export async function openSigningSecret(
   sealed: Omit<SealedSecret, "kmsKeyArn">,
   options?: KmsCallOptions,
 ): Promise<string> {
-  const context = signingSecretContext(ids);
+  return open(kms, signingSecretContext(ids), sealed, options);
+}
+
+/** Stage 15.4: opens an outgoing webhook secret (used only by the Automation API Lambda). */
+export async function openOutgoingSigningSecret(
+  kms: KmsDecryptor,
+  ids: OutgoingSecretIds,
+  sealed: Omit<SealedSecret, "kmsKeyArn">,
+  options?: KmsCallOptions,
+): Promise<string> {
+  return open(kms, outgoingSecretContext(ids), sealed, options);
+}
+
+async function open(
+  kms: KmsDecryptor,
+  context: KmsContext,
+  sealed: Omit<SealedSecret, "kmsKeyArn">,
+  options?: KmsCallOptions,
+): Promise<string> {
   if (sealed.iv.length !== 12 || sealed.authTag.length !== 16) {
     throw new EnvelopeError("decrypt_failed");
   }

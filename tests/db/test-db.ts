@@ -25,6 +25,93 @@ export const TEST_DB = {
 
 export const hasTestDatabase = Boolean(TEST_DB.app && TEST_DB.admin && TEST_DB.migration);
 
+// ---------------------------------------------------------------------- safety guard
+
+/** The ONLY database the test setup may migrate, truncate, seed or delete from. */
+export const TEST_DATABASE_NAME = "credentialtrack_test";
+
+/**
+ * Hosts the test setup may connect to. Loopback only: the local Docker database publishes its
+ * port on localhost, and CI runs PostgreSQL as a service container on localhost:5432
+ * (.github/workflows/ci.yml). Exact matches only, never a substring test.
+ */
+export const ALLOWED_TEST_DATABASE_HOSTS: ReadonlySet<string> = new Set([
+  "localhost",
+  "127.0.0.1",
+  "::1",
+  "[::1]",
+]);
+
+export class UnsafeTestDatabaseError extends Error {
+  override name = "UnsafeTestDatabaseError";
+}
+
+/**
+ * Checks a connection string BEFORE any connection is opened. Uses the host and database that the
+ * pg driver itself would use (so `?host=` overrides and PGHOST / PGDATABASE fallbacks count).
+ * Fails closed: a missing or unreadable value is refused. Messages never contain the connection
+ * string, user name or password - only the setting's label.
+ */
+export function assertSafeTestTarget(connectionString: string | undefined, label: string): void {
+  if (!connectionString) {
+    throw new UnsafeTestDatabaseError(`${label} is not set; refusing to use the test database.`);
+  }
+  let host: unknown;
+  let database: unknown;
+  try {
+    const probe = new pg.Client({ connectionString }); // parses only; does not connect
+    host = probe.host;
+    database = probe.database;
+  } catch {
+    throw new UnsafeTestDatabaseError(`${label} could not be read; refusing to continue.`);
+  }
+  if (typeof database !== "string" || database !== TEST_DATABASE_NAME) {
+    throw new UnsafeTestDatabaseError(
+      `${label} does not name the ${TEST_DATABASE_NAME} database; refusing to continue.`,
+    );
+  }
+  if (typeof host !== "string" || !ALLOWED_TEST_DATABASE_HOSTS.has(host.toLowerCase())) {
+    throw new UnsafeTestDatabaseError(
+      `${label} does not point at a local database host; refusing to continue.`,
+    );
+  }
+}
+
+/** Runtime check on an OPEN connection: the server must say it is credentialtrack_test. */
+export async function verifyTestConnection(
+  db: Pick<pg.ClientBase, "query">,
+  label: string,
+): Promise<void> {
+  let name: unknown;
+  try {
+    const { rows } = await db.query<{ db: string }>("SELECT current_database() AS db");
+    name = rows[0]?.db;
+  } catch {
+    throw new UnsafeTestDatabaseError(
+      `${label}: could not confirm the database name; refusing to continue.`,
+    );
+  }
+  if (name !== TEST_DATABASE_NAME) {
+    throw new UnsafeTestDatabaseError(
+      `${label}: connected database is not ${TEST_DATABASE_NAME}; refusing to continue.`,
+    );
+  }
+}
+
+/** Static check of every configured test connection (env overrides included). */
+export function assertTestDatabaseConfig(db: typeof TEST_DB = TEST_DB): void {
+  const entries: [string | undefined, string][] = [
+    [db.app, "DATABASE_TEST_URL"],
+    [db.admin, "DATABASE_TEST_ADMIN_URL"],
+    [db.migration, "DATABASE_TEST_MIGRATION_URL"],
+  ];
+  // A value that is set is ALWAYS checked, even when the rest is missing and tests would skip.
+  for (const [value, label] of entries) if (value !== undefined) assertSafeTestTarget(value, label);
+}
+
+// Every test file imports this module, so a wrong target stops the file before any query runs.
+assertTestDatabaseConfig();
+
 /**
  * app.processor_claim_events works across EVERY organization (it claims any due event). Test
  * files that call it hold this lock for the whole file, so a file that COMMITS events
@@ -98,9 +185,12 @@ export const INVITES = {
 };
 
 export async function seed(): Promise<void> {
+  assertSafeTestTarget(TEST_DB.admin, "DATABASE_TEST_ADMIN_URL");
   const admin = new pg.Client({ connectionString: TEST_DB.admin });
   await admin.connect();
   try {
+    // Checked on THIS connection, before the TRUNCATE below.
+    await verifyTestConnection(admin, "DATABASE_TEST_ADMIN_URL");
     await admin.query("BEGIN");
     await admin.query(
       "TRUNCATE audit_events, invitations, memberships, organizations, users CASCADE",
@@ -230,5 +320,17 @@ export async function acquireExportJobLock(): Promise<() => Promise<void>> {
   const client = new pg.Client({ connectionString: TEST_DB.admin });
   await client.connect();
   await client.query("SELECT pg_advisory_lock(hashtext('credentialtrack-test:export-jobs'))");
+  return () => client.end();
+}
+
+/**
+ * Stage 15.4: the automation functions (app.automation_*: job runs, delivery and e-mail claims)
+ * work across EVERY organization. Test files that call them hold this lock for the whole file, so
+ * one file never claims what another file committed when Vitest runs files in parallel.
+ */
+export async function acquireAutomationLock(): Promise<() => Promise<void>> {
+  const client = new pg.Client({ connectionString: TEST_DB.admin });
+  await client.connect();
+  await client.query("SELECT pg_advisory_lock(hashtext('credentialtrack-test:automation'))");
   return () => client.end();
 }

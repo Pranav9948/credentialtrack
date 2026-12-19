@@ -2,6 +2,11 @@ import "server-only";
 import { errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { ACCESS_TOKEN_MINUTES } from "../cognito";
 import { safeErrorInfo } from "./errors";
+import {
+  AUTOMATION_ROUTES,
+  AUTOMATION_SCOPES,
+  isAutomationRouteKey,
+} from "../../automation/routes";
 import { API_ROUTES, API_SCOPES, isApiRouteKey } from "./routes";
 
 /**
@@ -13,6 +18,11 @@ import { API_ROUTES, API_SCOPES, isApiRouteKey } from "./routes";
  * issuer, not expired and not older than a token can be, an access token, and the machine shape
  * (`client_id` equal to `sub`, no user name). Then WHAT it may do (otherwise "forbidden", 403):
  * the token must have the scope of THIS route.
+ *
+ * Stage 15.4: the Automation API routes (/automation/v1/*) accept ONLY the one configured
+ * automation client (`automationClientId`) with an automation scope; that client is refused on
+ * every integration route (/v1/*), even if its token somehow carried an integration scope. With no
+ * automation client configured, every automation route is refused.
  */
 /** Only for the issue time. The expiry is exact, here and again in the API service. */
 export const CLOCK_TOLERANCE_SECONDS = 60;
@@ -44,6 +54,8 @@ export interface AuthorizerDeps {
   resourceServer: string;
   /** The user pool's public keys (jose createRemoteJWKSet; tests use a local set). */
   keys: JWTVerifyGetKey;
+  /** The Cognito app client id of the automation client (n8n); unset: no automation access. */
+  automationClientId?: string;
   now?: () => Date;
 }
 
@@ -69,8 +81,24 @@ function isTokenError(error: unknown): boolean {
   );
 }
 
+const AUTOMATION_SCOPE_SET: ReadonlySet<string> = new Set(AUTOMATION_SCOPES);
+
+/** The words of the token's `scope` claim under our resource server that are in `known`. */
+function scopesOf(claim: unknown, prefix: string, known: ReadonlySet<string>): string[] {
+  return [
+    ...new Set(
+      (typeof claim === "string" ? claim : "")
+        .split(" ")
+        .filter((s) => s.startsWith(prefix))
+        .map((s) => s.slice(prefix.length))
+        .filter((s) => known.has(s)),
+    ),
+  ];
+}
+
 export function createAuthorizer(deps: AuthorizerDeps) {
   const prefix = `${deps.resourceServer}/`;
+  const automationClientId = deps.automationClientId || null;
 
   return async function authorize(input: {
     routeKey: unknown;
@@ -113,16 +141,19 @@ export function createAuthorizer(deps: AuthorizerDeps) {
       return unauthenticated("not_a_machine_token");
     }
 
+    const isAutomationClient = automationClientId !== null && clientId === automationClientId;
+    if (isAutomationRouteKey(input.routeKey)) {
+      if (!isAutomationClient) return forbidden("not_the_automation_client");
+      const scopes = scopesOf(payload.scope, prefix, AUTOMATION_SCOPE_SET);
+      const needed = AUTOMATION_ROUTES[input.routeKey].scope;
+      if (scopes.length === 0 || (needed !== null && !scopes.includes(needed))) {
+        return forbidden("insufficient_scope");
+      }
+      return { allowed: true, clientId, scopes, expiresAt };
+    }
     if (!isApiRouteKey(input.routeKey)) return forbidden("unknown_route");
-    const scopes = [
-      ...new Set(
-        (typeof payload.scope === "string" ? payload.scope : "")
-          .split(" ")
-          .filter((s) => s.startsWith(prefix))
-          .map((s) => s.slice(prefix.length))
-          .filter((s) => API_SCOPES.has(s)),
-      ),
-    ];
+    if (isAutomationClient) return forbidden("automation_client_not_allowed");
+    const scopes = scopesOf(payload.scope, prefix, API_SCOPES);
     const needed = API_ROUTES[input.routeKey].scope;
     if (scopes.length === 0 || (needed !== null && !scopes.includes(needed))) {
       return forbidden("insufficient_scope");

@@ -1,0 +1,56 @@
+{
+  "id": "ctApiHealth00001",
+  "name": "CredentialTrack - Automation API health",
+  "active": false,
+  "nodes": [
+    {
+      "id": "7a2c4b63-1e2f-4d54-8c1b-000000000001",
+      "name": "Run by hand",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {}
+    },
+    {
+      "id": "7a2c4b63-1e2f-4d54-8c1b-000000000002",
+      "name": "Every 5 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 200],
+      "parameters": {
+        "rule": { "interval": [{ "field": "minutes", "minutesInterval": 5 }] }
+      }
+    },
+    {
+      "id": "7a2c4b63-1e2f-4d54-8c1b-000000000003",
+      "name": "GET /automation/v1/health",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 100],
+      "parameters": {
+        "method": "GET",
+        "url": "http://host.docker.internal:4010/automation/v1/health",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "options": {
+          "timeout": 10000,
+          "redirect": { "redirect": { "followRedirects": false } }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Run by hand": {
+      "main": [[{ "node": "GET /automation/v1/health", "type": "main", "index": 0 }]]
+    },
+    "Every 5 minutes": {
+      "main": [[{ "node": "GET /automation/v1/health", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "errorWorkflow": "ctErrorReport001"
+  },
+  "pinData": {}
+}

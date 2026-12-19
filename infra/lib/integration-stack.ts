@@ -35,6 +35,20 @@ export const API_ROUTE_KEYS = [
   "GET /v1/certificates",
   "GET /v1/certificates/{certificateId}",
 ] as const;
+/**
+ * Stage 15.4: the Automation API (n8n). Same list as AUTOMATION_ROUTES in
+ * src/server/automation/routes.ts (a test compares them). Behind the same authorizer, which lets
+ * only the one automation app client through here (and keeps it off the routes above).
+ */
+export const AUTOMATION_ROUTE_KEYS = [
+  "GET /automation/v1/health",
+  "POST /automation/v1/jobs/{job}/run",
+  "POST /automation/v1/webhook-deliveries/claim",
+  "POST /automation/v1/webhook-deliveries/{deliveryId}/result",
+  "POST /automation/v1/workflow-errors",
+] as const;
+/** API Gateway throttling of each automation route (design 6: 10 requests/second, burst 20). */
+export const AUTOMATION_THROTTLE = { rateLimit: 10, burstLimit: 20 } as const;
 /** No authorizer: the Lambda checks the signature of every webhook itself. */
 export const WEBHOOK_ROUTE_KEY = "POST /v1/webhooks/{integrationId}";
 
@@ -47,15 +61,23 @@ export const API_SCOPES: Record<string, string> = {
   "enrollments.write": "Enroll members in cohorts",
   "certificates.read": "List issued certificates",
 };
+/** Same list as AUTOMATION_SCOPES in src/server/automation/routes.ts (a test compares them). */
+export const AUTOMATION_SCOPES: Record<string, string> = {
+  "automation.jobs": "Platform automation: start scheduled jobs and report workflow errors",
+  "automation.webhooks":
+    "Platform automation: claim outgoing webhook deliveries and report results",
+};
 const RESOURCE_SERVER = "credentialtrack-api";
+/** Same as ACCESS_TOKEN_MINUTES in src/server/integrations/cognito.ts (the authorizer checks it). */
+export const ACCESS_TOKEN_MINUTES = 15;
 
 /**
  * How many copies of each Lambda may run at once. Every copy holds one database connection, and the
  * roles allow 10 (webhooks), 10 (API) and 2 (processor and clean-up together) connections
  * (scripts/db/bootstrap.mts). The first two stay at half, so that old and new copies fit side by
- * side during a deployment.
+ * side during a deployment. Stage 15.4: the automation role allows 5 connections; 2 copies.
  */
-export const CONCURRENCY = { webhook: 5, api: 5, processor: 1, cleanup: 1 } as const;
+export const CONCURRENCY = { webhook: 5, api: 5, processor: 1, cleanup: 1, automation: 2 } as const;
 
 /** The encryption context of a signing secret (src/server/integrations/kms.ts). */
 const CONTEXT_KEYS = ["app", "purpose", "organizationId", "integrationId", "secretId"];
@@ -72,6 +94,20 @@ const SIGNING_SECRET_CONTEXT = {
   },
   "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": CONTEXT_KEYS },
 };
+/** Stage 15.4: an OUTGOING webhook secret (src/server/integrations/kms.ts, other purpose). */
+const OUTGOING_CONTEXT_KEYS = ["app", "purpose", "organizationId", "endpointId", "secretId"];
+const OUTGOING_SECRET_CONTEXT = {
+  StringEquals: {
+    "kms:EncryptionContext:app": "credentialtrack",
+    "kms:EncryptionContext:purpose": "outgoing-webhook-signing-secret",
+  },
+  Null: {
+    "kms:EncryptionContext:organizationId": "false",
+    "kms:EncryptionContext:endpointId": "false",
+    "kms:EncryptionContext:secretId": "false",
+  },
+  "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": OUTGOING_CONTEXT_KEYS },
+};
 
 export interface IntegrationStackProps extends StackProps {
   stage: string;
@@ -85,6 +121,8 @@ export interface IntegrationStackProps extends StackProps {
  *   sender  -> API Gateway -> webhook Lambda -> PostgreSQL (+ KMS, DynamoDB)
  *   client  -> API Gateway -> authorizer -> API Lambda -> PostgreSQL (+ DynamoDB)
  *   EventBridge -> processor (every minute) and clean-up (every hour) -> PostgreSQL
+ *   n8n     -> API Gateway -> authorizer -> Automation Lambda -> PostgreSQL (+ DynamoDB, KMS)
+ *              (Stage 15.4: one platform app client, client credentials, two automation scopes)
  *
  * The Lambdas run in the isolated subnets: no internet, no NAT gateway. Each one has its own role
  * and its own database password. The authorizer runs outside the VPC and may only write logs.
@@ -210,10 +248,17 @@ export class IntegrationStack extends Stack {
       LOG_FORMAT: "json",
     };
     /** The database settings of one role, and the right to read exactly its password. */
-    const databaseAccess = (role: "ingest" | "api" | "processor") => {
+    const databaseAccess = (role: "ingest" | "api" | "processor" | "automation") => {
+      const user =
+        role === "automation"
+          ? "credentialtrack_automation"
+          : `credentialtrack_integration_${role}`;
       const password = new secretsmanager.Secret(this, `${role}DbPassword`, {
-        secretName: `credentialtrack/${stage}/db-integration-${role}`,
-        description: `Password of credentialtrack_integration_${role}`,
+        secretName:
+          role === "automation"
+            ? `credentialtrack/${stage}/db-automation`
+            : `credentialtrack/${stage}/db-integration-${role}`,
+        description: `Password of ${user}`,
         generateSecretString: { passwordLength: 32, excludePunctuation: true },
         removalPolicy,
       });
@@ -221,7 +266,7 @@ export class IntegrationStack extends Stack {
       return {
         environment: {
           DATABASE_URL:
-            `postgres://credentialtrack_integration_${role}@${settings.databaseHost}:5432/` +
+            `postgres://${user}@${settings.databaseHost}:5432/` +
             "credentialtrack?sslmode=verify-full&sslrootcert=/var/runtime/ca-cert.pem",
           DB_SECRET_ARN: password.secretArn,
         },
@@ -329,6 +374,69 @@ export class IntegrationStack extends Stack {
       logGroup: processorLogs,
     });
 
+    // ------------------------------------------------ Cognito: scopes and the n8n client
+    const userPool = cognito.UserPool.fromUserPoolId(this, "UserPool", settings.userPoolId);
+    const resourceServer = new cognito.UserPoolResourceServer(this, "ResourceServer", {
+      userPool,
+      identifier: RESOURCE_SERVER,
+      userPoolResourceServerName: "CredentialTrack external API",
+      scopes: Object.entries({ ...API_SCOPES, ...AUTOMATION_SCOPES }).map(
+        ([scopeName, scopeDescription]) =>
+          new cognito.ResourceServerScope({ scopeName, scopeDescription }),
+      ),
+    });
+    // Stage 15.4: the ONE platform automation client (n8n). Client credentials only, the two
+    // automation scopes only, same token lifetime as integration clients. Its secret is read once
+    // at deployment time into n8n's own secret (Stage 15.12); it is never an output.
+    const automationClient = new cognito.UserPoolClient(this, "AutomationClient", {
+      userPool,
+      userPoolClientName: `credentialtrack-${stage}-automation`,
+      generateSecret: true,
+      authFlows: {},
+      oAuth: {
+        flows: { clientCredentials: true },
+        scopes: Object.keys(AUTOMATION_SCOPES).map((scope) =>
+          cognito.OAuthScope.resourceServer(
+            resourceServer,
+            new cognito.ResourceServerScope({ scopeName: scope, scopeDescription: scope }),
+          ),
+        ),
+      },
+      accessTokenValidity: Duration.minutes(ACCESS_TOKEN_MINUTES),
+      enableTokenRevocation: true,
+      preventUserExistenceErrors: true,
+      supportedIdentityProviders: [],
+    });
+
+    const automation = inVpc("Automation", databaseAccess("automation"), {
+      entry: "automation-api.ts",
+      handler: "handler",
+      description: "Automation API (n8n)",
+      memorySize: 512,
+      timeout: Duration.seconds(30), // design 6; far below the role's 60 s limits
+      concurrency: CONCURRENCY.automation,
+      environment: {
+        ...edge,
+        AUTOMATION_COGNITO_CLIENT_ID: automationClient.userPoolClientId,
+        INTEGRATIONS_KMS_KEY_ARN: key.keyArn,
+      },
+      logGroup: logGroup("AutomationLogs", "automation-api"),
+      statements: [
+        new iam.PolicyStatement({
+          sid: "RateCounters",
+          actions: ["dynamodb:UpdateItem"],
+          resources: [table.tableArn],
+          conditions: { "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["RL#*"] } },
+        }),
+        new iam.PolicyStatement({
+          sid: "DecryptOutgoingSecrets",
+          actions: ["kms:Decrypt"],
+          resources: [key.keyArn],
+          conditions: OUTGOING_SECRET_CONTEXT,
+        }),
+      ],
+    });
+
     const authorizer = appFunction(this, "Authorizer", lambdaCode, {
       entry: "integration-authorizer.ts",
       handler: "handler",
@@ -340,6 +448,7 @@ export class IntegrationStack extends Stack {
         INTEGRATIONS_AWS_REGION: this.region,
         INTEGRATIONS_COGNITO_USER_POOL_ID: settings.userPoolId,
         INTEGRATIONS_COGNITO_RESOURCE_SERVER: RESOURCE_SERVER,
+        AUTOMATION_COGNITO_CLIENT_ID: automationClient.userPoolClientId,
       },
       logGroup: logGroup("AuthorizerLogs", "integration-authorizer"),
       retryAttempts: 0,
@@ -377,7 +486,7 @@ export class IntegrationStack extends Stack {
       routeAuthorizer?: apigw.IHttpRouteAuthorizer,
     ) => {
       const [method, path] = routeKey.split(" ");
-      httpApi.addRoutes({
+      return httpApi.addRoutes({
         path,
         methods: [method as apigw.HttpMethod],
         integration,
@@ -387,8 +496,12 @@ export class IntegrationStack extends Stack {
     const apiIntegration = new HttpLambdaIntegration("ApiIntegration", api);
     for (const key of API_ROUTE_KEYS) addRoute(key, apiIntegration, tokenCheck);
     addRoute(WEBHOOK_ROUTE_KEY, new HttpLambdaIntegration("WebhookIntegration", webhook));
+    const automationIntegration = new HttpLambdaIntegration("AutomationIntegration", automation);
+    const automationRoutes = AUTOMATION_ROUTE_KEYS.flatMap((key) =>
+      addRoute(key, automationIntegration, tokenCheck),
+    );
 
-    new apigw.HttpStage(this, "DefaultStage", {
+    const defaultStage = new apigw.HttpStage(this, "DefaultStage", {
       httpApi,
       stageName: "$default",
       autoDeploy: true,
@@ -415,18 +528,22 @@ export class IntegrationStack extends Stack {
         ),
       },
     });
+    // Stage 15.4: a tighter outer limit on the automation routes (before any Lambda runs). The
+    // second limit, per route and minute, is in the Automation Lambda (DynamoDB).
+    // The stage names these routes, so they must exist first.
+    defaultStage.node.addDependency(...automationRoutes);
+    (defaultStage.node.defaultChild as apigw.CfnStage).routeSettings = Object.fromEntries(
+      AUTOMATION_ROUTE_KEYS.map((routeKey) => [
+        routeKey,
+        // A JSON property: CloudFormation names, CDK does not convert them.
+        {
+          ThrottlingRateLimit: AUTOMATION_THROTTLE.rateLimit,
+          ThrottlingBurstLimit: AUTOMATION_THROTTLE.burstLimit,
+        },
+      ]),
+    );
 
-    // ------------------------------------------- Cognito scopes, web container
-    const userPool = cognito.UserPool.fromUserPoolId(this, "UserPool", settings.userPoolId);
-    new cognito.UserPoolResourceServer(this, "ResourceServer", {
-      userPool,
-      identifier: RESOURCE_SERVER,
-      userPoolResourceServerName: "CredentialTrack external API",
-      scopes: Object.entries(API_SCOPES).map(
-        ([scopeName, scopeDescription]) =>
-          new cognito.ResourceServerScope({ scopeName, scopeDescription }),
-      ),
-    });
+    // ------------------------------------------------------------ web container
     // The pages under Settings > Integrations: create signing secrets (never read them back), and
     // manage the app clients of this user pool.
     new iam.CfnPolicy(this, "WebTaskPolicy", {

@@ -23,6 +23,21 @@ export interface SigningSecretContext {
   secretId: string;
 }
 
+/**
+ * Stage 15.4: the encryption context of one OUTGOING webhook signing secret (design 15.1,
+ * threat T6) - a different purpose and an endpoint instead of an integration, so an inbound
+ * secret can never be opened as an outgoing one, or the other way round.
+ */
+export interface OutgoingSecretContext {
+  app: "credentialtrack";
+  purpose: "outgoing-webhook-signing-secret";
+  organizationId: string;
+  endpointId: string;
+  secretId: string;
+}
+
+export type KmsContext = SigningSecretContext | OutgoingSecretContext;
+
 export interface GeneratedDataKey {
   /** The plaintext AES-256 data key. The caller MUST zero it (fill(0)) after use. */
   plaintext: Uint8Array;
@@ -38,17 +53,14 @@ export interface KmsCallOptions {
 }
 
 export interface KmsDataKeyGenerator {
-  generateDataKey(
-    context: SigningSecretContext,
-    options?: KmsCallOptions,
-  ): Promise<GeneratedDataKey>;
+  generateDataKey(context: KmsContext, options?: KmsCallOptions): Promise<GeneratedDataKey>;
 }
 
 export interface KmsDecryptor {
   /** Returns the plaintext data key; the caller MUST zero it after use. */
   decrypt(
     encryptedDataKey: Uint8Array,
-    context: SigningSecretContext,
+    context: KmsContext,
     options?: KmsCallOptions,
   ): Promise<Uint8Array>;
 }
@@ -68,6 +80,14 @@ export const CONTEXT_KEYS = [
   "purpose",
   "organizationId",
   "integrationId",
+  "secretId",
+] as const;
+/** The five keys of an outgoing secret's context. */
+export const OUTGOING_CONTEXT_KEYS = [
+  "app",
+  "purpose",
+  "organizationId",
+  "endpointId",
   "secretId",
 ] as const;
 
@@ -93,8 +113,31 @@ export function signingSecretContext(ids: {
   };
 }
 
-/** The context as KMS's EncryptionContext map (exactly the five keys). */
-export function contextMap(context: SigningSecretContext): Record<string, string> {
+/** Builds the context of one outgoing secret; refuses anything that is not a UUID. */
+export function outgoingSecretContext(ids: {
+  organizationId: string;
+  endpointId: string;
+  secretId: string;
+}): OutgoingSecretContext {
+  for (const key of ["organizationId", "endpointId", "secretId"] as const) {
+    if (typeof ids[key] !== "string" || !UUID.test(ids[key])) {
+      throw new TypeError(`${key} must be a UUID`);
+    }
+  }
+  return {
+    app: "credentialtrack",
+    purpose: "outgoing-webhook-signing-secret",
+    organizationId: ids.organizationId.toLowerCase(),
+    endpointId: ids.endpointId.toLowerCase(),
+    secretId: ids.secretId.toLowerCase(),
+  };
+}
+
+/** The context as KMS's EncryptionContext map (exactly the five keys of its purpose). */
+export function contextMap(context: KmsContext): Record<string, string> {
+  if (context.purpose === "outgoing-webhook-signing-secret") {
+    return Object.fromEntries(OUTGOING_CONTEXT_KEYS.map((key) => [key, context[key]]));
+  }
   return Object.fromEntries(CONTEXT_KEYS.map((key) => [key, context[key]]));
 }
 
@@ -102,7 +145,7 @@ export function contextMap(context: SigningSecretContext): Record<string, string
  * Canonical JSON of the context (keys sorted, no spaces): the AES-GCM additional authenticated
  * data, so the stored ciphertext is bound to its integration as well (design 6.2).
  */
-export function canonicalContext(context: SigningSecretContext): string {
+export function canonicalContext(context: KmsContext): string {
   const map = contextMap(context);
   return JSON.stringify(
     Object.fromEntries(

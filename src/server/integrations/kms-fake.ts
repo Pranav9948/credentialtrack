@@ -6,7 +6,7 @@ import {
   type GeneratedDataKey,
   type KmsDataKeyGenerator,
   type KmsDecryptor,
-  type SigningSecretContext,
+  type KmsContext,
 } from "./kms";
 
 /**
@@ -33,7 +33,7 @@ export class FakeKms implements KmsDataKeyGenerator, KmsDecryptor {
     this.masterKey = createHash("sha256").update(`ct-fake-kms:${secret}`).digest();
   }
 
-  async generateDataKey(context: SigningSecretContext): Promise<GeneratedDataKey> {
+  async generateDataKey(context: KmsContext): Promise<GeneratedDataKey> {
     const plaintext = randomBytes(32);
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.masterKey, iv);
@@ -46,7 +46,7 @@ export class FakeKms implements KmsDataKeyGenerator, KmsDecryptor {
     };
   }
 
-  async decrypt(encryptedDataKey: Uint8Array, context: SigningSecretContext): Promise<Uint8Array> {
+  async decrypt(encryptedDataKey: Uint8Array, context: KmsContext): Promise<Uint8Array> {
     const blob = Buffer.from(encryptedDataKey);
     if (blob.length !== MAGIC.length + 12 + 16 + 32 || !blob.subarray(0, 5).equals(MAGIC)) {
       throw new KmsError("invalid_ciphertext");

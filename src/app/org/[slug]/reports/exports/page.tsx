@@ -10,6 +10,7 @@ import {
   listOrganizationExports,
   parseExportsPage,
 } from "@/server/exports/service";
+import { listReportSchedules } from "@/server/exports/schedules";
 import { TRAINING_PAGE_PERMISSIONS } from "@/server/training/ui-permissions";
 import { ServiceUnavailable, isServiceUnavailable } from "../../_training/certificate-ui";
 import { OrgPageSkeleton } from "../../_training/org-skeleton";
@@ -19,6 +20,7 @@ import {
   MyExportsScreen,
   OrganizationExportsScreen,
 } from "../../_training/export-views";
+import { ScheduleList } from "./schedule-list";
 
 export const metadata = { title: "My exports" };
 
@@ -27,7 +29,8 @@ export const metadata = { title: "My exports" };
  * admin, coordinator). The signed-in user's OWN exports (app.my_report_exports selects them by
  * the session user - there is no user id in the address), and for owners and admins the
  * organization's export METADATA (app.org_report_exports). Opening the page also schedules a
- * worker pass after the response (the design's "sweep on the next request").
+ * worker pass after the response (the design's "sweep on the next request"). Stage 15.7: the
+ * scheduled reports the session may see (own; owners and admins: all) - metadata only.
  */
 export default function ExportsPage({
   params,
@@ -78,11 +81,12 @@ async function Exports({
   };
 
   const load = async () => {
-    const [mine, organization] = await Promise.all([
+    const [mine, organization, schedules] = await Promise.all([
       listMyExports(access, page),
       showOrganization ? listOrganizationExports(access, orgPage) : Promise.resolve(null),
+      listReportSchedules(access),
     ]);
-    return { mine, organization };
+    return { mine, organization, schedules };
   };
   let loaded: Awaited<ReturnType<typeof load>> | null;
   try {
@@ -121,6 +125,7 @@ async function Exports({
             href={(p) => href({ page: p })}
             downloadHref={downloadHref}
           />
+          <ScheduleList slug={s} items={loaded.schedules} />
           {loaded.organization && (
             <OrganizationExportsScreen
               page={loaded.organization}

@@ -1638,6 +1638,8 @@ export const reportExports = pgTable(
       foreignColumns: [enrollments.organizationId, enrollments.id],
     }).onDelete("cascade"),
     unique("report_exports_storage_key_key").on(t.storageKey),
+    // Target of composite foreign keys (notifications, report_schedule_runs; Stage 15).
+    unique("report_exports_organization_id_id_key").on(t.organizationId, t.id),
     // Duplicate protection: one queued/running export per identical request.
     uniqueIndex("report_exports_active_request_key")
       .on(t.requestHash)
@@ -1942,6 +1944,10 @@ export const NOTIFICATION_KINDS = [
   // Stage 15: reminders. Not to be USED inside migration 0058 itself (new enum values).
   "certificate_expiry",
   "cohort_ending",
+  // Stage 15 automation (drizzle/0060). Not to be USED inside migration 0060 itself.
+  "training_overdue",
+  "overdue_summary",
+  "scheduled_report",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 export const notificationKind = pgEnum("notification_kind", NOTIFICATION_KINDS);
@@ -1964,10 +1970,14 @@ export const notifications = pgTable(
      * "cohort:<id>:2026-12-31". Ids and dates only.
      */
     reminderKey: text("reminder_key"),
+    /** A scheduled-report notice (Stage 15): the export it is about. */
+    reportExportId: uuid("report_export_id"),
     readAt: timestamp("read_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [
+    // Target of composite foreign keys (email_deliveries, Stage 15).
+    unique("notifications_organization_id_id_key").on(t.organizationId, t.id),
     // The user must be a member of THIS organization; removing the member removes the rows.
     foreignKey({
       name: "notifications_member_fk",
@@ -1989,6 +1999,11 @@ export const notifications = pgTable(
       columns: [t.organizationId, t.cohortId],
       foreignColumns: [cohorts.organizationId, cohorts.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "notifications_report_export_fk",
+      columns: [t.organizationId, t.reportExportId],
+      foreignColumns: [reportExports.organizationId, reportExports.id],
+    }).onDelete("cascade"),
     // The final protection against a second copy of the same reminder.
     uniqueIndex("notifications_reminder_key")
       .on(t.organizationId, t.userId, t.reminderKey)
@@ -1996,18 +2011,24 @@ export const notifications = pgTable(
     // Cover the two foreign keys above.
     index("notifications_certificate_idx").on(t.organizationId, t.certificateId),
     index("notifications_cohort_idx").on(t.organizationId, t.cohortId),
+    index("notifications_report_export_idx").on(t.organizationId, t.reportExportId),
     // Covers notifications_member_fk; the user's list, newest first.
     index("notifications_user_idx").on(t.organizationId, t.userId, t.createdAt),
     // Covers notifications_request_fk.
     index("notifications_request_idx").on(t.organizationId, t.assessmentRequestId),
     check("notifications_title_length", sql`char_length(${t.title}) BETWEEN 1 AND 300`),
-    // A reminder has a key and exactly one subject; every other notification has neither.
+    // A reminder has a key and exactly one subject (certificate, cohort or report export) -
+    // except the weekly overdue summary (key overdue-summary:*), which has none. Every other
+    // notification has neither key nor subject.
     check(
       "notifications_reminder",
-      sql`(${t.reminderKey} IS NULL AND ${t.certificateId} IS NULL AND ${t.cohortId} IS NULL)
+      sql`(${t.reminderKey} IS NULL AND ${t.certificateId} IS NULL
+            AND ${t.cohortId} IS NULL AND ${t.reportExportId} IS NULL)
        OR (${t.reminderKey} IS NOT NULL AND char_length(${t.reminderKey}) BETWEEN 1 AND 100
            AND ${t.assessmentRequestId} IS NULL
-           AND num_nonnulls(${t.certificateId}, ${t.cohortId}) = 1)`,
+           AND (num_nonnulls(${t.certificateId}, ${t.cohortId}, ${t.reportExportId}) = 1
+                OR (${t.reminderKey} LIKE 'overdue-summary:%'
+                    AND num_nonnulls(${t.certificateId}, ${t.cohortId}, ${t.reportExportId}) = 0)))`,
     ),
   ],
 );
@@ -2738,5 +2759,564 @@ export const assistantRequests = pgTable(
     ),
     // The name of a model, e.g. "au.anthropic.claude-haiku-5-5": no spaces, at most 80 characters.
     check("assistant_requests_model", sql`${t.model} ~ '^[a-z0-9.:-]{1,80}$'`),
+  ],
+);
+
+// ------------------------------------------------------------------- automation (Stage 15)
+// Self-hosted n8n automation (docs/stage-15.1-design.md). Row-level security, privileges and
+// every function are hand-written in drizzle/0060. n8n has NO database access: the automation
+// API Lambda connects as credentialtrack_automation, which has NO table privileges and only
+// executes its own SECURITY DEFINER functions. The app role may only READ endpoints, deliveries,
+// schedules and its own e-mail preference (policies in 0060); never secrets or job runs.
+
+export const WEBHOOK_DELIVERY_STATUSES = [
+  "pending",
+  "sending",
+  "retrying",
+  "succeeded",
+  "failed",
+  "dead_lettered",
+] as const;
+export type WebhookDeliveryStatus = (typeof WEBHOOK_DELIVERY_STATUSES)[number];
+export const webhookDeliveryStatus = pgEnum("webhook_delivery_status", WEBHOOK_DELIVERY_STATUSES);
+
+export const REPORT_SCHEDULE_FREQUENCIES = ["weekly", "monthly"] as const;
+export type ReportScheduleFrequency = (typeof REPORT_SCHEDULE_FREQUENCIES)[number];
+export const reportScheduleFrequency = pgEnum(
+  "report_schedule_frequency",
+  REPORT_SCHEDULE_FREQUENCIES,
+);
+
+/** 'unknown' is FINAL: the provider may have accepted the e-mail; it is never resent. */
+export const EMAIL_DELIVERY_STATUSES = [
+  "pending",
+  "sending",
+  "retrying",
+  "sent",
+  "failed",
+  "dead_lettered",
+  "unknown",
+] as const;
+export type EmailDeliveryStatus = (typeof EMAIL_DELIVERY_STATUSES)[number];
+export const emailDeliveryStatus = pgEnum("email_delivery_status", EMAIL_DELIVERY_STATUSES);
+
+/** Outgoing webhook event catalogue (design Section 5). */
+export const OUTGOING_EVENT_TYPES = [
+  "certificate.issued",
+  "certificate.revoked",
+  "certificate.expiring",
+  "certificate.expired",
+  "enrollment.created",
+  "enrollment.completed",
+  "enrollment.withdrawn",
+  "training.overdue",
+  "webhook.ping",
+] as const;
+export type OutgoingEventType = (typeof OUTGOING_EVENT_TYPES)[number];
+
+export const webhookEndpoints = pgTable(
+  "webhook_endpoints",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    integrationId: uuid("integration_id").notNull(),
+    url: text("url").notNull(),
+    eventTypes: text("event_types").array().notNull(),
+    status: text("status").notNull().default("active"),
+    disabledReason: text("disabled_reason"),
+    consecutiveFailures: smallint("consecutive_failures").notNull().default(0),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    disabledAt: timestamp("disabled_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("webhook_endpoints_organization_id_id_key").on(t.organizationId, t.id),
+    unique("webhook_endpoints_url_key").on(t.integrationId, t.url),
+    foreignKey({
+      name: "webhook_endpoints_integration_fk",
+      columns: [t.organizationId, t.integrationId],
+      foreignColumns: [integrations.organizationId, integrations.id],
+    }).onDelete("cascade"),
+    index("webhook_endpoints_org_status_idx").on(t.organizationId, t.status),
+    // Covers webhook_endpoints_integration_fk.
+    index("webhook_endpoints_integration_idx").on(t.organizationId, t.integrationId),
+    index("webhook_endpoints_created_by_idx").on(t.createdByUserId),
+    // In this TS template "\\." is the regex "\.", and "\\x3b" is ";" (drizzle-kit cuts a
+    // CHECK at a literal semicolon).
+    // HTTPS on port 443 only, a real host name (no IP literal, no local/internal names). The
+    // app also checks that DNS does not resolve to a private address.
+    check(
+      "webhook_endpoints_url_format",
+      sql`char_length(${t.url}) BETWEEN 12 AND 500
+       AND ${t.url} ~ '^https://[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+(:443)?(/[A-Za-z0-9._~%!$&''()*+,\\x3b=:@/-]*)?(\\?[A-Za-z0-9._~%!$&''()*+,\\x3b=:@/?-]*)?$'
+       AND ${t.url} !~ '^https://([0-9]+\\.)+[0-9]+(:443)?([/?]|$)'
+       AND ${t.url} !~ '^https://([^/?]*\\.)?(local|localhost|internal|intranet|lan|home|corp|arpa|test|invalid|example)(:443)?([/?]|$)'`,
+    ),
+    check(
+      "webhook_endpoints_event_types_valid",
+      sql`cardinality(${t.eventTypes}) BETWEEN 1 AND 9
+       AND ${t.eventTypes} <@ ARRAY['certificate.issued', 'certificate.revoked', 'certificate.expiring', 'certificate.expired', 'enrollment.created', 'enrollment.completed', 'enrollment.withdrawn', 'training.overdue', 'webhook.ping']::text[]
+       AND array_position(${t.eventTypes}, NULL) IS NULL`,
+    ),
+    check(
+      "webhook_endpoints_lifecycle",
+      sql`(${t.status} = 'active' AND ${t.disabledAt} IS NULL AND ${t.disabledReason} IS NULL)
+       OR (${t.status} = 'disabled' AND ${t.disabledAt} IS NOT NULL
+            AND ${t.disabledReason} IN ('by_admin', 'gone', 'too_many_failures'))`,
+    ),
+    check("webhook_endpoints_failures", sql`${t.consecutiveFailures} BETWEEN 0 AND 1000`),
+  ],
+);
+
+/** Endpoint signing secrets, KMS envelope-encrypted like integration_signing_secrets. */
+export const webhookEndpointSecrets = pgTable(
+  "webhook_endpoint_secrets",
+  {
+    /** Chosen by the web app before encryption: it is part of the KMS encryption context. */
+    id: uuid("id").primaryKey(),
+    organizationId: uuid("organization_id").notNull(),
+    endpointId: uuid("endpoint_id").notNull(),
+    version: smallint("version").notNull(),
+    status: text("status").notNull().default("active"),
+    kmsKeyArn: text("kms_key_arn"),
+    encryptedDataKey: bytea("encrypted_data_key"),
+    iv: bytea("iv"),
+    ciphertext: bytea("ciphertext"),
+    authTag: bytea("auth_tag"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    retireAt: timestamp("retire_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("webhook_endpoint_secrets_version_key").on(t.endpointId, t.version),
+    foreignKey({
+      name: "webhook_endpoint_secrets_endpoint_fk",
+      columns: [t.organizationId, t.endpointId],
+      foreignColumns: [webhookEndpoints.organizationId, webhookEndpoints.id],
+    }).onDelete("cascade"),
+    uniqueIndex("webhook_endpoint_secrets_one_active")
+      .on(t.endpointId)
+      .where(sql`${t.status} = 'active'`),
+    // Covers webhook_endpoint_secrets_endpoint_fk.
+    index("webhook_endpoint_secrets_endpoint_idx").on(t.organizationId, t.endpointId, t.status),
+    index("webhook_endpoint_secrets_created_by_idx").on(t.createdByUserId),
+    check("webhook_endpoint_secrets_version_range", sql`${t.version} BETWEEN 1 AND 32000`),
+    check(
+      "webhook_endpoint_secrets_lifecycle",
+      sql`(${t.status} = 'active' AND ${t.retireAt} IS NULL AND ${t.revokedAt} IS NULL)
+       OR (${t.status} = 'retiring' AND ${t.retireAt} IS NOT NULL AND ${t.revokedAt} IS NULL)
+       OR (${t.status} = 'revoked' AND ${t.revokedAt} IS NOT NULL)`,
+    ),
+    check(
+      "webhook_endpoint_secrets_material",
+      sql`(${t.status} = 'revoked' AND ${t.kmsKeyArn} IS NULL AND ${t.encryptedDataKey} IS NULL
+            AND ${t.iv} IS NULL AND ${t.ciphertext} IS NULL AND ${t.authTag} IS NULL)
+       OR (${t.status} <> 'revoked'
+            AND ${t.kmsKeyArn} ~ '^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]{1,128}$'
+            AND octet_length(${t.encryptedDataKey}) BETWEEN 1 AND 1024
+            AND octet_length(${t.iv}) = 12 AND octet_length(${t.authTag}) = 16
+            AND octet_length(${t.ciphertext}) BETWEEN 1 AND 256)`,
+    ),
+  ],
+);
+
+/** Something happened that endpoints may listen to. Ids only, at most 1 KB of data. */
+export const outgoingEvents = pgTable(
+  "outgoing_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    eventType: text("event_type").notNull(),
+    /** Makes every event happen once per organization, e.g. "certificate.issued:<id>". */
+    dedupeKey: text("dedupe_key").notNull(),
+    data: jsonb("data").notNull(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("outgoing_events_organization_id_id_key").on(t.organizationId, t.id),
+    unique("outgoing_events_dedupe_key").on(t.organizationId, t.dedupeKey),
+    index("outgoing_events_occurred_idx").on(t.occurredAt),
+    check(
+      "outgoing_events_event_type",
+      sql`${t.eventType} IN ('certificate.issued', 'certificate.revoked', 'certificate.expiring', 'certificate.expired', 'enrollment.created', 'enrollment.completed', 'enrollment.withdrawn', 'training.overdue', 'webhook.ping')`,
+    ),
+    check("outgoing_events_dedupe_key_format", sql`${t.dedupeKey} ~ '^[a-z][a-z0-9_.:-]{1,150}$'`),
+    check(
+      "outgoing_events_data",
+      sql`jsonb_typeof(${t.data}) = 'object' AND pg_column_size(${t.data}) <= 1024`,
+    ),
+  ],
+);
+
+/** One delivery of one event to one endpoint (queue for the n8n sender). */
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    endpointId: uuid("endpoint_id").notNull(),
+    eventId: uuid("event_id").notNull(),
+    status: webhookDeliveryStatus("status").notNull().default("pending"),
+    attempts: smallint("attempts").notNull().default(0),
+    maxAttempts: smallint("max_attempts").notNull().default(8),
+    replayCount: smallint("replay_count").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    claimToken: uuid("claim_token"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    lastHttpStatus: smallint("last_http_status"),
+    lastErrorCode: text("last_error_code"),
+    createdAt: createdAt(),
+    /** Start of the 72-hour waiting limit (restarts on a replay; created_at does not). */
+    queuedAt: timestamp("queued_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: updatedAt(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("webhook_deliveries_organization_id_id_key").on(t.organizationId, t.id),
+    unique("webhook_deliveries_endpoint_event_key").on(t.endpointId, t.eventId),
+    foreignKey({
+      name: "webhook_deliveries_endpoint_fk",
+      columns: [t.organizationId, t.endpointId],
+      foreignColumns: [webhookEndpoints.organizationId, webhookEndpoints.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "webhook_deliveries_event_fk",
+      columns: [t.organizationId, t.eventId],
+      foreignColumns: [outgoingEvents.organizationId, outgoingEvents.id],
+    }).onDelete("cascade"),
+    index("webhook_deliveries_due_idx").on(t.status, t.nextAttemptAt),
+    index("webhook_deliveries_queued_idx").on(t.status, t.queuedAt),
+    index("webhook_deliveries_lease_idx").on(t.status, t.leaseExpiresAt),
+    // Covers webhook_deliveries_endpoint_fk; an endpoint's deliveries, newest first.
+    index("webhook_deliveries_endpoint_idx").on(t.organizationId, t.endpointId, t.createdAt),
+    // Covers webhook_deliveries_event_fk.
+    index("webhook_deliveries_event_idx").on(t.organizationId, t.eventId),
+    check(
+      "webhook_deliveries_attempts",
+      sql`${t.maxAttempts} BETWEEN 1 AND 10
+       AND ${t.attempts} BETWEEN 0 AND ${t.maxAttempts}
+       AND ${t.replayCount} BETWEEN 0 AND 5`,
+    ),
+    check(
+      "webhook_deliveries_http_status",
+      sql`${t.lastHttpStatus} IS NULL OR ${t.lastHttpStatus} BETWEEN 100 AND 599`,
+    ),
+    check(
+      "webhook_deliveries_error_code",
+      sql`${t.lastErrorCode} IS NULL OR ${t.lastErrorCode} ~ '^[a-z][a-z0-9_]{0,63}$'`,
+    ),
+    check(
+      "webhook_deliveries_lifecycle",
+      sql`(${t.status} = 'sending'
+            AND ${t.claimToken} IS NOT NULL AND ${t.leaseExpiresAt} IS NOT NULL
+            AND ${t.completedAt} IS NULL AND ${t.attempts} >= 1)
+       OR (${t.status} IN ('pending', 'retrying')
+            AND ${t.claimToken} IS NULL AND ${t.leaseExpiresAt} IS NULL AND ${t.completedAt} IS NULL)
+       OR (${t.status} IN ('succeeded', 'failed', 'dead_lettered')
+            AND ${t.claimToken} IS NULL AND ${t.leaseExpiresAt} IS NULL AND ${t.completedAt} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/** One send attempt of a delivery (status and timing only; never the body or response). */
+export const webhookDeliveryAttempts = pgTable(
+  "webhook_delivery_attempts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    deliveryId: uuid("delivery_id").notNull(),
+    replayNo: smallint("replay_no").notNull().default(0),
+    attemptNo: smallint("attempt_no").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    outcome: text("outcome"),
+    httpStatus: smallint("http_status"),
+    errorCode: text("error_code"),
+    durationMs: integer("duration_ms"),
+  },
+  (t) => [
+    // Also covers webhook_delivery_attempts_delivery_fk.
+    unique("webhook_delivery_attempts_key").on(
+      t.organizationId,
+      t.deliveryId,
+      t.replayNo,
+      t.attemptNo,
+    ),
+    foreignKey({
+      name: "webhook_delivery_attempts_delivery_fk",
+      columns: [t.organizationId, t.deliveryId],
+      foreignColumns: [webhookDeliveries.organizationId, webhookDeliveries.id],
+    }).onDelete("cascade"),
+    check(
+      "webhook_delivery_attempts_attempt_no",
+      sql`${t.attemptNo} BETWEEN 1 AND 10 AND ${t.replayNo} BETWEEN 0 AND 5`,
+    ),
+    check(
+      "webhook_delivery_attempts_outcome",
+      sql`(${t.outcome} IS NULL AND ${t.finishedAt} IS NULL)
+       OR (${t.outcome} IN ('succeeded', 'retryable_error', 'permanent_error', 'lease_expired')
+            AND ${t.finishedAt} IS NOT NULL)`,
+    ),
+    check(
+      "webhook_delivery_attempts_http_status",
+      sql`${t.httpStatus} IS NULL OR ${t.httpStatus} BETWEEN 100 AND 599`,
+    ),
+    check(
+      "webhook_delivery_attempts_error_code",
+      sql`${t.errorCode} IS NULL OR ${t.errorCode} ~ '^[a-z][a-z0-9_]{0,63}$'`,
+    ),
+    check(
+      "webhook_delivery_attempts_duration",
+      sql`${t.durationMs} IS NULL OR ${t.durationMs} BETWEEN 0 AND 600000`,
+    ),
+  ],
+);
+
+/** A weekly or monthly organization report, run AS its owner through the export queue (E6). */
+export const reportSchedules = pgTable(
+  "report_schedules",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    reportType: reportExportType("report_type").notNull(),
+    format: reportExportFormat("format").notNull(),
+    parameters: jsonb("parameters").notNull().default({}),
+    frequency: reportScheduleFrequency("frequency").notNull(),
+    /** Weekly: ISO weekday 1-7. Monthly: day 1-28. */
+    runDay: smallint("run_day").notNull(),
+    status: text("status").notNull().default("active"),
+    pausedReason: text("paused_reason"),
+    nextRunOn: date("next_run_on").notNull(),
+    lastQueuedAt: timestamp("last_queued_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("report_schedules_organization_id_id_key").on(t.organizationId, t.id),
+    foreignKey({
+      name: "report_schedules_owner_member_fk",
+      columns: [t.organizationId, t.ownerUserId],
+      foreignColumns: [memberships.organizationId, memberships.userId],
+    }).onDelete("cascade"),
+    index("report_schedules_due_idx").on(t.status, t.nextRunOn),
+    // Covers report_schedules_owner_member_fk; "my schedules".
+    index("report_schedules_owner_idx").on(t.organizationId, t.ownerUserId),
+    check(
+      "report_schedules_type",
+      sql`${t.reportType} IN ('completion', 'cohorts', 'learners', 'certificates')
+       AND ${t.format} IN ('csv', 'pdf')`,
+    ),
+    check(
+      "report_schedules_run_day",
+      sql`(${t.frequency} = 'weekly' AND ${t.runDay} BETWEEN 1 AND 7)
+       OR (${t.frequency} = 'monthly' AND ${t.runDay} BETWEEN 1 AND 28)`,
+    ),
+    check(
+      "report_schedules_parameters",
+      sql`jsonb_typeof(${t.parameters}) = 'object' AND pg_column_size(${t.parameters}) <= 2048`,
+    ),
+    check(
+      "report_schedules_lifecycle",
+      sql`(${t.status} = 'active' AND ${t.pausedReason} IS NULL)
+       OR (${t.status} = 'paused' AND ${t.pausedReason} IN ('by_user', 'permission_lost'))`,
+    ),
+  ],
+);
+
+/** One run of a schedule per day at most; links the export and records the notice. */
+export const reportScheduleRuns = pgTable(
+  "report_schedule_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    scheduleId: uuid("schedule_id").notNull(),
+    runOn: date("run_on").notNull(),
+    exportId: uuid("export_id"),
+    notifiedAt: timestamp("notified_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("report_schedule_runs_key").on(t.scheduleId, t.runOn),
+    foreignKey({
+      name: "report_schedule_runs_schedule_fk",
+      columns: [t.organizationId, t.scheduleId],
+      foreignColumns: [reportSchedules.organizationId, reportSchedules.id],
+    }).onDelete("cascade"),
+    // ON DELETE SET NULL (export_id) only - organization_id stays (set in drizzle/0060).
+    foreignKey({
+      name: "report_schedule_runs_export_fk",
+      columns: [t.organizationId, t.exportId],
+      foreignColumns: [reportExports.organizationId, reportExports.id],
+    }),
+    index("report_schedule_runs_notify_idx").on(t.notifiedAt, t.createdAt),
+    // Covers report_schedule_runs_schedule_fk (drizzle/0061).
+    index("report_schedule_runs_schedule_idx").on(t.organizationId, t.scheduleId),
+    // Covers report_schedule_runs_export_fk.
+    index("report_schedule_runs_export_idx").on(t.organizationId, t.exportId),
+  ],
+);
+
+/** Idempotency of n8n job calls (platform level: no organization, not in audit_events). */
+export const automationJobRuns = pgTable(
+  "automation_job_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    job: text("job").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    status: text("status").notNull().default("running"),
+    /** Fencing token: +1 on every restart; only the current execution may finish the run. */
+    execution: integer("execution").notNull().default(1),
+    result: jsonb("result"),
+    errorCode: text("error_code"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("automation_job_runs_idempotency_key").on(t.idempotencyKey),
+    index("automation_job_runs_started_idx").on(t.job, t.startedAt),
+    check("automation_job_runs_execution", sql`${t.execution} >= 1`),
+    check(
+      "automation_job_runs_job",
+      sql`${t.job} IN ('certificate_reminders', 'certificate_expiry_flags', 'overdue_training', 'scheduled_reports', 'report_notices', 'webhook_time_events', 'notification_emails', 'retention_cleanup', 'workflow_error')`,
+    ),
+    check("automation_job_runs_key_format", sql`${t.idempotencyKey} ~ '^[A-Za-z0-9:._-]{8,100}$'`),
+    check(
+      "automation_job_runs_error_code",
+      sql`${t.errorCode} IS NULL OR ${t.errorCode} ~ '^[a-z][a-z0-9_]{0,63}$'`,
+    ),
+    check(
+      "automation_job_runs_result",
+      sql`${t.result} IS NULL OR (jsonb_typeof(${t.result}) = 'object' AND pg_column_size(${t.result}) <= 1024)`,
+    ),
+    check(
+      "automation_job_runs_lifecycle",
+      sql`(${t.status} = 'running' AND ${t.finishedAt} IS NULL)
+       OR (${t.status} IN ('succeeded', 'failed') AND ${t.finishedAt} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/**
+ * One e-mail per in-app notification at most (decision E2). Never stores the address, subject
+ * or text. 'unknown' is final: the provider MAY have accepted it; it is never resent.
+ */
+export const emailDeliveries = pgTable(
+  "email_deliveries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    notificationId: uuid("notification_id").notNull(),
+    notificationKind: text("notification_kind").notNull(),
+    template: text("template").notNull().default("notification_v1"),
+    status: emailDeliveryStatus("status").notNull().default("pending"),
+    attempts: smallint("attempts").notNull().default(0),
+    maxAttempts: smallint("max_attempts").notNull().default(5),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    claimToken: uuid("claim_token"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    providerMessageId: text("provider_message_id"),
+    lastErrorCode: text("last_error_code"),
+    lastAttemptStartedAt: timestamp("last_attempt_started_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("email_deliveries_organization_id_id_key").on(t.organizationId, t.id),
+    unique("email_deliveries_notification_key").on(t.notificationId),
+    foreignKey({
+      name: "email_deliveries_member_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [memberships.organizationId, memberships.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "email_deliveries_notification_fk",
+      columns: [t.organizationId, t.notificationId],
+      foreignColumns: [notifications.organizationId, notifications.id],
+    }).onDelete("cascade"),
+    index("email_deliveries_due_idx").on(t.status, t.nextAttemptAt),
+    index("email_deliveries_lease_idx").on(t.status, t.leaseExpiresAt),
+    // Covers email_deliveries_member_fk.
+    index("email_deliveries_member_idx").on(t.organizationId, t.userId),
+    index("email_deliveries_created_idx").on(t.createdAt),
+    // Covers email_deliveries_notification_fk (drizzle/0061).
+    index("email_deliveries_notification_idx").on(t.organizationId, t.notificationId),
+    // Stage 16: unknown deliveries visible to administrators.
+    index("email_deliveries_unknown_idx")
+      .on(t.organizationId, t.completedAt)
+      .where(sql`${t.status} = 'unknown'`),
+    check(
+      "email_deliveries_kind",
+      sql`${t.notificationKind} IN ('certificate_expiry', 'cohort_ending', 'training_overdue', 'overdue_summary')`,
+    ),
+    check("email_deliveries_template", sql`${t.template} IN ('notification_v1')`),
+    check(
+      "email_deliveries_attempts",
+      sql`${t.maxAttempts} BETWEEN 1 AND 10
+       AND ${t.attempts} BETWEEN 0 AND ${t.maxAttempts}`,
+    ),
+    check(
+      "email_deliveries_provider_message_id",
+      sql`${t.providerMessageId} IS NULL OR ${t.providerMessageId} ~ '^[A-Za-z0-9._@<>+=-]{1,200}$'`,
+    ),
+    check(
+      "email_deliveries_error_code",
+      sql`${t.lastErrorCode} IS NULL OR ${t.lastErrorCode} ~ '^[a-z][a-z0-9_]{0,63}$'`,
+    ),
+    check(
+      "email_deliveries_lifecycle",
+      sql`(${t.status} = 'sending'
+            AND ${t.claimToken} IS NOT NULL AND ${t.leaseExpiresAt} IS NOT NULL
+            AND ${t.completedAt} IS NULL AND ${t.attempts} >= 1)
+       OR (${t.status} IN ('pending', 'retrying')
+            AND ${t.claimToken} IS NULL AND ${t.leaseExpiresAt} IS NULL AND ${t.completedAt} IS NULL)
+       OR (${t.status} IN ('sent', 'failed', 'dead_lettered', 'unknown')
+            AND ${t.claimToken} IS NULL AND ${t.leaseExpiresAt} IS NULL AND ${t.completedAt} IS NOT NULL)`,
+    ),
+    check(
+      "email_deliveries_sent",
+      sql`(${t.status} = 'sent') = (${t.providerMessageId} IS NOT NULL)`,
+    ),
+    check(
+      "email_deliveries_unknown",
+      sql`${t.status} <> 'unknown'
+       OR (${t.lastAttemptStartedAt} IS NOT NULL AND ${t.attempts} >= 1
+           AND ${t.lastErrorCode} IN ('lease_expired', 'result_unknown'))`,
+    ),
+    check(
+      "email_deliveries_attempt_started",
+      sql`${t.attempts} = 0 OR ${t.lastAttemptStartedAt} IS NOT NULL`,
+    ),
+  ],
+);
+
+/** Reminder e-mails per person and organization. NO ROW = OFF (opt-in, decision E2). */
+export const emailPreferences = pgTable(
+  "email_preferences",
+  {
+    organizationId: uuid("organization_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    reminderEmails: boolean("reminder_emails").notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    // Also covers email_preferences_member_fk.
+    primaryKey({ name: "email_preferences_pk", columns: [t.organizationId, t.userId] }),
+    foreignKey({
+      name: "email_preferences_member_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [memberships.organizationId, memberships.userId],
+    }).onDelete("cascade"),
   ],
 );

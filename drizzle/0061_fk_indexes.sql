@@ -1,0 +1,2 @@
+CREATE INDEX "email_deliveries_notification_idx" ON "email_deliveries" USING btree ("organization_id","notification_id");--> statement-breakpoint
+CREATE INDEX "report_schedule_runs_schedule_idx" ON "report_schedule_runs" USING btree ("organization_id","schedule_id");

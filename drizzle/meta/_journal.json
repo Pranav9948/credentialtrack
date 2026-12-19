@@ -421,6 +421,20 @@
       "when": 1797529621413,
       "tag": "0059_assistant",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797621189028,
+      "tag": "0060_automation",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1797622147685,
+      "tag": "0061_fk_indexes",
+      "breakpoints": true
     }
   ]
 }

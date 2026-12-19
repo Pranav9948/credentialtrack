@@ -1,11 +1,13 @@
 import Link from "next/link";
 import { ActionForm } from "../_training/action-form";
 import { exportReportCsvAction, exportReportPdfAction } from "./export-actions";
+import { ScheduleReportForm } from "./schedule-form";
 
 /**
  * Export toolbar of the Reports page: exports the selected report with the filters currently on
  * screen (Stage 12.5 / 12.7). The Server Actions check reports:view again and redirect to
- * "My exports"; only the requester can download the file.
+ * "My exports"; only the requester can download the file. Stage 15.7: "Schedule this view" saves
+ * the same report and filters as a weekly or monthly export.
  */
 export function ReportExportBar({
   slug: s,
@@ -27,22 +29,25 @@ export function ReportExportBar({
         </Link>
       </div>
       {exportable ? (
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
-          <ActionForm
-            action={exportReportCsvAction.bind(null, s, exportable.report, exportable.query)}
-            submitLabel="Export CSV"
-            variant="brandSecondary"
-            feedback="panel"
-            className="flex flex-col gap-2"
-          />
-          <ActionForm
-            action={exportReportPdfAction.bind(null, s, exportable.report, exportable.query)}
-            submitLabel="Export PDF"
-            variant="brandSecondary"
-            feedback="panel"
-            className="flex flex-col gap-2"
-          />
-        </div>
+        <>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+            <ActionForm
+              action={exportReportCsvAction.bind(null, s, exportable.report, exportable.query)}
+              submitLabel="Export CSV"
+              variant="brandSecondary"
+              feedback="panel"
+              className="flex flex-col gap-2"
+            />
+            <ActionForm
+              action={exportReportPdfAction.bind(null, s, exportable.report, exportable.query)}
+              submitLabel="Export PDF"
+              variant="brandSecondary"
+              feedback="panel"
+              className="flex flex-col gap-2"
+            />
+          </div>
+          <ScheduleReportForm slug={s} report={exportable.report} query={exportable.query} />
+        </>
       ) : (
         <p className="text-sm text-[var(--ui-text-muted)]">
           Exports are unavailable while reports cannot be loaded.

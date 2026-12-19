@@ -23,9 +23,13 @@ export const RATE_ITEM_GRACE_SECONDS = 120;
 /** Each edge call is bounded; a slow edge counts as unavailable (outage policy). */
 export const EDGE_CALL_TIMEOUT_MS = 1_000;
 
-/** Separate counters per integration: webhooks, API reads, API writes. */
-export type RateBucket = "wh" | "r" | "w";
-export const RATE_BUCKETS: readonly RateBucket[] = ["wh", "r", "w"];
+/**
+ * Separate counters per integration: webhooks, API reads, API writes. Stage 15.4 adds one per
+ * Automation API route (health, job run, delivery claim, delivery result, workflow error), whose
+ * subject is the automation client (automation/routes.ts), never an integration.
+ */
+export type RateBucket = "wh" | "r" | "w" | "ah" | "aj" | "ac" | "ar" | "ae";
+export const RATE_BUCKETS: readonly RateBucket[] = ["wh", "r", "w", "ah", "aj", "ac", "ar", "ae"];
 export const MAX_RATE_LIMIT = 100_000;
 
 export type EdgeErrorCode =

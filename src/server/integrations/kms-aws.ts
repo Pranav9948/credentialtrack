@@ -8,7 +8,7 @@ import {
   type KmsDataKeyGenerator,
   type KmsDecryptor,
   type KmsErrorCode,
-  type SigningSecretContext,
+  type KmsContext,
 } from "./kms";
 
 /**
@@ -46,7 +46,7 @@ export function kmsErrorCode(error: unknown): KmsErrorCode {
 
 export function createAwsKmsDataKeyGenerator(client: KmsSend, keyArn: string): KmsDataKeyGenerator {
   return {
-    async generateDataKey(context: SigningSecretContext, options?: KmsCallOptions) {
+    async generateDataKey(context: KmsContext, options?: KmsCallOptions) {
       let result;
       try {
         result = await client.send(

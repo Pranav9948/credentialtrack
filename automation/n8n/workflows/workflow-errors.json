@@ -1,0 +1,85 @@
+{
+  "id": "ctErrorReport001",
+  "name": "CredentialTrack - Workflow error reports",
+  "active": false,
+  "nodes": [
+    {
+      "id": "9d4f5b23-7c6e-4ab1-eaf8-000000000001",
+      "name": "When a workflow fails",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [0, 100],
+      "parameters": {}
+    },
+    {
+      "id": "9d4f5b23-7c6e-4ab1-eaf8-000000000002",
+      "name": "Reduce to two codes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 100],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Every CredentialTrack workflow names this one as its error workflow. It reports TWO codes to\n// CredentialTrack: which workflow failed and a short error code. Never the error message, the\n// node data or anything the API or a receiver answered (they can hold a URL or an id). The\n// backend keeps at most 100 reports per hour (app.automation_record_workflow_error).\nconst WORKFLOWS = {\n  ctHeartbeat00001: 'heartbeat',\n  ctApiHealth00001: 'api_health',\n  ctOverdueTrain01: 'overdue_training',\n  ctNotifyEmails01: 'notification_emails',\n  ctSchedReports01: 'scheduled_reports',\n  ctReportNotice01: 'report_notices',\n  ctCertReminder01: 'certificate_reminders',\n  ctTimeEvents0001: 'webhook_time_events',\n  ctWebhookSend001: 'webhook_deliveries',\n};\nconst OWN_CODES = ['unexpected_answer', 'result_not_recorded'];\nconst input = $input.first().json || {};\nconst execution = input.execution || {};\nconst error = execution.error || {};\nconst workflow = WORKFLOWS[String((input.workflow || {}).id)] || 'unknown_workflow';\nconst message = String(error.message || '').replace(/ \\[line \\d+\\]$/, '');\nconst node = String(execution.lastNodeExecuted || '');\nlet errorCode = 'workflow_failed';\nif (OWN_CODES.includes(message)) {\n  errorCode = message;\n} else if (/^(GET|POST) \\/automation\\/v1\\//.test(node)) {\n  const status = Number(error.httpCode ?? error.status);\n  errorCode = Number.isInteger(status) && status >= 400 && status <= 599 ? 'api_http_' + status : 'api_unreachable';\n}\nreturn [{ json: { workflow, errorCode } }];"
+      }
+    },
+    {
+      "id": "9d4f5b23-7c6e-4ab1-eaf8-000000000003",
+      "name": "POST /automation/v1/workflow-errors",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 100],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:4010/automation/v1/workflow-errors",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $json.workflow, errorCode: $json.errorCode }) }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "When a workflow fails": {
+      "main": [
+        [
+          {
+            "node": "Reduce to two codes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reduce to two codes": {
+      "main": [
+        [
+          {
+            "node": "POST /automation/v1/workflow-errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "timezone": "UTC"
+  },
+  "pinData": {}
+}

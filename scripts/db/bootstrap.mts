@@ -15,6 +15,14 @@
  *                          CT_INTEGRATION_PROCESSOR_DB_PASSWORD, CT_INTEGRATION_API_DB_PASSWORD);
  *                          otherwise NOLOGIN, so the migrations' grants work everywhere but
  *                          nobody can connect until the deployment supplies a password.
+ *   credentialtrack_automation   (Stage 15, the automation API Lambda called by n8n)
+ *                          NO table privileges; may only execute its own SECURITY DEFINER
+ *                          functions (drizzle/0060). Member of no role. Always LOGIN (0060's
+ *                          preflight requires it), but with PASSWORD NULL unless
+ *                          CT_AUTOMATION_DB_PASSWORD is set - so nobody can connect until a
+ *                          deployment supplies one. statement_timeout and
+ *                          idle_in_transaction_session_timeout are 60s (job fencing: a worker that
+ *                          died can never commit work after its run was restarted).
  * Databases: credentialtrack (development) and credentialtrack_test (automated tests), or
  * CT_DATABASES=a,b (deployments create only credentialtrack).
  *
@@ -49,7 +57,18 @@ const INTEGRATION_ROLES: [string, string, number][] = [
   ["credentialtrack_integration_api", "CT_INTEGRATION_API_DB_PASSWORD", 10],
 ];
 const INTEGRATION_ROLE_NAMES = INTEGRATION_ROLES.map(([name]) => name);
-const ALL_ROLES = [OWNER, APP, RLS, ...INTEGRATION_ROLE_NAMES];
+// Stage 15 automation role (drizzle/0060). The timeouts are checked by 0060's preflight, which
+// compares the stored text exactly: keep them as '60s'.
+const AUTOMATION = "credentialtrack_automation";
+const AUTOMATION_PASSWORD_VARIABLE = "CT_AUTOMATION_DB_PASSWORD";
+const AUTOMATION_CONNECTION_LIMIT = 5;
+const AUTOMATION_SETTINGS: [string, string][] = [
+  ["statement_timeout", "60s"],
+  ["idle_in_transaction_session_timeout", "60s"],
+];
+// Roles that execute only their own functions: no memberships, CONNECT only.
+const FUNCTION_ONLY_ROLES = [...INTEGRATION_ROLE_NAMES, AUTOMATION];
+const ALL_ROLES = [OWNER, APP, RLS, ...FUNCTION_ONLY_ROLES];
 const DATABASES = (process.env.CT_DATABASES ?? "credentialtrack,credentialtrack_test")
   .split(",")
   .map((name) => name.trim())
@@ -124,6 +143,18 @@ try {
             options: `NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT ${limit} PASSWORD NULL`,
           };
     }),
+    // Automation role: always LOGIN (0060 requires it); without a password nobody can connect.
+    ((password) =>
+      password
+        ? {
+            name: AUTOMATION,
+            options: `LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT ${AUTOMATION_CONNECTION_LIMIT}`,
+            password,
+          }
+        : {
+            name: AUTOMATION,
+            options: `LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT ${AUTOMATION_CONNECTION_LIMIT} PASSWORD NULL`,
+          })(process.env[AUTOMATION_PASSWORD_VARIABLE] || undefined),
   ];
   for (const role of roles) {
     const exists = await roleExists(admin, role.name);
@@ -140,14 +171,17 @@ try {
     }
     console.log(`✅ Role ${role.name} ${exists ? "updated" : "created"}`);
   }
+  for (const [setting, value] of AUTOMATION_SETTINGS) {
+    await exec(admin, `ALTER ROLE %I SET ${setting} = %L`, AUTOMATION, value);
+  }
 
   // The owner may SET ROLE to the helper role during migrations (to create its functions), but
   // never inherits its privileges. GRANT is idempotent (an existing grant is updated).
   await exec(admin, "GRANT %I TO %I WITH INHERIT FALSE, SET TRUE", RLS, OWNER);
 
-  // Safety: the app role and the integration roles must not be members of any other role
-  // (e.g. the owner, the helper, the app role or each other).
-  for (const member of [APP, ...INTEGRATION_ROLE_NAMES]) {
+  // Safety: the app role, the integration roles and the automation role must not be members of
+  // any other role (e.g. the owner, the helper, the app role or each other).
+  for (const member of [APP, ...FUNCTION_ONLY_ROLES]) {
     const memberships = await admin.query<{ rolname: string }>(
       `SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
        JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = $1`,
@@ -192,8 +226,9 @@ try {
     try {
       await exec(asOwner, "REVOKE ALL ON DATABASE %I FROM PUBLIC", database);
       await exec(asOwner, "GRANT CONNECT ON DATABASE %I TO %I", database, APP);
-      // CONNECT only (no TEMPORARY: PUBLIC lost it above). Their functions come from 0048-0050.
-      for (const role of INTEGRATION_ROLE_NAMES) {
+      // CONNECT only (no TEMPORARY: PUBLIC lost it above). Their functions come from 0048-0050
+      // (integration roles) and 0060 (automation role).
+      for (const role of FUNCTION_ONLY_ROLES) {
         await exec(asOwner, "GRANT CONNECT ON DATABASE %I TO %I", database, role);
       }
       await exec(asOwner, "ALTER SCHEMA public OWNER TO %I", OWNER);
@@ -306,7 +341,7 @@ try {
   const integrationMemberOf = await admin.query<{ member: string }>(
     `SELECT u.rolname AS member FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member
       WHERE u.rolname = ANY($1)`,
-    [INTEGRATION_ROLE_NAMES],
+    [FUNCTION_ONLY_ROLES],
   );
   if (integrationMemberOf.rowCount) {
     throw new Error(`${integrationMemberOf.rows[0].member} must not be a member of any role`);
@@ -315,12 +350,24 @@ try {
     `SELECT u.rolname AS member FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
        JOIN pg_roles u ON u.oid = m.member
       WHERE r.rolname = ANY($1) AND (m.inherit_option OR m.set_option)`,
-    [INTEGRATION_ROLE_NAMES],
+    [FUNCTION_ONLY_ROLES],
   );
   if (integrationMembers.rowCount) {
     throw new Error(
-      `${integrationMembers.rows[0].member} must not be able to use an integration role`,
+      `${integrationMembers.rows[0].member} must not be able to use an integration or automation role`,
     );
+  }
+  // The automation role: LOGIN and both 60s timeouts (exactly what 0060's preflight checks).
+  const automation = await admin.query<{ rolcanlogin: boolean; rolconfig: string[] | null }>(
+    "SELECT rolcanlogin, rolconfig FROM pg_roles WHERE rolname = $1",
+    [AUTOMATION],
+  );
+  const automationConfig = automation.rows[0]?.rolconfig ?? [];
+  if (
+    !automation.rows[0]?.rolcanlogin ||
+    AUTOMATION_SETTINGS.some(([k, v]) => !automationConfig.includes(`${k}=${v}`))
+  ) {
+    throw new Error(`${AUTOMATION} must be LOGIN with statement and idle timeouts of 60s`);
   }
   console.log(
     plan.postponed.length

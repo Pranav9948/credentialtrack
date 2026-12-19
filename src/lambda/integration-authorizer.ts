@@ -13,7 +13,9 @@ import { AwsConfigError } from "./aws-runtime";
  * Lambda authorizer of the external API (Stage 13.7) - SOURCE only; wired and deployed in 13.8.
  * HTTP API REQUEST authorizer, payload format 2.0, simple response. Outside the VPC; no database,
  * no secrets. Settings: INTEGRATIONS_AWS_REGION, INTEGRATIONS_COGNITO_USER_POOL_ID and
- * INTEGRATIONS_COGNITO_RESOURCE_SERVER (optional, like in the web app).
+ * INTEGRATIONS_COGNITO_RESOURCE_SERVER (optional, like in the web app). Stage 15.4:
+ * AUTOMATION_COGNITO_CLIENT_ID (optional) - the automation client (n8n); unset: the Automation
+ * API routes refuse everyone.
  *
  * Answers (AWS: "Control access to HTTP APIs with AWS Lambda authorizers"):
  *   - no token, or a bad or expired one: `{ errorMessage: "Unauthorized" }` -> 401;
@@ -37,6 +39,7 @@ export type AuthorizerResult =
 const REGION = /^[a-z]{2}(-[a-z]+)+-\d$/;
 const POOL = /^([a-z]{2}(?:-[a-z]+)+-\d)_[0-9A-Za-z]{1,40}$/;
 const RESOURCE_SERVER = /^[a-z][a-z0-9-]{1,63}$/;
+const CLIENT_ID = /^[A-Za-z0-9_+]{1,128}$/;
 
 export function authorizerSettings(env: Env): AuthorizerDeps {
   const region = env.INTEGRATIONS_AWS_REGION?.trim() ?? "";
@@ -48,10 +51,15 @@ export function authorizerSettings(env: Env): AuthorizerDeps {
   if (!RESOURCE_SERVER.test(resourceServer)) {
     throw problem("INTEGRATIONS_COGNITO_RESOURCE_SERVER");
   }
+  const automationClientId = env.AUTOMATION_COGNITO_CLIENT_ID?.trim() || undefined;
+  if (automationClientId !== undefined && !CLIENT_ID.test(automationClientId)) {
+    throw problem("AUTOMATION_COGNITO_CLIENT_ID");
+  }
   const issuer = `https://cognito-idp.${region}.amazonaws.com/${pool}`;
   return {
     issuer,
     resourceServer,
+    automationClientId,
     keys: createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks.json`), { timeoutDuration: 3000 }),
   };
 }

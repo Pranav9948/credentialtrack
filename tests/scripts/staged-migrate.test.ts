@@ -55,7 +55,7 @@ describe("stageEnds", () => {
     expect(stageEnds([], sqlOf)).toEqual([]);
   });
 
-  it("the real journal: stages end after 0022, 0028 and 0058, then at the last migration", () => {
+  it("the real journal: stages end after 0022, 0028, 0058 and 0060, then at the last migration", () => {
     const journal = JSON.parse(readFileSync("drizzle/meta/_journal.json", "utf8")) as Journal;
     const ends = stageEnds(journal.entries, (tag) => readFileSync(`drizzle/${tag}.sql`, "utf8"));
     const tags = ends.map((i) => journal.entries[i].tag);
@@ -63,6 +63,7 @@ describe("stageEnds", () => {
       "0022_revoke_hour_approvals",
       "0028_new_requirement_types",
       "0058_reminders",
+      "0060_automation",
     ]);
     expect(ends.at(-1)).toBe(journal.entries.length - 1);
   });

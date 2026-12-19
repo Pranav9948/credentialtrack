@@ -1,0 +1,138 @@
+{
+  "id": "ctOverdueTrain01",
+  "name": "CredentialTrack - Overdue training notices",
+  "active": false,
+  "nodes": [
+    {
+      "id": "5d0e7f2a-8b31-4c6e-9a47-000000000001",
+      "name": "Run by hand",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {}
+    },
+    {
+      "id": "5d0e7f2a-8b31-4c6e-9a47-000000000002",
+      "name": "Every day 06:15 UTC",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 200],
+      "parameters": {
+        "rule": { "interval": [{ "field": "cronExpression", "expression": "15 6 * * *" }] }
+      }
+    },
+    {
+      "id": "5d0e7f2a-8b31-4c6e-9a47-000000000003",
+      "name": "Start: today's run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 100],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One run per UTC day; each batch has its own Idempotency-Key (overdue-training:<date>:<batch>).\n// Running the workflow again on the same day replays finished batches (the API answers \"done\")\n// and repeats only a failed one. The database decides who is overdue; nothing else is done here.\nconst runDate = new Date().toISOString().slice(0, 10);\nreturn [{ json: { runDate, batch: 1 } }];"
+      }
+    },
+    {
+      "id": "5d0e7f2a-8b31-4c6e-9a47-000000000004",
+      "name": "POST /automation/v1/jobs/overdue-training/run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 100],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:4010/automation/v1/jobs/overdue-training/run",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "=overdue-training:{{ $json.runDate }}:{{ $json.batch }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{ \"batchSize\": 500 }",
+        "options": {
+          "timeout": 30000,
+          "redirect": { "redirect": { "followRedirects": false } }
+        }
+      }
+    },
+    {
+      "id": "5d0e7f2a-8b31-4c6e-9a47-000000000005",
+      "name": "Check the answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [760, 100],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Keeps counts only (no names, ids or tokens). Anything unexpected fails the run, so it is\n// reported and can be repeated safely with the same keys.\nconst MAX_BATCHES = 20;\nconst answer = $input.first().json;\nconst start = $('Start: today\\'s run').first().json;\nconst batch = $runIndex + 1;\nconst COUNTS = ['checked', 'created', 'learnerNotices', 'summaries', 'skipped'];\nif (answer.job !== 'overdue-training' || !['started', 'done'].includes(answer.state)) {\n  throw new Error('unexpected_answer');\n}\nconst counts = {};\nfor (const name of COUNTS) {\n  const value = answer.counts ? answer.counts[name] : undefined;\n  if (!Number.isInteger(value) || value < 0) throw new Error('unexpected_answer');\n  counts[name] = value;\n}\nconst more = answer.more === true;\nreturn [\n  {\n    json: {\n      runDate: start.runDate,\n      batch: batch + 1,\n      more: more && batch < MAX_BATCHES,\n      stoppedAtLimit: more && batch >= MAX_BATCHES,\n      lastBatch: { number: batch, state: answer.state, ...counts },\n    },\n  },\n];"
+      }
+    },
+    {
+      "id": "5d0e7f2a-8b31-4c6e-9a47-000000000006",
+      "name": "More to do?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1000, 100],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5d0e7f2a-8b31-4c6e-9a47-000000000007",
+              "leftValue": "={{ $json.more }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Run by hand": {
+      "main": [[{ "node": "Start: today's run", "type": "main", "index": 0 }]]
+    },
+    "Every day 06:15 UTC": {
+      "main": [[{ "node": "Start: today's run", "type": "main", "index": 0 }]]
+    },
+    "Start: today's run": {
+      "main": [
+        [{ "node": "POST /automation/v1/jobs/overdue-training/run", "type": "main", "index": 0 }]
+      ]
+    },
+    "POST /automation/v1/jobs/overdue-training/run": {
+      "main": [[{ "node": "Check the answer", "type": "main", "index": 0 }]]
+    },
+    "Check the answer": {
+      "main": [[{ "node": "More to do?", "type": "main", "index": 0 }]]
+    },
+    "More to do?": {
+      "main": [
+        [{ "node": "POST /automation/v1/jobs/overdue-training/run", "type": "main", "index": 0 }],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "timezone": "UTC",
+    "errorWorkflow": "ctErrorReport001"
+  },
+  "pinData": {}
+}

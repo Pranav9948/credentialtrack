@@ -1,0 +1,334 @@
+{
+  "id": "ctWebhookSend001",
+  "name": "CredentialTrack - Outgoing webhook deliveries",
+  "active": false,
+  "nodes": [
+    {
+      "id": "8c3e4a12-6b5d-4fa0-d9e7-000000000001",
+      "name": "Run by hand",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {}
+    },
+    {
+      "id": "8c3e4a12-6b5d-4fa0-d9e7-000000000002",
+      "name": "Every minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 200],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "8c3e4a12-6b5d-4fa0-d9e7-000000000003",
+      "name": "Start: this run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 100],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One delivery at a time, at most 20 per run:\n//   claim (5-minute lease + claim token) -> send the SIGNED request exactly as CredentialTrack built\n//   it -> report the status code or an error code with the claim token -> next claim.\n// CredentialTrack owns every decision: which deliveries are due, the signature (n8n never sees a\n// signing secret), retries with backoff (1 m ... 24 h), the dead letter after 8 attempts, and\n// disabling an endpoint after 5 failures. n8n never retries a send itself and never re-sends\n// without a new claim. A crash after a claim is safe: the lease runs out and the backend retries.\nreturn [{ json: {} }];"
+      }
+    },
+    {
+      "id": "8c3e4a12-6b5d-4fa0-d9e7-000000000004",
+      "name": "POST /automation/v1/webhook-deliveries/claim",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 100],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:4010/automation/v1/webhook-deliveries/claim",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{ \"limit\": 1 }",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "8c3e4a12-6b5d-4fa0-d9e7-000000000005",
+      "name": "Check the claim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 100],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Accepts exactly the claim answer of the Automation API; anything else fails the run (the\n// lease then runs out and CredentialTrack retries the delivery). No delivery due: the run ends.\n// Run data of this workflow is never saved (saveDataSuccessExecution and saveDataErrorExecution\n// are \"none\"), so the body and the claim token are not stored by n8n.\nconst UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;\nconst HEADERS = ['content-type', 'user-agent', 'x-ct-delivery-id', 'x-ct-event', 'x-ct-signature',\n  'x-ct-timestamp'];\nconst TIMEOUT_MS = 10000;\nconst answer = $input.first().json;\nif (!answer || !Array.isArray(answer.deliveries) || answer.deliveries.length > 1) {\n  throw new Error('unexpected_answer');\n}\nif (answer.deliveries.length === 0) return [];\nconst d = answer.deliveries[0];\nconst headers = d && d.headers && typeof d.headers === 'object' ? d.headers : {};\nconst valid = UUID.test(String(d.deliveryId)) && UUID.test(String(d.claimToken)) &&\n  Number.isInteger(d.attempt) && d.attempt >= 1 && d.method === 'POST' &&\n  typeof d.url === 'string' && d.url.startsWith('https://') && d.url.length <= 500 &&\n  typeof d.body === 'string' && d.timeoutMs === TIMEOUT_MS &&\n  Object.keys(headers).sort().join(',') === HEADERS.join(',') &&\n  Object.values(headers).every((v) => typeof v === 'string') &&\n  headers['x-ct-delivery-id'] === d.deliveryId;\nif (!valid) throw new Error('unexpected_answer');\n// https with a host and no user:password@ part (the n8n sandbox has no URL class).\nconst parts = /^https:\\/\\/([^/?#\\s]+)([/?][^#\\s]*)?$/.exec(d.url);\nif (!parts || parts[1].includes('@')) throw new Error('unexpected_answer');\nreturn [\n  {\n    json: {\n      deliveryId: d.deliveryId,\n      claimToken: d.claimToken,\n      url: d.url,\n      headers,\n      body: d.body,\n      startedAt: Date.now(),\n    },\n  },\n];"
+      }
+    },
+    {
+      "id": "8c3e4a12-6b5d-4fa0-d9e7-000000000006",
+      "name": "POST to the receiving endpoint",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 100],
+      "retryOnFail": false,
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify($json.headers) }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "8c3e4a12-6b5d-4fa0-d9e7-000000000007",
+      "name": "Result of the send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1200, 100],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Turns the send into the result the API accepts: the status code, or ONE error code. The\n// receiver's answer (body and headers) is dropped here and never sent or stored anywhere.\n// Whether to retry is decided by CredentialTrack (2xx succeeded, 410 gone, 3xx refused,\n// anything else retried later), never by this workflow.\nconst claim = $('Check the claim').first().json;\nconst out = $input.first().json;\nconst durationMs = Math.min(Math.max(Date.now() - claim.startedAt, 0), 600000);\nfunction errorCode(error) {\n  const code = String((error && error.code) || '');\n  const message = String((error && error.message) || '');\n  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'dns_error';\n  if (code === 'ECONNREFUSED') return 'connection_refused';\n  if (code === 'ECONNABORTED' || code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT') return 'timeout';\n  if (code === 'ERR_FR_MAX_BODY_LENGTH_EXCEEDED') return 'response_too_large';\n  if (/^(CERT_|ERR_TLS_|ERR_SSL_|EPROTO$|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|HOSTNAME_MISMATCH)/.test(code)) {\n    return 'tls_error';\n  }\n  if (/^timeout of \\d+ms exceeded$/.test(message)) return 'timeout';\n  return 'network_error';\n}\nlet result;\nif (out.error) {\n  result = { claimToken: claim.claimToken, errorCode: errorCode(out.error), durationMs };\n} else if (Number.isInteger(out.statusCode) && out.statusCode >= 100 && out.statusCode <= 599) {\n  result = { claimToken: claim.claimToken, httpStatus: out.statusCode, durationMs };\n} else {\n  result = { claimToken: claim.claimToken, errorCode: 'network_error', durationMs };\n}\nreturn [{ json: { deliveryId: claim.deliveryId, result } }];"
+      }
+    },
+    {
+      "id": "8c3e4a12-6b5d-4fa0-d9e7-000000000008",
+      "name": "POST /automation/v1/webhook-deliveries/{deliveryId}/result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1440, 100],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "=http://host.docker.internal:4010/automation/v1/webhook-deliveries/{{ $json.deliveryId }}/result",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.result) }}",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "8c3e4a12-6b5d-4fa0-d9e7-000000000009",
+      "name": "Check the result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1680, 100],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// The result was recorded: go on with the next claim. 409 claim_lost means another claim took\n// the delivery over after this lease ran out (or a retried call was already recorded): nothing\n// more to do for it. Any other failure stops the run; the lease runs out and CredentialTrack\n// retries the delivery (receivers drop duplicates by X-CT-Delivery-Id).\nconst MAX_DELIVERIES = 20;\nconst STATUSES = ['succeeded', 'failed', 'retrying', 'dead_lettered'];\nconst out = $input.first().json;\nlet outcome;\nif (out.error) {\n  const status = Number(out.error.status ?? out.error.httpCode);\n  if (status !== 409 || !String(out.error.message || '').includes('claim_lost')) {\n    throw new Error('result_not_recorded');\n  }\n  outcome = 'claim_lost';\n} else {\n  if (!STATUSES.includes(out.status)) throw new Error('unexpected_answer');\n  outcome = out.status;\n}\nconst handled = $runIndex + 1;\nreturn [{ json: { handled, outcome, more: handled < MAX_DELIVERIES } }];"
+      }
+    },
+    {
+      "id": "8c3e4a12-6b5d-4fa0-d9e7-000000000010",
+      "name": "More to do?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1920, 100],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8c3e4a12-6b5d-4fa0-d9e7-000000000060",
+              "leftValue": "={{ $json.more }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Run by hand": {
+      "main": [
+        [
+          {
+            "node": "Start: this run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every minute": {
+      "main": [
+        [
+          {
+            "node": "Start: this run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start: this run": {
+      "main": [
+        [
+          {
+            "node": "POST /automation/v1/webhook-deliveries/claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /automation/v1/webhook-deliveries/claim": {
+      "main": [
+        [
+          {
+            "node": "Check the claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the claim": {
+      "main": [
+        [
+          {
+            "node": "POST to the receiving endpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST to the receiving endpoint": {
+      "main": [
+        [
+          {
+            "node": "Result of the send",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Result of the send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Result of the send": {
+      "main": [
+        [
+          {
+            "node": "POST /automation/v1/webhook-deliveries/{deliveryId}/result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /automation/v1/webhook-deliveries/{deliveryId}/result": {
+      "main": [
+        [
+          {
+            "node": "Check the result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check the result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the result": {
+      "main": [
+        [
+          {
+            "node": "More to do?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "More to do?": {
+      "main": [
+        [
+          {
+            "node": "POST /automation/v1/webhook-deliveries/claim",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "timezone": "UTC",
+    "errorWorkflow": "ctErrorReport001",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  },
+  "pinData": {}
+}

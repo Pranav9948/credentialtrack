@@ -51,6 +51,7 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "assistant_requests",
       "assistant_settings",
       "audit_events",
+      "automation_job_runs",
       "certificate_documents",
       "certificate_expiry_flags",
       "certificates",
@@ -60,6 +61,8 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "completions",
       "courses",
       "credential_requirements",
+      "email_deliveries",
+      "email_preferences",
       "enrollments",
       "hour_entries",
       "inbound_event_attempts",
@@ -76,12 +79,19 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "modules",
       "notifications",
       "organizations",
+      "outgoing_events",
       "programs",
       "report_download_attempts",
       "report_exports",
+      "report_schedule_runs",
+      "report_schedules",
       "users",
+      "webhook_deliveries",
+      "webhook_delivery_attempts",
+      "webhook_endpoint_secrets",
+      "webhook_endpoints",
     ]);
-    expect(catalog.foreignKeys).toHaveLength(97);
+    expect(catalog.foreignKeys).toHaveLength(112);
     expect(catalog.indexes.length).toBeGreaterThanOrEqual(28);
   });
 
@@ -121,6 +131,8 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "completions",
       "courses",
       "credential_requirements",
+      "email_deliveries",
+      "email_preferences",
       "enrollments",
       "hour_entries",
       "inbound_event_attempts",
@@ -136,9 +148,16 @@ describe.skipIf(!hasTestDatabase)("schema integrity (real test database)", () =>
       "memberships",
       "modules",
       "notifications",
+      "outgoing_events",
       "programs",
       "report_download_attempts",
       "report_exports",
+      "report_schedule_runs",
+      "report_schedules",
+      "webhook_deliveries",
+      "webhook_delivery_attempts",
+      "webhook_endpoint_secrets",
+      "webhook_endpoints",
     ]);
     expect(tenantTableProblems(catalog.tables)).toEqual([]);
   });

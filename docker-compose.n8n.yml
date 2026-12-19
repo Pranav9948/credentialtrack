@@ -1,0 +1,80 @@
+# Local n8n (Stage 15.2). A SEPARATE Compose project from docker-compose.yml:
+#   - its own network: n8n cannot reach the CredentialTrack database container;
+#   - its own storage (SQLite in the n8n_data volume): no access to any CredentialTrack database;
+#   - it talks to CredentialTrack ONLY through the Automation API (locally: the gateway started
+#     with `npm run automation:gateway`, reached as http://host.docker.internal:4010).
+#
+# Secrets: .env.n8n (git-ignored; create it with `npm run n8n:init-env`).
+# Use the npm scripts:  npm run n8n:start | n8n:stop | n8n:logs | n8n:status   (docs/local-n8n.md)
+# Editor: http://localhost:5678 (this computer only)   Health: http://localhost:5678/healthz
+name: credentialtrack-n8n
+
+services:
+  n8n:
+    # Pinned by version AND digest (design E9). Changing it needs approval.
+    image: n8nio/n8n:3.6.8@sha256:e58f2e66fe8f22ddc13445a3eb7bdbb9417e68fb24565fd680b1db87767ede04
+    restart: "no"
+    # Only reachable from this computer (not from the local network).
+    ports:
+      - "127.0.0.1:5678:5678"
+    env_file:
+      - path: .env.n8n
+        required: true
+    environment:
+      N8N_HOST: localhost
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: http
+      N8N_EDITOR_BASE_URL: http://localhost:5678
+      # Plain http on localhost only: a "secure" cookie would never be sent back over http.
+      N8N_SECURE_COOKIE: "false"
+      GENERIC_TIMEZONE: UTC
+      TZ: UTC
+      # Storage: n8n's own SQLite database in the volume (no shared database).
+      DB_TYPE: sqlite
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      # Nodes cannot read environment variables, run commands or touch files; built-in nodes only.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+      NODES_EXCLUDE: '["n8n-nodes-base.executeCommand","n8n-nodes-base.ssh","n8n-nodes-base.readWriteFile","n8n-nodes-base.readBinaryFiles","n8n-nodes-base.writeBinaryFile","n8n-nodes-base.localFileTrigger","n8n-nodes-base.git","n8n-nodes-base.ftp"]'
+      N8N_COMMUNITY_PACKAGES_ENABLED: "false"
+      # No public REST API (workflows are imported and exported with the CLI).
+      N8N_PUBLIC_API_DISABLED: "true"
+      # Nothing leaves this computer except the calls our workflows make.
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_HIRING_BANNER_ENABLED: "false"
+      # No saved data of successful or manual runs; failed runs kept 7 days, then pruned.
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
+      EXECUTIONS_DATA_SAVE_ON_ERROR: all
+      EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+      # Quiet logs.
+      N8N_LOG_LEVEL: warn
+      N8N_LOG_OUTPUT: console
+    volumes:
+      - n8n_data:/home/node/.n8n
+      # The committed workflows (no credentials inside), read-only, for `n8n import:workflow`.
+      - ./automation/n8n/workflows:/workflows:ro
+    extra_hosts:
+      # Reaches the local Automation API gateway on this computer.
+      - "host.docker.internal:host-gateway"
+    networks:
+      - automation
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5678/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  n8n_data:
+
+networks:
+  automation:

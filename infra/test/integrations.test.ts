@@ -10,8 +10,12 @@ import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { integrationSettings } from "../lib/integration-settings";
 import {
+  ACCESS_TOKEN_MINUTES,
   API_ROUTE_KEYS,
   API_SCOPES,
+  AUTOMATION_ROUTE_KEYS,
+  AUTOMATION_SCOPES,
+  AUTOMATION_THROTTLE,
   CONCURRENCY,
   IntegrationStack,
   WEBHOOK_ROUTE_KEY,
@@ -56,7 +60,7 @@ const one = (type: string, prefix = "", t = dev): [string, Json] => {
 const list = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
 const repoFile = (...p: string[]) => readFileSync(path.join(__dirname, "..", "..", ...p), "utf8");
 
-const FUNCTIONS = ["Webhook", "Api", "Processor", "Cleanup", "Authorizer"];
+const FUNCTIONS = ["Webhook", "Api", "Processor", "Cleanup", "Automation", "Authorizer"];
 const fn = (prefix: string) => one("AWS::Lambda::Function", prefix)[1];
 const statements = (prefix: string): Json[] =>
   one("AWS::IAM::Policy", `${prefix}ServiceRole`)[1].PolicyDocument.Statement;
@@ -66,6 +70,13 @@ const SECRET_OF: Record<string, string> = {
   Api: "api",
   Processor: "processor",
   Cleanup: "processor",
+  Automation: "automation",
+};
+const DB_USER: Record<string, string> = {
+  ingest: "credentialtrack_integration_ingest",
+  api: "credentialtrack_integration_api",
+  processor: "credentialtrack_integration_processor",
+  automation: "credentialtrack_automation",
 };
 
 describe("settings", () => {
@@ -100,10 +111,10 @@ describe("settings", () => {
 describe("API Gateway", () => {
   const routes = ofType("AWS::ApiGatewayV2::Route").map(([, r]) => r.Properties);
 
-  it("has exactly the ten planned routes; no default, no catch-all, no CORS", () => {
+  it("has exactly the ten planned routes plus the five automation routes; no default, no catch-all, no CORS", () => {
     assert.deepEqual(
       routes.map((r) => r.RouteKey).sort(),
-      [...API_ROUTE_KEYS, WEBHOOK_ROUTE_KEY].sort(),
+      [...API_ROUTE_KEYS, WEBHOOK_ROUTE_KEY, ...AUTOMATION_ROUTE_KEYS].sort(),
     );
     assert.ok(!JSON.stringify(routes).includes("+}"));
     assert.equal(one("AWS::ApiGatewayV2::Api")[1].CorsConfiguration, undefined);
@@ -124,7 +135,57 @@ describe("API Gateway", () => {
     const server = one("AWS::Cognito::UserPoolResourceServer")[1];
     assert.equal(server.Identifier, "credentialtrack-api");
     assert.equal(server.UserPoolId, CONTEXT.userPoolId);
-    assert.deepEqual(server.Scopes.map((s: Json) => s.ScopeName).sort(), names.sort());
+    assert.deepEqual(
+      server.Scopes.map((s: Json) => s.ScopeName).sort(),
+      [...names, ...Object.keys(AUTOMATION_SCOPES)].sort(),
+    );
+  });
+  it("uses the same automation routes and scopes as the application code (Stage 15.4)", () => {
+    const code = repoFile("src/server/automation/routes.ts");
+    const table = code.match(/AUTOMATION_ROUTES = \{([\s\S]*?)\} as const/)![1];
+    const inCode = [...table.matchAll(/"((?:GET|POST) [^"]+)":/g)].map((m) => m[1]);
+    assert.deepEqual(inCode.sort(), [...AUTOMATION_ROUTE_KEYS].sort());
+    const scopes = code.match(/AUTOMATION_SCOPES = \[([\s\S]*?)\] as const/)![1];
+    assert.deepEqual(
+      [...scopes.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort(),
+      Object.keys(AUTOMATION_SCOPES).sort(),
+    );
+    const minutes = repoFile("src/server/integrations/cognito.ts").match(
+      /ACCESS_TOKEN_MINUTES = (\d+)/,
+    )![1];
+    assert.equal(Number(minutes), ACCESS_TOKEN_MINUTES);
+  });
+  it("one automation app client: client credentials, the two automation scopes, a secret, short tokens", () => {
+    const [clientId, client] = one("AWS::Cognito::UserPoolClient", "AutomationClient");
+    assert.equal(client.UserPoolId, CONTEXT.userPoolId);
+    assert.equal(client.GenerateSecret, true);
+    assert.deepEqual(client.AllowedOAuthFlows, ["client_credentials"]);
+    assert.equal(client.AllowedOAuthFlowsUserPoolClient, true);
+    assert.deepEqual(
+      client.AllowedOAuthScopes.map((x: unknown) => JSON.stringify(x)).sort(),
+      Object.keys(AUTOMATION_SCOPES)
+        .map((scope) =>
+          JSON.stringify({
+            "Fn::Join": [
+              "",
+              [{ Ref: one("AWS::Cognito::UserPoolResourceServer")[0] }, `/${scope}`],
+            ],
+          }),
+        )
+        .sort(),
+    );
+    assert.equal(client.AccessTokenValidity, ACCESS_TOKEN_MINUTES);
+    assert.equal(client.TokenValidityUnits.AccessToken, "minutes");
+    assert.equal(client.EnableTokenRevocation, true);
+    assert.equal(client.CallbackURLs, undefined);
+    assert.equal(ofType("AWS::Cognito::UserPoolClient").length, 1);
+    // The authorizer and the Automation Lambda know this client; no output shows its secret.
+    for (const name of ["Authorizer", "Automation"]) {
+      assert.deepEqual(fn(name).Environment.Variables.AUTOMATION_COGNITO_CLIENT_ID, {
+        Ref: clientId,
+      });
+    }
+    assert.doesNotMatch(JSON.stringify(dev.Outputs), /ClientSecret|AutomationClient/);
   });
   it("checks the token on every route except the webhook", () => {
     const [authorizerId] = one("AWS::ApiGatewayV2::Authorizer");
@@ -138,11 +199,17 @@ describe("API Gateway", () => {
       }
     }
   });
-  it("sends webhooks to the webhook Lambda and the rest to the API Lambda", () => {
+  it("sends webhooks to the webhook Lambda, automation to the Automation Lambda, the rest to the API Lambda", () => {
     for (const r of routes) {
       const integrationId = r.Target["Fn::Join"][1][1].Ref;
       const uri = dev.Resources[integrationId].Properties.IntegrationUri["Fn::GetAtt"][0];
-      assert.match(uri, r.RouteKey === WEBHOOK_ROUTE_KEY ? /^Webhook/ : /^Api/, r.RouteKey);
+      const expected =
+        r.RouteKey === WEBHOOK_ROUTE_KEY
+          ? /^Webhook/
+          : r.RouteKey.includes(" /automation/")
+            ? /^Automation/
+            : /^Api/;
+      assert.match(uri, expected, r.RouteKey);
       assert.equal(dev.Resources[integrationId].Properties.PayloadFormatVersion, "2.0");
     }
   });
@@ -159,6 +226,21 @@ describe("API Gateway", () => {
       ThrottlingBurstLimit: 40,
       ThrottlingRateLimit: 20,
     });
+    // Stage 15.4: 10 requests/second, burst 20 on each automation route, and on no other route.
+    assert.deepEqual(Object.keys(stage.RouteSettings).sort(), [...AUTOMATION_ROUTE_KEYS].sort());
+    for (const settings of Object.values(stage.RouteSettings) as Json[]) {
+      assert.deepEqual(settings, {
+        ThrottlingBurstLimit: AUTOMATION_THROTTLE.burstLimit,
+        ThrottlingRateLimit: AUTOMATION_THROTTLE.rateLimit,
+      });
+    }
+    assert.deepEqual(AUTOMATION_THROTTLE, { rateLimit: 10, burstLimit: 20 });
+    const [stageId] = one("AWS::ApiGatewayV2::Stage");
+    for (const [routeId, route] of ofType("AWS::ApiGatewayV2::Route")) {
+      if (route.Properties.RouteKey.includes(" /automation/")) {
+        assert.ok(list(dev.Resources[stageId].DependsOn).includes(routeId), routeId);
+      }
+    }
     const format = JSON.parse(stage.AccessLogSettings.Format);
     assert.equal(format.requestId, "$context.requestId");
     assert.doesNotMatch(
@@ -180,10 +262,7 @@ describe("rights", () => {
       assert.deepEqual(reads[0].Resource, { Ref: secretId });
       const env = fn(prefix).Environment.Variables;
       assert.deepEqual(env.DB_SECRET_ARN, { Ref: secretId });
-      assert.match(
-        env.DATABASE_URL,
-        new RegExp(`^postgres://credentialtrack_integration_${role}@`),
-      );
+      assert.match(env.DATABASE_URL, new RegExp(`^postgres://${DB_USER[role]}@`));
       assert.match(env.DATABASE_URL, /sslmode=verify-full/);
     }
   });
@@ -194,6 +273,11 @@ describe("rights", () => {
     assert.deepEqual(actions(statements("Api")), ["dynamodb:UpdateItem", secret]);
     assert.deepEqual(actions(statements("Processor")), [secret]);
     assert.deepEqual(actions(statements("Cleanup")), [secret]);
+    assert.deepEqual(actions(statements("Automation")), [
+      "dynamodb:UpdateItem",
+      "kms:Decrypt",
+      secret,
+    ]);
     // The authorizer: the AWS policy for writing logs, and nothing else.
     const own = ofType("AWS::IAM::Policy").filter(([id]) => id.startsWith("Authorizer"));
     assert.deepEqual(own, []);
@@ -201,11 +285,35 @@ describe("rights", () => {
     assert.equal(role.ManagedPolicyArns.length, 1);
     assert.match(JSON.stringify(role.ManagedPolicyArns), /AWSLambdaBasicExecutionRole/);
   });
-  it("the API Lambda changes rate counters only", () => {
-    const counters = statements("Api").find((s) => s.Sid === "RateCounters")!;
-    assert.deepEqual(counters.Condition, {
-      "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["RL#*"] },
+  it("the API and Automation Lambdas change rate counters only", () => {
+    for (const name of ["Api", "Automation"]) {
+      const counters = statements(name).find((s) => s.Sid === "RateCounters")!;
+      assert.deepEqual(counters.Condition, {
+        "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["RL#*"] },
+      });
+    }
+  });
+  it("the Automation Lambda decrypts outgoing webhook secrets only, with the full context", () => {
+    const open = statements("Automation").find((s) => s.Sid === "DecryptOutgoingSecrets")!;
+    const [keyId] = one("AWS::KMS::Key");
+    assert.equal(open.Action, "kms:Decrypt");
+    assert.deepEqual(open.Resource, { "Fn::GetAtt": [keyId, "Arn"] });
+    const inCode = repoFile("src/server/integrations/kms.ts").match(
+      /OUTGOING_CONTEXT_KEYS = \[([\s\S]*?)\] as const/,
+    )![1];
+    const names = [...inCode.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+    const c = open.Condition;
+    assert.deepEqual(c["ForAllValues:StringEquals"]["kms:EncryptionContextKeys"].sort(), names);
+    assert.deepEqual(c.StringEquals, {
+      "kms:EncryptionContext:app": "credentialtrack",
+      "kms:EncryptionContext:purpose": "outgoing-webhook-signing-secret",
     });
+    const present = [...Object.keys(c.StringEquals), ...Object.keys(c.Null)]
+      .map((k) => k.replace("kms:EncryptionContext:", ""))
+      .sort();
+    assert.deepEqual(present, names);
+    assert.ok(Object.values(c.Null).every((v) => v === "false"));
+    assert.equal(fn("Automation").Timeout, 30);
   });
   it("has no wildcard action or resource in any role", () => {
     for (const [id, policy] of ofType("AWS::IAM::Policy")) {
@@ -215,7 +323,7 @@ describe("rights", () => {
       }
     }
   });
-  it("decrypts only in the webhook Lambda, creates only in the web container, both with the full context", () => {
+  it("decrypts inbound secrets only in the webhook Lambda, creates only in the web container, both with the full context", () => {
     const web = one("AWS::IAM::Policy", "WebTaskPolicy")[1];
     assert.deepEqual(web.Roles, [CONTEXT.webTaskRoleName]);
     const seal = web.PolicyDocument.Statement.find((s: Json) => s.Sid === "SealSigningSecrets");
@@ -324,6 +432,9 @@ describe("limits and schedules", () => {
     assert.ok(CONCURRENCY.webhook * 2 <= limit("ingest"));
     assert.ok(CONCURRENCY.api * 2 <= limit("api"));
     assert.ok(CONCURRENCY.processor + CONCURRENCY.cleanup <= limit("processor"));
+    const automationLimit = Number(/AUTOMATION_CONNECTION_LIMIT = (\d+)/.exec(bootstrap)![1]);
+    assert.ok(CONCURRENCY.automation * 2 <= automationLimit);
+    assert.equal(fn("Automation").ReservedConcurrentExecutions, CONCURRENCY.automation);
     const reserved = (name: string) => fn(name).ReservedConcurrentExecutions;
     assert.deepEqual(
       [reserved("Webhook"), reserved("Api"), reserved("Processor"), reserved("Cleanup")],
@@ -358,6 +469,13 @@ describe("limits and schedules", () => {
       Api: ["INTEGRATIONS_AWS_REGION", "INTEGRATIONS_EDGE_DRIVER", "INTEGRATIONS_EDGE_TABLE"],
       Processor: ["DATABASE_URL"],
       Cleanup: ["DATABASE_URL"],
+      Automation: [
+        "INTEGRATIONS_AWS_REGION",
+        "INTEGRATIONS_EDGE_DRIVER",
+        "INTEGRATIONS_EDGE_TABLE",
+        "INTEGRATIONS_KMS_KEY_ARN",
+        "AUTOMATION_COGNITO_CLIENT_ID",
+      ],
       Authorizer: ["INTEGRATIONS_AWS_REGION", "INTEGRATIONS_COGNITO_USER_POOL_ID"],
     };
     for (const name of FUNCTIONS) {

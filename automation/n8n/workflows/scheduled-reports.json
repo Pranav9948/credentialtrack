@@ -1,0 +1,197 @@
+{
+  "id": "ctSchedReports01",
+  "name": "CredentialTrack - Scheduled reports",
+  "active": false,
+  "nodes": [
+    {
+      "id": "5d2e7b14-9c3a-4f68-b1d0-000000000001",
+      "name": "Run by hand",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {}
+    },
+    {
+      "id": "5d2e7b14-9c3a-4f68-b1d0-000000000002",
+      "name": "Every hour (minute 5, UTC)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 200],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "5 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5d2e7b14-9c3a-4f68-b1d0-000000000003",
+      "name": "Start: this run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 100],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One run per UTC hour; each batch has its own Idempotency-Key\n// (scheduled-reports:<YYYY-MM-DDTHH>:<batch>). Running again in the same hour, or a retry, repeats\n// the same keys: a finished batch is only replayed (\"done\"), a failed one runs again. A schedule\n// is queued at most once per UTC day (the database keeps one run per schedule and day).\n// CredentialTrack chooses the due schedules, checks the owner's role and queues a normal export;\n// this workflow only starts the job and never sees report data.\nconst runHour = new Date().toISOString().slice(0, 13);\nreturn [{ json: { runHour, batch: 1 } }];"
+      }
+    },
+    {
+      "id": "5d2e7b14-9c3a-4f68-b1d0-000000000004",
+      "name": "POST /automation/v1/jobs/scheduled-reports/run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 100],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:4010/automation/v1/jobs/scheduled-reports/run",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "=scheduled-reports:{{ $json.runHour }}:{{ $json.batch }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{ \"batchSize\": 100 }",
+        "options": {
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "5d2e7b14-9c3a-4f68-b1d0-000000000005",
+      "name": "Check the answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [760, 100],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Keeps counts only: no report data, file names, ids, filters or tokens ever reach n8n. Anything\n// unexpected fails the run (it is then reported and can be repeated with the same keys).\n// A batch that made no progress (every schedule is waiting for a free export slot) stops the\n// loop: the next hourly run tries again.\nconst MAX_BATCHES = 10;\nconst answer = $input.first().json;\nconst start = $('Start: this run').first().json;\nconst batch = $runIndex + 1;\nconst NAMES = ['checked', 'queued', 'waiting', 'paused'];\nif (answer.job !== 'scheduled-reports' || !['started', 'done'].includes(answer.state)) {\n  throw new Error('unexpected_answer');\n}\nconst counts = {};\nfor (const name of NAMES) {\n  const value = answer.counts ? answer.counts[name] : undefined;\n  if (!Number.isInteger(value) || value < 0) throw new Error('unexpected_answer');\n  counts[name] = value;\n}\nconst progressed = counts.queued + counts.paused > 0;\nconst more = answer.more === true && progressed;\nreturn [\n  {\n    json: {\n      runHour: start.runHour,\n      batch: batch + 1,\n      more: more && batch < MAX_BATCHES,\n      stoppedAtLimit: more && batch >= MAX_BATCHES,\n      attention: counts.waiting + counts.paused > 0,\n      lastBatch: { number: batch, state: answer.state, ...counts },\n    },\n  },\n];"
+      }
+    },
+    {
+      "id": "5d2e7b14-9c3a-4f68-b1d0-000000000006",
+      "name": "More to do?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1000, 100],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5d2e7b14-9c3a-4f68-b1d0-000000000007",
+              "leftValue": "={{ $json.more }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Run by hand": {
+      "main": [
+        [
+          {
+            "node": "Start: this run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every hour (minute 5, UTC)": {
+      "main": [
+        [
+          {
+            "node": "Start: this run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start: this run": {
+      "main": [
+        [
+          {
+            "node": "POST /automation/v1/jobs/scheduled-reports/run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /automation/v1/jobs/scheduled-reports/run": {
+      "main": [
+        [
+          {
+            "node": "Check the answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the answer": {
+      "main": [
+        [
+          {
+            "node": "More to do?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "More to do?": {
+      "main": [
+        [
+          {
+            "node": "POST /automation/v1/jobs/scheduled-reports/run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "timezone": "UTC",
+    "errorWorkflow": "ctErrorReport001"
+  },
+  "pinData": {}
+}

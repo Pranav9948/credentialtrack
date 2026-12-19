@@ -15,6 +15,12 @@ import {
 } from "@/server/integrations/admin";
 import { ACCESS_TOKEN_MINUTES, MAX_CLIENT_SECRETS } from "@/server/integrations/cognito";
 import { getIntegrationServices } from "@/server/integrations/config";
+import {
+  MAX_ENDPOINTS_PER_INTEGRATION,
+  OUTGOING_EVENTS,
+  listWebhookEndpoints,
+  type WebhookEndpointItem,
+} from "@/server/integrations/webhook-endpoints";
 import { OrgPageSkeleton } from "../../../_training/org-skeleton";
 import { orNotFound } from "../../../_training/ui";
 import { ActionForm } from "../action-form";
@@ -37,6 +43,9 @@ import { eventsHref } from "../events/event-format";
 import { formatTime } from "../format";
 import { IntegrationForm } from "../integration-form";
 import { IntegrationStatusBadge, NotConfiguredNotice, SectionCard } from "../parts";
+import { createWebhookEndpointAction } from "./webhooks/actions";
+import { EndpointForm } from "./webhooks/endpoint-form";
+import { EndpointStatusBadge, eventOptions, webhookHref } from "./webhooks/parts";
 
 export const metadata = { title: "Integration" };
 
@@ -75,6 +84,7 @@ async function Integration({
     activeClients.map((c) => c.cognitoClientId),
   );
   const configured = getIntegrationServices() !== null;
+  const endpoints = await listWebhookEndpoints(access, integrationId);
   after(() => cleanupOnPageView(access));
 
   const orgSlug = access.org.slug;
@@ -145,6 +155,8 @@ async function Integration({
       />
 
       <SigningSecrets detail={detail} configured={configured} bind={bind} />
+
+      <OutgoingWebhooks detail={detail} endpoints={endpoints} slug={orgSlug} bind={bind} />
 
       {detail.cleanupTasks.length > 0 && <CleanupTasks detail={detail} bind={bind} />}
 
@@ -460,6 +472,91 @@ function SigningSecrets({
           Two signing secrets exist already. Revoke one before creating another.
         </p>
       )}
+    </SectionCard>
+  );
+}
+
+function OutgoingWebhooks({
+  detail,
+  endpoints,
+  slug,
+  bind,
+}: {
+  detail: IntegrationDetail;
+  endpoints: WebhookEndpointItem[];
+  slug: string;
+  bind: Bind;
+}) {
+  const active = detail.integration.status === "active";
+  const full = endpoints.length >= MAX_ENDPOINTS_PER_INTEGRATION;
+  return (
+    <SectionCard
+      id="integration-outgoing-webhooks"
+      title="Outgoing webhooks"
+      description={
+        <>
+          CredentialTrack sends signed messages (ids and codes only, never names or e-mails) to the
+          receiving system when the chosen events happen. Each endpoint has its own signing secret.
+          At most {MAX_ENDPOINTS_PER_INTEGRATION} endpoints per integration. The receiver guide
+          explains how to check the signature.
+        </>
+      }
+    >
+      {endpoints.length === 0 ? (
+        <p className={muted}>No outgoing webhook endpoints yet.</p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {endpoints.map((endpoint) => (
+            <li
+              key={endpoint.id}
+              className="flex flex-col gap-2 rounded-control border border-[var(--ui-border)] px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex min-w-0 flex-col gap-1">
+                <code className="font-mono text-xs break-all text-[var(--ui-text)]">
+                  {endpoint.url}
+                </code>
+                <span className="flex flex-wrap items-center gap-2">
+                  <EndpointStatusBadge status={endpoint.status} reason={endpoint.disabledReason} />
+                  <span className={small}>
+                    {endpoint.eventTypes.length} event{endpoint.eventTypes.length === 1 ? "" : "s"}:{" "}
+                    {endpoint.eventTypes.map((t) => OUTGOING_EVENTS[t]?.label ?? t).join(", ")}
+                  </span>
+                </span>
+              </div>
+              <Link
+                href={webhookHref(slug, detail.integration.id, endpoint.id)}
+                className="ui-btn ui-btn-secondary shrink-0 self-start sm:self-center"
+                aria-label={`Manage endpoint ${endpoint.url}`}
+              >
+                Manage
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+      {active && !full && (
+        <details className="rounded-control border border-[var(--ui-border)] px-4 py-3">
+          <summary className="cursor-pointer text-sm font-medium text-[var(--ui-text)]">
+            Add an endpoint
+          </summary>
+          <div className="mt-4">
+            <EndpointForm
+              action={bind(createWebhookEndpointAction)}
+              events={eventOptions(detail.integration.scopes)}
+              initial={{ url: "", eventTypes: ["webhook.ping"] }}
+              submitLabel="Add endpoint"
+              pendingLabel="Checking the address…"
+              resetOnSuccess
+            />
+          </div>
+        </details>
+      )}
+      {active && full && (
+        <p className={small}>
+          This integration has {MAX_ENDPOINTS_PER_INTEGRATION} endpoints, the maximum.
+        </p>
+      )}
+      {!active && <p className={small}>Endpoints can be added while the integration is active.</p>}
     </SectionCard>
   );
 }
