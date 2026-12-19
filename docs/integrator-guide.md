@@ -7,10 +7,11 @@ For developers who connect another system (for example an HR system) to Credenti
 
 You can connect in two ways. Use one or both.
 
-| You want to                                                             | Use                           |
-| ----------------------------------------------------------------------- | ----------------------------- |
-| Read members, enrollments, certificates or events; enroll a learner now | The **API** (Sections 2 to 5) |
-| Send us a message and let us process it                                 | A **webhook** (Section 6)     |
+| You want to                                                             | Use                                 |
+| ----------------------------------------------------------------------- | ----------------------------------- |
+| Read members, enrollments, certificates or events; enroll a learner now | The **API** (Sections 2 to 5)       |
+| Send us a message and let us process it                                 | A **webhook** (Section 6)           |
+| Receive a message from us when something happens                        | An **outgoing webhook** (Section 7) |
 
 ## 1. What you need
 
@@ -192,3 +193,102 @@ The status is `duplicate` for a delivery we already had. Webhook errors have no 
 help. `fields` comes only with 422. With 429 and 503, wait for `Retry-After`.
 
 **Changing the signing secret:** for a time, the old and the new secret both work. Switch to the new one before the old one ends.
+
+## 7. Outgoing webhooks (messages from CredentialTrack)
+
+An Owner or Admin adds your address to the integration under **Settings → Integrations → Outgoing webhooks**, chooses the events and creates
+a **signing secret** (`whsec_…`) for that address. The secret is shown once; keep it in a secret store. Nothing is sent before a secret
+exists.
+
+**Your address:** a public `https://` address on port 443, with a host name (no IP address, no user name or password, no local or internal
+names). CredentialTrack looks up the name when the address is saved and refuses it if any answer is a private, local or reserved address.
+That check runs only when the address is saved: it cannot stop a name that points somewhere else later (DNS rebinding). The sending
+service is therefore also limited by its network, which allows only the public internet. Do not rely on our check to protect your own
+network.
+
+```http
+POST https://hooks.your-company.example/credentialtrack
+Content-Type: application/json
+User-Agent: CredentialTrack-Webhooks/1
+X-CT-Event: certificate.issued
+X-CT-Delivery-Id: 7d0f3a52-1c4e-4d55-9a1b-2f8e6c0b9e11
+X-CT-Timestamp: 1797500000
+X-CT-Signature: v1=<signature>
+
+{"id":"evt_…","type":"certificate.issued","occurredAt":"2026-12-19T06:00:00.000Z","organizationId":"…","data":{"certificateId":"…"}}
+```
+
+| Event                  | When                                        | `data`                                                                             |
+| ---------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `certificate.issued`   | A certificate is created                    | `certificateId`, `enrollmentId`, `programId`, `learnerId`, `issuedAt`, `expiresAt` |
+| `certificate.revoked`  | A certificate is revoked                    | `certificateId`, `enrollmentId`, `programId`, `learnerId`, `revokedAt`             |
+| `certificate.expiring` | A certificate expires within 30 days        | `certificateId`, `enrollmentId`, `programId`, `learnerId`, `expiresAt`             |
+| `certificate.expired`  | A certificate has expired                   | `certificateId`, `enrollmentId`, `programId`, `learnerId`, `expiresAt`             |
+| `enrollment.created`   | A learner is enrolled                       | `enrollmentId`, `cohortId`, `learnerId`, `status`                                  |
+| `enrollment.completed` | An enrollment is completed                  | `enrollmentId`, `cohortId`, `learnerId`, `status`                                  |
+| `enrollment.withdrawn` | An enrollment is withdrawn                  | `enrollmentId`, `cohortId`, `learnerId`, `status`                                  |
+| `training.overdue`     | The cohort ended and the enrollment is open | `enrollmentId`, `cohortId`, `learnerId`, `dueDate`                                 |
+| `webhook.ping`         | An admin pressed **Send test**              | `endpointId`                                                                       |
+
+Messages carry ids and codes only, never names, e-mail addresses or titles. Use the API (Sections 2 to 5) to read details. Certificate
+events need the integration's `certificates.read` scope, the others `enrollments.read`.
+
+**Check every message before you trust it:**
+
+1. Read the body as raw bytes, before any JSON parsing.
+2. Refuse it when `X-CT-Timestamp` is more than 5 minutes away from your clock.
+3. Compute HMAC-SHA256 over `<timestamp>.<delivery id>.<body>` with your whole signing secret (including `whsec_`) as the key, written as
+   hexadecimal, and compare it in constant time with **each** `v1=` value in `X-CT-Signature` (they are separated by commas). One
+   match is enough.
+4. Drop duplicates by `X-CT-Delivery-Id`: it stays the same on every retry and when an admin sends a delivery again.
+
+<!-- receiver-example: tests/integrations/receiver-guide.test.ts runs this code -->
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+const MAX_AGE_SECONDS = 300;
+
+/** headers: an object with lower-case names; rawBody: a Buffer of the exact bytes received. */
+export function verifyCredentialTrackWebhook(
+  secret,
+  headers,
+  rawBody,
+  nowSeconds = Date.now() / 1000,
+) {
+  const timestamp = Number(headers["x-ct-timestamp"]);
+  const deliveryId = headers["x-ct-delivery-id"] ?? "";
+  const signatures = String(headers["x-ct-signature"] ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter((value) => /^v1=[0-9a-f]{64}$/.test(value))
+    .map((value) => Buffer.from(value.slice(3), "hex"));
+  if (!Number.isInteger(timestamp) || Math.abs(nowSeconds - timestamp) > MAX_AGE_SECONDS) {
+    return { ok: false, reason: "timestamp" };
+  }
+  if (deliveryId === "" || signatures.length === 0) return { ok: false, reason: "headers" };
+  const expected = createHmac("sha256", secret)
+    .update(`${timestamp}.${deliveryId}.`)
+    .update(rawBody)
+    .digest();
+  const match = signatures.some(
+    (s) => s.length === expected.length && timingSafeEqual(s, expected),
+  );
+  return match ? { ok: true, deliveryId } : { ok: false, reason: "signature" };
+}
+```
+
+**Answer quickly:** reply `2xx` within 10 seconds and do the work afterwards. We do not follow redirects and do not read your answer's body.
+
+| Your answer                  | What we do                                                                       |
+| ---------------------------- | -------------------------------------------------------------------------------- |
+| `2xx`                        | Delivered                                                                        |
+| `410 Gone`                   | We stop: the address is disabled until an admin enables it again                 |
+| `3xx`                        | Failed, not retried (redirects are not followed)                                 |
+| Other status, timeout, error | Retried: after 1 and 5 minutes, then 30 minutes, 2, 6, 12 and 24 hours (8 tries) |
+
+After 5 failed deliveries in a row the address is disabled. Messages may arrive more than once and out of order; use `occurredAt` and the
+delivery id.
+
+**Changing the signing secret:** after a rotation, each message carries two `v1=` signatures for 7 days, one with the old and one with
+the new secret. Switch your receiver to the new secret within that time. A revoked secret stops signing at once.
