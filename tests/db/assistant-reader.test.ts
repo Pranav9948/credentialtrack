@@ -81,6 +81,8 @@ describe.skipIf(!hasTestDatabase)("assistant reader (real PostgreSQL and files)"
   const newOrg = async () => {
     await admin.query("BEGIN");
     const o = await new Session(admin).createOrg("air");
+    // Committed events would be claimed by the event processor tests (as in reminders.test.ts).
+    await admin.query("DELETE FROM inbound_events WHERE organization_id = $1", [o.id]);
     await admin.query("COMMIT");
     return o;
   };
@@ -334,8 +336,18 @@ describe.skipIf(!hasTestDatabase)("assistant reader (real PostgreSQL and files)"
       await add(second, 3, "400 days");
       await add(org, 2, "89 days 23 hours 59 minutes");
       await add(second, 1, "1 day");
+      // Every audit entry has an organization (NOT NULL). Count this test's two organizations plus
+      // every assistant.* entry anywhere: the reader and the purge can only write those, and only
+      // files holding the assistant queue lock (held here) write them. Other files running in
+      // parallel write other audit entries, so a count of the whole table would race.
       const audit = async () =>
-        (await admin.query("SELECT count(*)::int AS n FROM audit_events")).rows[0].n;
+        (
+          await admin.query(
+            `SELECT count(*)::int AS n FROM audit_events
+              WHERE organization_id = ANY($1) OR action LIKE 'assistant.%'`,
+            [[org.id, second.id]],
+          )
+        ).rows[0].n;
       const auditBefore = await audit();
 
       expect(await run()).toMatchObject({

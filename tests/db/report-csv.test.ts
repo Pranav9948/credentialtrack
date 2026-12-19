@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { TEST_DB, acquireExportJobLock, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireExpiryJobLock, acquireExportJobLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 12.5: CSV exports end to end on the real database as the application role, with the
@@ -36,7 +36,9 @@ describe.skipIf(!hasTestDatabase)("CSV exports (real database)", () => {
   let pgStore: typeof import("@/lib/report-exports/pg-store");
   let admin: pg.Client;
   let workerPool: pg.Pool;
-  let releaseLock: () => Promise<void>;
+  // Export jobs, then the expiry job (lock order: tests/db/test-db.ts). The bulk learners are in a
+  // cohort that ends on a fixed date, which the cross-organization reminder job would see.
+  const releases: (() => Promise<void>)[] = [];
   let dir: string;
   let local: InstanceType<typeof import("@/server/storage/local").LocalFileStorage>;
   let files: ReturnType<typeof import("@/server/exports/storage").exportFileStorage>;
@@ -163,7 +165,8 @@ describe.skipIf(!hasTestDatabase)("CSV exports (real database)", () => {
   const deps = () => ({ workerDeps, schedule });
 
   beforeAll(async () => {
-    releaseLock = await acquireExportJobLock();
+    releases.push(await acquireExportJobLock());
+    releases.push(await acquireExpiryJobLock());
     process.env.DATABASE_URL = TEST_DB.app;
     csv = await import("@/server/exports/csv-reports");
     requests = await import("@/server/exports/requests");
@@ -306,12 +309,15 @@ describe.skipIf(!hasTestDatabase)("CSV exports (real database)", () => {
   }, 120_000);
 
   afterAll(async () => {
-    await q("DELETE FROM organizations WHERE id = ANY($1)", [[R.id, B.id]]);
-    await q("DELETE FROM users WHERE cognito_sub LIKE $1", [`t125-${run}-%`]);
-    await admin.end();
-    await workerPool.end();
-    await rm(dir, { recursive: true, force: true });
-    await releaseLock();
+    try {
+      await q("DELETE FROM organizations WHERE id = ANY($1)", [[R.id, B.id]]);
+      await q("DELETE FROM users WHERE cognito_sub LIKE $1", [`t125-${run}-%`]);
+      await admin.end();
+      await workerPool.end();
+      await rm(dir, { recursive: true, force: true });
+    } finally {
+      for (const release of releases.reverse()) await release();
+    }
   });
 
   beforeEach(() => {

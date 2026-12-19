@@ -142,6 +142,9 @@ export async function acquireAssistantQueueLock(): Promise<() => Promise<void>> 
  * this lock for the whole file (beforeAll -> afterAll), so they never overlap when Vitest runs
  * files in parallel (as CI does). A session-level advisory lock on its own connection; the
  * returned function releases it by closing that connection. Do not take it twice in one file.
+ *
+ * A file that needs several of these locks takes them in ONE fixed order, so two files can never
+ * wait for each other: export jobs -> expiry job -> automation. Release in reverse order.
  */
 export async function acquireExpiryJobLock(): Promise<() => Promise<void>> {
   const client = new pg.Client({ connectionString: TEST_DB.admin });

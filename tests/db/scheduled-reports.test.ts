@@ -6,7 +6,13 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MemberRole } from "@/server/db/schema";
 import { Session, type Org } from "./integration-fixture";
-import { TEST_DB, acquireAutomationLock, acquireExportJobLock, hasTestDatabase } from "./test-db";
+import {
+  TEST_DB,
+  acquireAutomationLock,
+  acquireExpiryJobLock,
+  acquireExportJobLock,
+  hasTestDatabase,
+} from "./test-db";
 
 /**
  * Stage 15.7: scheduled reports end to end on credentialtrack_test (controlled fixtures only;
@@ -81,6 +87,8 @@ describe.skipIf(!hasTestDatabase)("scheduled reports - Stage 15.7 (real database
     let o!: Org;
     await committed(async (s) => {
       o = await s.createOrg(label);
+      // Committed events would be claimed by the event processor tests (as in reminders.test.ts).
+      await s.q("DELETE FROM inbound_events WHERE organization_id = $1", [o.id]);
     });
     labelOf.set(o.id, label);
     orgs.push(o);
@@ -153,7 +161,9 @@ describe.skipIf(!hasTestDatabase)("scheduled reports - Stage 15.7 (real database
   });
 
   beforeAll(async () => {
+    // This file COMMITS certificates and cohorts: hold the expiry job lock too (order: test-db.ts).
     releases.push(await acquireExportJobLock());
+    releases.push(await acquireExpiryJobLock());
     releases.push(await acquireAutomationLock());
     process.env.DATABASE_URL = TEST_DB.app;
     schedules = await import("@/server/exports/schedules");
@@ -228,7 +238,7 @@ describe.skipIf(!hasTestDatabase)("scheduled reports - Stage 15.7 (real database
       E.id,
       E.owner,
     ]);
-  });
+  }, 120_000); // may wait for the other files that hold these locks
 
   afterAll(async () => {
     try {

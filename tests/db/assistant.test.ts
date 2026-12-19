@@ -663,6 +663,8 @@ describe.skipIf(!ready)("assistant (real PostgreSQL)", () => {
       try {
         const f = fixture(admin);
         const o = await f.s.createOrg(label);
+        // Committed events would be claimed by the event processor tests (as in reminders.test.ts).
+        await admin.query("DELETE FROM inbound_events WHERE organization_id = $1", [o.id]);
         await f.enable(o);
         await more?.(f, o);
         await admin.query("COMMIT");

@@ -21,7 +21,13 @@ import { generateSigningSecret, sealOutgoingSigningSecret } from "@/server/integ
 import { FakeKms } from "@/server/integrations/kms-fake";
 import { matchSignature, readSignedHeaders } from "@/server/integrations/webhooks/signature";
 import { APP_ROLE, Session, type Org } from "./integration-fixture";
-import { TEST_DB, acquireAutomationLock, hasTestDatabase } from "./test-db";
+import {
+  TEST_DB,
+  acquireAutomationLock,
+  acquireExpiryJobLock,
+  acquireExportJobLock,
+  hasTestDatabase,
+} from "./test-db";
 
 /**
  * Stage 15.4: the Automation API on real PostgreSQL (credentialtrack_test only).
@@ -49,7 +55,10 @@ describe.skipIf(!hasTestDatabase)("Automation API on real PostgreSQL", () => {
   let appPool: pg.Pool;
   let store: AutomationStore;
   let handler: ReturnType<typeof createAutomationHandler>;
-  let releaseLock: (() => Promise<void>) | undefined;
+  // This file COMMITS certificates and cohorts (createOrg), which the cross-organization expiry and
+  // reminder jobs would see, and runs the scheduled-reports job, which queues exports: hold the
+  // export and expiry job locks too (lock order: see tests/db/test-db.ts).
+  const releases: (() => Promise<void>)[] = [];
   const kms = new FakeKms(KMS_KEY);
 
   const poolAs = (role: string) => {
@@ -61,7 +70,9 @@ describe.skipIf(!hasTestDatabase)("Automation API on real PostgreSQL", () => {
   };
 
   beforeAll(async () => {
-    releaseLock = await acquireAutomationLock();
+    releases.push(await acquireExportJobLock());
+    releases.push(await acquireExpiryJobLock());
+    releases.push(await acquireAutomationLock());
     admin = new pg.Client({ connectionString: TEST_DB.admin });
     await admin.connect();
     clients.push(admin);
@@ -77,7 +88,7 @@ describe.skipIf(!hasTestDatabase)("Automation API on real PostgreSQL", () => {
       email: null,
     });
     handler = createAutomationHandler(async () => service);
-  });
+  }, 120_000); // may wait for the other files that hold these locks
 
   afterAll(async () => {
     try {
@@ -99,7 +110,7 @@ describe.skipIf(!hasTestDatabase)("Automation API on real PostgreSQL", () => {
       await pool?.end();
       await appPool?.end();
       for (const c of clients) await c.end();
-      await releaseLock?.();
+      for (const release of releases.reverse()) await release();
     }
   });
 
@@ -108,6 +119,8 @@ describe.skipIf(!hasTestDatabase)("Automation API on real PostgreSQL", () => {
     await admin.query("BEGIN");
     try {
       const o = await new Session(admin).createOrg(label);
+      // Committed events would be claimed by the event processor tests (as in reminders.test.ts).
+      await admin.query("DELETE FROM inbound_events WHERE organization_id = $1", [o.id]);
       await admin.query("COMMIT");
       orgs.push(o);
       return o;

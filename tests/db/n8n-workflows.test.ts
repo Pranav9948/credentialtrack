@@ -19,7 +19,7 @@ import {
   type Workflow,
 } from "../automation/n8n-workflow";
 import { APP_ROLE, Session, type Org } from "./integration-fixture";
-import { TEST_DB, acquireAutomationLock, hasTestDatabase } from "./test-db";
+import { TEST_DB, acquireAutomationLock, acquireExpiryJobLock, hasTestDatabase } from "./test-db";
 
 /**
  * Stage 15.9: the committed n8n workflows against the REAL Automation API on PostgreSQL
@@ -65,12 +65,15 @@ describe.skipIf(!hasTestDatabase)("n8n workflows against the Automation API (Pos
   let admin: pg.Client;
   let pool: pg.Pool;
   let handler: ReturnType<typeof createAutomationHandler>;
-  let releaseLock: (() => Promise<void>) | undefined;
+  // This file COMMITS certificates and cohorts (createOrg), which the cross-organization expiry and
+  // reminder jobs would see: hold the expiry job lock too (lock order: see tests/db/test-db.ts).
+  const releases: (() => Promise<void>)[] = [];
   let workflowErrorsSince: Date | undefined;
   const kms = new FakeKms("n8n-workflows-db-test-fake-kms-key-012345");
 
   beforeAll(async () => {
-    releaseLock = await acquireAutomationLock();
+    releases.push(await acquireExpiryJobLock());
+    releases.push(await acquireAutomationLock());
     admin = new pg.Client({ connectionString: TEST_DB.admin });
     await admin.connect();
     const url = new URL(TEST_DB.admin!);
@@ -86,7 +89,7 @@ describe.skipIf(!hasTestDatabase)("n8n workflows against the Automation API (Pos
       email: null,
     });
     handler = createAutomationHandler(async () => service);
-  });
+  }, 120_000); // may wait for the other files that hold these locks
 
   afterAll(async () => {
     try {
@@ -115,7 +118,7 @@ describe.skipIf(!hasTestDatabase)("n8n workflows against the Automation API (Pos
     } finally {
       await pool?.end();
       await admin?.end();
-      await releaseLock?.();
+      for (const release of releases.reverse()) await release();
     }
   });
 
@@ -137,6 +140,8 @@ describe.skipIf(!hasTestDatabase)("n8n workflows against the Automation API (Pos
     const secret = generateSigningSecret();
     await committed(async (s) => {
       o = await s.createOrg(`${TAG}${label}`);
+      // Committed events would be claimed by the event processor tests (as in reminders.test.ts).
+      await s.q("DELETE FROM inbound_events WHERE organization_id = $1", [o.id]);
       const ctx = { userId: o.owner, orgId: o.id };
       endpointId = (
         await s.as(
