@@ -24,7 +24,11 @@ import { ExportWorker } from "./export-worker";
 import { FileProcessor } from "./file-processor";
 import { FileStorage } from "./file-storage";
 import type { LambdaCodeMode } from "./lambda-code";
-import { databasePasswordSecretName, type DatabasePasswordRole } from "./integration-stack";
+import {
+  databasePasswordSecretName,
+  RETAINED_STAGES,
+  type DatabasePasswordRole,
+} from "./integration-stack";
 import { resolveOriginMigration, type OriginMigration } from "./origin-migration";
 
 export interface AppStackProps extends StackProps {
@@ -227,6 +231,10 @@ export class AppStack extends Stack {
     );
 
     // ------------------------------------------------------------------ Database
+    // dev and prod (RETAINED_STAGES; dev holds the production data): seven days of automated
+    // backups, deletion protection, a final snapshot when the stack deletes the instance, and the
+    // automated backups kept after the instance is gone. Other stages are throwaway.
+    const protectDatabase = RETAINED_STAGES.includes(stage);
     const database = new rds.DatabaseInstance(this, "Database", {
       engine: rds.DatabaseInstanceEngine.postgres({ version: rds.PostgresEngineVersion.VER_17 }),
       instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MICRO),
@@ -242,10 +250,10 @@ export class AppStack extends Stack {
       multiAz: false,
       publiclyAccessible: false,
       parameters: { "rds.force_ssl": "1" }, // TLS required for every connection
-      backupRetention: Duration.days(isProd ? 7 : 1),
-      deleteAutomatedBackups: !isProd,
-      deletionProtection: isProd,
-      removalPolicy: isProd ? RemovalPolicy.SNAPSHOT : RemovalPolicy.DESTROY,
+      backupRetention: Duration.days(protectDatabase ? 7 : 1),
+      deleteAutomatedBackups: !protectDatabase,
+      deletionProtection: protectDatabase,
+      removalPolicy: protectDatabase ? RemovalPolicy.SNAPSHOT : RemovalPolicy.DESTROY,
     });
 
     // ------------------------------------------------------- Images and logs

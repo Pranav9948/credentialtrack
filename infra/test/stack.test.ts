@@ -1471,3 +1471,44 @@ describe("origin migration step 0 (not started; Stage 13 deploys without Option 
     assert.deepEqual(optionBIds(s0wired.app), []);
   });
 });
+
+describe("database protection (C1b: dev holds the production data)", () => {
+  let throwaway: Template;
+  before(() => {
+    throwaway = synth("rehearsal");
+  });
+  const db = (t: Template) => one(t, "AWS::RDS::DBInstance", "Database");
+
+  for (const [name, t] of [
+    ["dev", () => dev],
+    ["prod", () => prod],
+  ] as const) {
+    it(`${name}: seven days of backups, deletion protection, snapshot on delete, backups kept`, () => {
+      const r = db(t());
+      assert.equal(r.Properties.BackupRetentionPeriod, 7);
+      assert.equal(r.Properties.DeletionProtection, true);
+      assert.equal(r.Properties.DeleteAutomatedBackups, false);
+      assert.equal(r.DeletionPolicy, "Snapshot");
+      assert.equal(r.UpdateReplacePolicy, "Snapshot");
+    });
+  }
+
+  it("a throwaway stage keeps the cheap settings (1 day, no protection, deleted with the stack)", () => {
+    const r = db(throwaway);
+    assert.equal(r.Properties.BackupRetentionPeriod, 1);
+    assert.equal(r.Properties.DeletionProtection, false);
+    assert.equal(r.Properties.DeleteAutomatedBackups, true);
+    assert.equal(r.DeletionPolicy, "Delete");
+  });
+
+  it("only the protection settings differ from the throwaway stage's database", () => {
+    const strip = (r: Json) => {
+      const p = { ...r.Properties };
+      for (const k of ["BackupRetentionPeriod", "DeletionProtection", "DeleteAutomatedBackups"])
+        delete p[k];
+      // The master secret's logical id embeds the stack name (and a hash of it).
+      return JSON.stringify(p).replace(/"Ref":"[A-Za-z]+DatabaseSecret[0-9A-Fa-f]+"/g, '"Ref":"S"');
+    };
+    assert.equal(strip(db(dev)), strip(db(throwaway)));
+  });
+});
