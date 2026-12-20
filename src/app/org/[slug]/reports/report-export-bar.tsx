@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { automationFeaturesEnabled } from "@/server/automation/features";
 import { ActionForm } from "../_training/action-form";
 import { exportReportCsvAction, exportReportPdfAction } from "./export-actions";
 import { ScheduleReportForm } from "./schedule-form";
@@ -7,7 +8,7 @@ import { ScheduleReportForm } from "./schedule-form";
  * Export toolbar of the Reports page: exports the selected report with the filters currently on
  * screen (Stage 12.5 / 12.7). The Server Actions check reports:view again and redirect to
  * "My exports"; only the requester can download the file. Stage 15.7: "Schedule this view" saves
- * the same report and filters as a weekly or monthly export.
+ * the same report and filters as a weekly or monthly export (only while AUTOMATION_FEATURES is on).
  */
 export function ReportExportBar({
   slug: s,
@@ -46,7 +47,9 @@ export function ReportExportBar({
               className="flex flex-col gap-2"
             />
           </div>
-          <ScheduleReportForm slug={s} report={exportable.report} query={exportable.query} />
+          {automationFeaturesEnabled() && (
+            <ScheduleReportForm slug={s} report={exportable.report} query={exportable.query} />
+          )}
         </>
       ) : (
         <p className="text-sm text-[var(--ui-text-muted)]">

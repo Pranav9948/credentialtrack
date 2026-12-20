@@ -43,6 +43,11 @@ const CHECKING_GUARDS = new Set(["checkOrgPermission", "checkPlatformAdmin", "ev
 const PREAMBLE_CALLS = new Set(["readSession"]);
 /** Pure input validation (Zod): may run before the guard - it reads no data and changes nothing. */
 const VALIDATION_METHODS = new Set(["parse", "safeParse", "safeParseAsync", "parseAsync"]);
+/**
+ * Feature switches that may run before the guard: they read one environment setting only (no
+ * session, no database, no data) and make the action refuse earlier. Matched by name AND module.
+ */
+const FEATURE_SWITCHES = new Map([["automationFeaturesEnabled", "@/server/automation/features"]]);
 /** Module prefixes whose functions do real work (database, storage, services). */
 const SERVER_MODULE = /^@\/(server|lib)\//;
 
@@ -188,6 +193,12 @@ function events(info: FileInfo, fn: Fn, guardedHelpers: Set<string>): Event[] {
         VALIDATION_METHODS.has(callee.name.text)
       ) {
         // e.g. `inviteSchema.safeParse(raw)`: validation only, not work.
+      } else if (
+        name &&
+        FEATURE_SWITCHES.has(name) &&
+        info.imports.get(name) === FEATURE_SWITCHES.get(name)
+      ) {
+        // e.g. `automationFeaturesEnabled()`: reads one setting, not work.
       } else if (root && SERVER_MODULE.test(info.imports.get(root) ?? "")) {
         out.push({ kind: "work", what: `${node.expression.getText(info.sf)}()` });
       } else if (name && info.functions.has(name) && !guardedHelpers.has(name)) {
@@ -531,6 +542,43 @@ export async function c(slug: string, id: string) {
 }`),
       ),
     ).toEqual([]);
+  });
+
+  it("allows the automation feature switch before the check, but not as a replacement", () => {
+    const withSwitch = (body: string) =>
+      action(`import { automationFeaturesEnabled } from "@/server/automation/features";
+${body}`);
+    expect(
+      checkServerActionFile(
+        "f.ts",
+        withSwitch(`export async function f(slug: string, id: string) {
+  if (!automationFeaturesEnabled()) return { status: "error" };
+  await requireOrgPermission(slug, "programs:manage");
+  await deleteProgram(null, id);
+}`),
+      ),
+    ).toEqual([]);
+    // The switch alone is not an authorization check.
+    expect(
+      checkServerActionFile(
+        "g.ts",
+        withSwitch(`export async function g(id: string) {
+  if (!automationFeaturesEnabled()) return { status: "error" };
+  await deleteProgram(null, id);
+}`),
+      ),
+    ).toEqual(["g.ts :: g: deleteProgram() runs before any authorization check"]);
+    // Same name from another module is still work.
+    expect(
+      checkServerActionFile(
+        "h.ts",
+        action(`import { automationFeaturesEnabled } from "@/server/automation/other";
+export async function h(slug: string) {
+  if (!automationFeaturesEnabled()) return { status: "error" };
+  await requireOrgPermission(slug, "programs:manage");
+}`),
+      ),
+    ).toEqual(["h.ts :: h: automationFeaturesEnabled() runs before any authorization check"]);
   });
 
   it("reports an action without any check", () => {

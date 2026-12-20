@@ -1,8 +1,10 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { Badge } from "@/components/badges";
 import { OrgNav } from "@/components/org-nav";
 import { requireOrgPermission } from "@/server/authz/org-access";
+import { automationFeaturesEnabled } from "@/server/automation/features";
 import { getIntegration } from "@/server/integrations/admin";
 import { getIntegrationServices } from "@/server/integrations/config";
 import {
@@ -60,6 +62,8 @@ async function Endpoint({
   params: Promise<{ slug: string; integrationId: string; endpointId: string }>;
 }) {
   const { slug, integrationId, endpointId } = await params;
+  // Outgoing webhooks (Stage 15.8) do not exist while AUTOMATION_FEATURES is off.
+  if (!automationFeaturesEnabled()) notFound();
   const access = await requireOrgPermission(
     slug,
     "integrations:manage",

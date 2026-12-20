@@ -3,6 +3,10 @@
 import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 import { checkOrgPermission, type OrgAccess } from "@/server/authz/org-access";
+import {
+  AUTOMATION_FEATURES_OFF_MESSAGE,
+  automationFeaturesEnabled,
+} from "@/server/automation/features";
 import { AppError } from "@/server/errors";
 import {
   createWebhookEndpoint,
@@ -23,7 +27,8 @@ import type { IntegrationActionState } from "../../actions";
  *
  * A new signing secret travels ONLY in the action's response (`oneTime`), never in a URL, a
  * cookie, the page data or a log. Errors are logged by name with the redacting serializer,
- * never with the address or form values.
+ * never with the address or form values. While AUTOMATION_FEATURES is off, every action refuses
+ * before the permission check.
  */
 
 type Outcome = Omit<IntegrationActionState, "status"> & { status?: "success" | "warning" };
@@ -58,6 +63,9 @@ async function run(
   action: string,
   operation: (access: OrgAccess) => Promise<Outcome>,
 ): Promise<IntegrationActionState> {
+  if (!automationFeaturesEnabled()) {
+    return { status: "error", message: AUTOMATION_FEATURES_OFF_MESSAGE };
+  }
   const access = await authorize(slug, integrationId);
   if (!isAccess(access)) return access;
   try {

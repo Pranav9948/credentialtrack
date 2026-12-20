@@ -3,6 +3,10 @@
 import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 import { checkOrgPermission } from "@/server/authz/org-access";
+import {
+  AUTOMATION_FEATURES_OFF_MESSAGE,
+  automationFeaturesEnabled,
+} from "@/server/automation/features";
 import { AppError } from "@/server/errors";
 import {
   SCHEDULE_FORBIDDEN,
@@ -18,8 +22,10 @@ import type { TrainingFormState } from "../_training/actions";
  * organization, the report and the filters on screen; the form gives the format and the timing.
  * Pause / resume / delete on the Exports page bind the schedule id and the action. The
  * organization, the user and the role always come from the session; the service and the
- * database check them again.
+ * database check them again. While AUTOMATION_FEATURES is off, both actions refuse first.
  */
+
+const OFF: TrainingFormState = { status: "error", message: AUTOMATION_FEATURES_OFF_MESSAGE };
 
 const field = (fd: FormData, key: string): string | undefined => {
   const v = fd.get(key);
@@ -63,6 +69,7 @@ export async function scheduleReportAction(
   _prev: TrainingFormState,
   fd: FormData,
 ): Promise<TrainingFormState> {
+  if (!automationFeaturesEnabled()) return OFF;
   const checked = await staffAccess(slug, `/org/${slug}/reports`);
   if ("state" in checked) return checked.state;
   const { access } = checked;
@@ -93,6 +100,7 @@ export async function changeReportScheduleAction(
   scheduleId: string,
   action: "pause" | "resume" | "delete",
 ): Promise<TrainingFormState> {
+  if (!automationFeaturesEnabled()) return OFF;
   const checked = await staffAccess(slug, `/org/${slug}/reports/exports`);
   if ("state" in checked) return checked.state;
   const { access } = checked;

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createWebhookEndpointAction,
   issueEndpointSecretAction,
@@ -81,6 +81,12 @@ const SERVICE = [
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(checkOrgPermission).mockResolvedValue(ACCESS);
+  // These tests are about the actions themselves: with AUTOMATION_FEATURES on (off: see
+  // tests/automation/automation-features.test.ts).
+  vi.stubEnv("AUTOMATION_FEATURES", "on");
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe("outgoing webhook actions", () => {

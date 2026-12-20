@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { Badge } from "@/components/badges";
 import { OrgNav } from "@/components/org-nav";
 import { requireOrgPermission } from "@/server/authz/org-access";
+import { automationFeaturesEnabled } from "@/server/automation/features";
 import {
   cleanupOnPageView,
   getClientSecretStatus,
@@ -84,7 +85,10 @@ async function Integration({
     activeClients.map((c) => c.cognitoClientId),
   );
   const configured = getIntegrationServices() !== null;
-  const endpoints = await listWebhookEndpoints(access, integrationId);
+  // Outgoing webhooks (Stage 15.8) only while AUTOMATION_FEATURES is on: not even loaded otherwise.
+  const endpoints = automationFeaturesEnabled()
+    ? await listWebhookEndpoints(access, integrationId)
+    : null;
   after(() => cleanupOnPageView(access));
 
   const orgSlug = access.org.slug;
@@ -156,7 +160,9 @@ async function Integration({
 
       <SigningSecrets detail={detail} configured={configured} bind={bind} />
 
-      <OutgoingWebhooks detail={detail} endpoints={endpoints} slug={orgSlug} bind={bind} />
+      {endpoints && (
+        <OutgoingWebhooks detail={detail} endpoints={endpoints} slug={orgSlug} bind={bind} />
+      )}
 
       {detail.cleanupTasks.length > 0 && <CleanupTasks detail={detail} bind={bind} />}
 

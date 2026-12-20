@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { OrgNav } from "@/components/org-nav";
 import { parseDownloadNotice } from "@/lib/report-exports/download-notices";
 import { requireOrgPermission } from "@/server/authz/org-access";
+import { automationFeaturesEnabled } from "@/server/automation/features";
 import { scheduleExportWork } from "@/server/exports/local-worker";
 import {
   canSeeOrganizationExports,
@@ -80,11 +81,13 @@ async function Exports({
     return text ? `${base}?${text}` : base;
   };
 
+  // Scheduled reports (Stage 15.7) only while AUTOMATION_FEATURES is on: not even loaded otherwise.
+  const showSchedules = automationFeaturesEnabled();
   const load = async () => {
     const [mine, organization, schedules] = await Promise.all([
       listMyExports(access, page),
       showOrganization ? listOrganizationExports(access, orgPage) : Promise.resolve(null),
-      listReportSchedules(access),
+      showSchedules ? listReportSchedules(access) : Promise.resolve(null),
     ]);
     return { mine, organization, schedules };
   };
@@ -125,7 +128,7 @@ async function Exports({
             href={(p) => href({ page: p })}
             downloadHref={downloadHref}
           />
-          <ScheduleList slug={s} items={loaded.schedules} />
+          {loaded.schedules && <ScheduleList slug={s} items={loaded.schedules} />}
           {loaded.organization && (
             <OrganizationExportsScreen
               page={loaded.organization}
