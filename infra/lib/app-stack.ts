@@ -155,6 +155,8 @@ export class AppStack extends Stack {
     const keepPublicAlb = migration.step < 3;
     /** Steps 2 and 3: CloudFront uses the VPC origin. */
     const useVpcOrigin = migration.step >= 2;
+    /** Steps 1-3: the internal load balancer and the VPC origin exist (step 0: not started). */
+    const hasPrivateAlb = migration.step >= 1;
 
     // ------------------------------------------------------------------- Network
     const vpc = new ec2.Vpc(this, "Vpc", {
@@ -177,11 +179,13 @@ export class AppStack extends Stack {
     // The internal load balancer's group: NO public ingress. From step 2 it admits only the
     // CloudFront VPC origin service security group (added further down, with the CloudFront
     // switch depending on it).
-    const privateAlbSg = new ec2.SecurityGroup(this, "PrivateAlbSg", {
-      vpc,
-      allowAllOutbound: false,
-      description: "Internal load balancer: HTTP from the CloudFront VPC origin only",
-    });
+    const privateAlbSg = hasPrivateAlb
+      ? new ec2.SecurityGroup(this, "PrivateAlbSg", {
+          vpc,
+          allowAllOutbound: false,
+          description: "Internal load balancer: HTTP from the CloudFront VPC origin only",
+        })
+      : undefined;
     const appSg = new ec2.SecurityGroup(this, "AppSg", {
       vpc,
       allowAllOutbound: true, // ECR, Secrets Manager, Cognito, CloudWatch Logs, database
@@ -197,8 +201,10 @@ export class AppStack extends Stack {
       albSg.addEgressRule(appSg, ec2.Port.tcp(3000), "To the app");
       appSg.addIngressRule(albSg, ec2.Port.tcp(3000), "From the load balancer");
     }
-    privateAlbSg.addEgressRule(appSg, ec2.Port.tcp(3000), "To the app");
-    appSg.addIngressRule(privateAlbSg, ec2.Port.tcp(3000), "From the internal load balancer");
+    if (privateAlbSg) {
+      privateAlbSg.addEgressRule(appSg, ec2.Port.tcp(3000), "To the app");
+      appSg.addIngressRule(privateAlbSg, ec2.Port.tcp(3000), "From the internal load balancer");
+    }
     dbSg.addIngressRule(appSg, ec2.Port.tcp(5432), "From the app containers");
 
     // ------------------------------------------------------------------- Secrets
@@ -292,13 +298,15 @@ export class AppStack extends Stack {
 
     // The internal load balancer (H1): isolated subnets, no public address, reachable only through
     // the CloudFront VPC origin. Same listener design: 403 unless the secret header matches.
-    const privateAlb = new elbv2.ApplicationLoadBalancer(this, "PrivateAlb", {
-      vpc,
-      internetFacing: false,
-      securityGroup: privateAlbSg,
-      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
-    });
-    const privateListener = privateAlb.addListener("PrivateHttp", {
+    const privateAlb = privateAlbSg
+      ? new elbv2.ApplicationLoadBalancer(this, "PrivateAlb", {
+          vpc,
+          internetFacing: false,
+          securityGroup: privateAlbSg,
+          vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+        })
+      : undefined;
+    const privateListener = privateAlb?.addListener("PrivateHttp", {
       port: 80,
       open: false, // no automatic 0.0.0.0/0 rule
       defaultAction: forbidden(),
@@ -308,34 +316,37 @@ export class AppStack extends Stack {
     // AWS creates the CloudFront-VPCOrigins-Service-SG security group, whose id step 2 needs.
     // Protocol and port are set explicitly: CloudFront talks plain HTTP on 80 over the AWS private
     // network (never "match viewer", which would try HTTPS on a listener that does not exist).
-    const vpcOrigin = new cloudfront.VpcOrigin(this, "AppVpcOrigin", {
-      endpoint: cloudfront.VpcOriginEndpoint.applicationLoadBalancer(privateAlb),
-      vpcOriginName: `credentialtrack-${stage}-web`,
-      protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
-      httpPort: 80,
-      httpsPort: 443,
-    });
+    const vpcOrigin = privateAlb
+      ? new cloudfront.VpcOrigin(this, "AppVpcOrigin", {
+          endpoint: cloudfront.VpcOriginEndpoint.applicationLoadBalancer(privateAlb),
+          vpcOriginName: `credentialtrack-${stage}-web`,
+          protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
+          httpPort: 80,
+          httpsPort: 443,
+        })
+      : undefined;
 
     // Step 2+: the ONLY ingress of the internal load balancer - HTTP from the CloudFront VPC origin
     // service security group (looked up read-only after step 1; -c vpcOriginSgId). A separate
     // resource so CloudFront can depend on it: the rule exists before CloudFront switches.
-    const vpcOriginIngress = migration.vpcOriginSgId
-      ? new ec2.CfnSecurityGroupIngress(this, "PrivateAlbFromVpcOrigin", {
-          groupId: privateAlbSg.securityGroupId,
-          ipProtocol: "tcp",
-          fromPort: 80,
-          toPort: 80,
-          sourceSecurityGroupId: migration.vpcOriginSgId,
-          description: "HTTP from the CloudFront VPC origin service security group",
-        })
-      : undefined;
+    const vpcOriginIngress =
+      migration.vpcOriginSgId && privateAlbSg
+        ? new ec2.CfnSecurityGroupIngress(this, "PrivateAlbFromVpcOrigin", {
+            groupId: privateAlbSg.securityGroupId,
+            ipProtocol: "tcp",
+            fromPort: 80,
+            toPort: 80,
+            sourceSecurityGroupId: migration.vpcOriginSgId,
+            description: "HTTP from the CloudFront VPC origin service security group",
+          })
+        : undefined;
 
     const originOptions = {
       customHeaders: { "X-Origin-Verify": originVerify },
       readTimeout: Duration.seconds(30),
     };
     let origin: cloudfront.IOrigin;
-    if (useVpcOrigin) {
+    if (useVpcOrigin && vpcOrigin) {
       origin = origins.VpcOrigin.withVpcOrigin(vpcOrigin, originOptions);
     } else if (publicAlb) {
       origin = new origins.HttpOrigin(publicAlb.alb.loadBalancerDnsName, {
@@ -343,7 +354,7 @@ export class AppStack extends Stack {
         ...originOptions,
       });
     } else {
-      throw new Error("No origin for CloudFront"); // unreachable: step 1 keeps the public ALB
+      throw new Error("No origin for CloudFront"); // unreachable: steps 0-2 keep the public ALB
     }
 
     const cdn = new cloudfront.Distribution(this, "Cdn", {
@@ -359,6 +370,11 @@ export class AppStack extends Stack {
       },
     });
     if (vpcOriginIngress) cdn.node.addDependency(vpcOriginIngress);
+    if (migration.step === 0) {
+      Annotations.of(this).addInfo(
+        "Origin migration step 0: not started (no internal load balancer, no VPC origin).",
+      );
+    }
     if (migration.step === 1) {
       Annotations.of(this).addInfo(
         "Origin migration step 1: CloudFront still uses the internet-facing load balancer.",
@@ -493,7 +509,7 @@ export class AppStack extends Stack {
         action: elbv2.ListenerAction.forward([targets as elbv2.IApplicationTargetGroup]),
       });
     if (publicAlb) fromCloudFront(publicAlb.listener, webTargets("WebTargets"));
-    fromCloudFront(privateListener, webTargets("PrivateWebTargets"));
+    if (privateListener) fromCloudFront(privateListener, webTargets("PrivateWebTargets"));
 
     // ------------------------------------------------- One-off migration task
     const migrateTask = new ecs.FargateTaskDefinition(this, "MigrateTask", {
@@ -557,12 +573,15 @@ export class AppStack extends Stack {
     const publicSubnets = vpc.selectSubnets({ subnetType: ec2.SubnetType.PUBLIC }).subnetIds;
     new CfnOutput(this, "AppUrl", { value: appUrl, description: "Open this in the browser" });
     // For the read-only lookup of CloudFront-VPCOrigins-Service-SG after step 1 (DEPLOYMENT.md).
-    new CfnOutput(this, "VpcId", { value: vpc.vpcId });
-    new CfnOutput(this, "VpcOriginId", {
-      value: vpcOrigin.vpcOriginId,
-      description: "CloudFront VPC origin of the internal load balancer",
-    });
-    new CfnOutput(this, "OriginMigrationStep", { value: String(migration.step) });
+    // Step 0 has none of these three (as before the migration code), so it matches what is live.
+    if (vpcOrigin) {
+      new CfnOutput(this, "VpcId", { value: vpc.vpcId });
+      new CfnOutput(this, "VpcOriginId", {
+        value: vpcOrigin.vpcOriginId,
+        description: "CloudFront VPC origin of the internal load balancer",
+      });
+      new CfnOutput(this, "OriginMigrationStep", { value: String(migration.step) });
+    }
     new CfnOutput(this, "EcrRepositoryUri", { value: repository.repositoryUri });
     new CfnOutput(this, "ClusterName", { value: cluster.clusterName });
     new CfnOutput(this, "LogGroupName", { value: logGroup.logGroupName });

@@ -741,13 +741,31 @@ const rulesOf = (t: Template, group: string) =>
   securityGroupRules(t).filter((r) => r.startsWith(`${group} `));
 
 describe("origin migration context (-c originStep, -c vpcOriginSgId)", () => {
-  it("originStep: 1, 2 or 3 (string or number); default 1; anything else is refused", () => {
+  it("originStep: 0, 1, 2 or 3 (string or number); default 1; anything else is refused", () => {
     assert.equal(parseOriginStep(undefined), 1);
+    // Step 0 (not started) is valid since Stage 13 must be deployable without the migration.
+    assert.equal(parseOriginStep("0"), 0);
+    assert.equal(parseOriginStep(0), 0);
     assert.equal(parseOriginStep("1"), 1);
     assert.equal(parseOriginStep("2"), 2);
     assert.equal(parseOriginStep(3), 3);
-    for (const bad of ["0", "4", "1.0", "two", "", " ", "12", null, true, 2.5, {}]) {
-      assert.throws(() => parseOriginStep(bad), /originStep must be 1, 2 or 3/, String(bad));
+    for (const bad of [
+      "4",
+      "-1",
+      "00",
+      "0.0",
+      "1.0",
+      "two",
+      "",
+      " ",
+      "12",
+      null,
+      true,
+      2.5,
+      -0.5,
+      {},
+    ]) {
+      assert.throws(() => parseOriginStep(bad), /originStep must be 0, 1, 2 or 3/, String(bad));
     }
   });
 
@@ -784,6 +802,14 @@ describe("origin migration context (-c originStep, -c vpcOriginSgId)", () => {
       () => resolveOriginMigration({ originStep: "1", vpcOriginSgId: TEST_VPC_ORIGIN_SG }),
       /only used from originStep=2/,
     );
+    assert.deepEqual(resolveOriginMigration({ originStep: "0" }), {
+      step: 0,
+      vpcOriginSgId: undefined,
+    });
+    assert.throws(
+      () => resolveOriginMigration({ originStep: "0", vpcOriginSgId: TEST_VPC_ORIGIN_SG }),
+      /only used from originStep=2/,
+    );
     assert.throws(
       () => resolveOriginMigration({ originStep: "2", vpcOriginSgId: "sg-bad" }),
       /vpcOriginSgId must be/,
@@ -807,6 +833,10 @@ describe("origin migration context (-c originStep, -c vpcOriginSgId)", () => {
     assert.throws(() => build({ step: 3, vpcOriginSgId: "sg-nope" }), /vpcOriginSgId must be/);
     assert.throws(
       () => build({ step: 1, vpcOriginSgId: TEST_VPC_ORIGIN_SG }),
+      /only used from originStep=2/,
+    );
+    assert.throws(
+      () => build({ step: 0, vpcOriginSgId: TEST_VPC_ORIGIN_SG }),
       /only used from originStep=2/,
     );
   });
@@ -1296,5 +1326,148 @@ describe("Stage 13 integrations wiring and migration image", () => {
       /this stack's AWS account/,
     );
     build({ integrations: { kmsKeyArn: KEY_ARN } }, "123456789012");
+  });
+});
+
+describe("origin migration step 0 (not started; Stage 13 deploys without Option B)", () => {
+  /** The 8 resources step 1 adds for the internal load balancer (none may exist at step 0). */
+  const OPTION_B = [
+    "PrivateAlbSg",
+    "PrivateAlbSgtoCredentialTrackAppdevAppSg",
+    "AppSgfromCredentialTrackAppdevPrivateAlbSg",
+    "PrivateAlb",
+    "PrivateAlbPrivateHttp",
+    "PrivateAlbPrivateHttpFromCloudFrontRule",
+    "AppVpcOrigin",
+    "PrivateWebTargets",
+  ];
+  const OPTION_B_OUTPUTS = ["OriginMigrationStep", "VpcId", "VpcOriginId"];
+  const KEY_ARN =
+    "arn:aws:kms:ap-southeast-2:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+  /** Auth + App like the live stack (image v8, one web container), with extra props. */
+  function build(extra: Partial<AppStackProps> = {}) {
+    const cdkJson = JSON.parse(readFileSync(path.join(__dirname, "..", "cdk.json"), "utf8"));
+    const app = new App({ context: { ...cdkJson.context, stage: "dev" } });
+    const env = { region: "ap-southeast-2" };
+    const auth = new AuthStack(app, "CredentialTrack-Auth-dev", {
+      env,
+      stage: "dev",
+      appUrl: "http://localhost:3000",
+    });
+    const stack = new AppStack(app, "CredentialTrack-App-dev", {
+      env,
+      stage: "dev",
+      auth,
+      imageTag: "v8",
+      desiredCount: 1,
+      filesPublicKeyPem: PUBLIC_PEM,
+      lambdaCode: "stub",
+      ...extra,
+    });
+    return {
+      app: Template.fromStack(stack).toJSON() as Json,
+      auth: Template.fromStack(auth).toJSON() as Json,
+    };
+  }
+  // Built in a hook so that a build error FAILS these tests (see the Stage 13 block above).
+  let step0: Template;
+  let s0: { app: Json; auth: Json };
+  let s1: { app: Json; auth: Json };
+  let s0wired: { app: Json; auth: Json };
+  before(() => {
+    step0 = synth("dev", { step: 0 });
+    s0 = build({ originMigration: { step: 0 } });
+    s1 = build({ originMigration: { step: 1 } });
+    s0wired = build({
+      originMigration: { step: 0 },
+      migrateImageTag: "v9",
+      integrations: { kmsKeyArn: KEY_ARN },
+    });
+  });
+  const optionBIds = (t: Json) =>
+    Object.keys(t.Resources).filter((id) =>
+      OPTION_B.some((name) => new RegExp(`^${name}[0-9A-F]{8,}$`).test(id)),
+    );
+
+  it("step 0 has no internal load balancer, VPC origin or their outputs", () => {
+    assert.deepEqual(optionBIds(s0.app), []);
+    assert.equal(optionBIds(s1.app).length, OPTION_B.length, "step 1 has all eight");
+    assert.deepEqual(ofType(step0, "AWS::CloudFront::VpcOrigin"), []);
+    const balancers = ofType(step0, "AWS::ElasticLoadBalancingV2::LoadBalancer");
+    assert.deepEqual(
+      balancers.map(([id, r]) => [id, r.Properties.Scheme]),
+      [[LIVE.alb, "internet-facing"]],
+    );
+    for (const name of OPTION_B_OUTPUTS) {
+      assert.ok(!(name in (s0.app.Outputs ?? {})), name);
+      assert.ok(name in s1.app.Outputs, `step 1 still has ${name}`);
+    }
+    assert.ok(!rulesOf(step0, "PrivateAlbSg").length);
+    assert.ok(!securityGroupRules(step0).some((r) => r.includes("PrivateAlbSg")));
+  });
+
+  it("from step 1 to step 0 only the eight resources, three outputs and the service's target list differ", () => {
+    const c = templateChanges(step1, step0);
+    assert.deepEqual(c.added, []);
+    assert.deepEqual(
+      c.removed.map((id) => id.replace(/[0-9A-F]{8,}$/, "")).sort(),
+      [...OPTION_B].sort(),
+    );
+    assert.deepEqual(Object.keys(c.modified), [LIVE.service]);
+    const paths = c.modified[LIVE.service];
+    assert.ok(
+      paths.every((p) => p.startsWith("Properties.LoadBalancers") || p === "DependsOn"),
+      paths.join(", "),
+    );
+    assert.deepEqual(serviceTargetGroups(step0), [LIVE.albTargets]);
+    // The service no longer waits for the internal listener rule; nothing else in its order changes.
+    const dependsOn = (t: Template): string[] => res(t, LIVE.service).DependsOn;
+    assert.deepEqual(
+      dependsOn(step0),
+      dependsOn(step1).filter((id) => !id.startsWith("PrivateAlbPrivateHttpFromCloudFrontRule")),
+    );
+    assert.equal(dependsOn(step1).length - dependsOn(step0).length, 1);
+    assert.ok(dependsOn(step0).includes(LIVE.albRule));
+    assert.deepEqual(
+      Object.keys(s1.app.Outputs)
+        .filter((k) => !(k in s0.app.Outputs))
+        .sort(),
+      OPTION_B_OUTPUTS,
+    );
+    // Auth is byte for byte the same.
+    assert.deepEqual(s0.auth, s1.auth);
+  });
+
+  it("step 0 keeps the live public load balancer path unchanged (same ids, CloudFront origin)", () => {
+    for (const id of OLD_ALB_IDS) assert.ok(id in resources(step0), id);
+    assert.deepEqual(cdnOrigin(step0), cdnOrigin(step1));
+    assert.deepEqual(res(step0, LIVE.alb), res(step1, LIVE.alb));
+    assert.deepEqual(res(step0, LIVE.cdn), res(step1, LIVE.cdn));
+  });
+
+  it("step 0 refuses vpcOriginSgId (in bin/ and in the stack)", () => {
+    assert.throws(
+      () => resolveOriginMigration({ originStep: 0, vpcOriginSgId: TEST_VPC_ORIGIN_SG }),
+      /only used from originStep=2/,
+    );
+    assert.throws(
+      () => build({ originMigration: { step: 0, vpcOriginSgId: TEST_VPC_ORIGIN_SG } }),
+      /only used from originStep=2/,
+    );
+  });
+
+  it("at step 0 the integrations settings still change only the intended three App resources", () => {
+    const ids = [
+      ...new Set([...Object.keys(s0.app.Resources), ...Object.keys(s0wired.app.Resources)]),
+    ]
+      .filter(
+        (id) => JSON.stringify(s0.app.Resources[id]) !== JSON.stringify(s0wired.app.Resources[id]),
+      )
+      .map((id) => id.replace(/[0-9A-F]{8}$/, ""))
+      .sort();
+    assert.deepEqual(ids, ["MigrateTask", "MigrateTaskExecutionRoleDefaultPolicy", "WebTask"]);
+    assert.deepEqual(s0wired.app.Outputs, s0.app.Outputs);
+    assert.deepEqual(s0wired.auth, s0.auth);
+    assert.deepEqual(optionBIds(s0wired.app), []);
   });
 });
