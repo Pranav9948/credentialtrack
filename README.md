@@ -1,46 +1,215 @@
 # CredentialTrack
 
-Multi-tenant B2B SaaS platform for training providers: programs, cohorts, learner enrolment,
-training hours, assessments, eligibility, certificates and evidence packs.
+A multi-tenant clinician training and compliance platform. Training providers and hospital
+education teams use it to run programs and cohorts, deliver course materials, assess learners
+with trainer-written assessments, decide eligibility, and issue certificates that anyone can verify. It also produces
+reports and evidence packs, plus an audit trail behind every decision.
 
-> Portfolio project. **Synthetic data only.**
+> Portfolio project, built independently. **Synthetic data only**: no real people, patients or
+> clinical records.
 
-**Who it is for:** organizations that train clinicians (for example a hospital education team or
-a training provider). Each organization is a separate tenant with its own owners, admins,
-coordinators, assessors and learners.
+## Contents
 
-**Core workflow:** an owner creates the organization and invites staff and learners → a
-coordinator creates a program with requirements (courses, modules, hours, assessments, minimum
-duration) and a cohort, and enrolls learners → learners log training hours, which staff approve
-→ assessors record assessment attempts → the database decides eligibility → a coordinator issues
-a certificate → the learner downloads the PDF and anyone can verify it online → the certificate
-expires or is revoked, and staff track everything in the certificate register.
+- [Why it exists](#why-it-exists)
+- [Who uses it](#who-uses-it)
+- [Core workflow](#core-workflow)
+- [What is built, and how far](#what-is-built-and-how-far)
+- [Architecture](#architecture)
+- [Tech stack and status](#tech-stack-and-status)
+- [Key engineering decisions](#key-engineering-decisions)
+- [Engineering evidence](#engineering-evidence)
+- [Developer documentation](#project-structure) (setup, API, database, tests)
 
-**Current status (Stage 11.11):** the application features are built and covered by automated
-tests: sign-in, organizations and roles, programs, cohorts, enrollments, courses and modules,
-requirements, training hours (categories, review, revocation, audit history), learning materials,
-live progress, assessments and attempts, eligibility, and certificates (issue, PDF, public
-verification, expiry, revocation, register and "My certificates").
+## Why it exists
 
-**Not production-ready yet.** The AWS wiring for file storage (S3/CloudFront), the scheduled
-certificate-expiry job, monitoring and several production settings are deferred (Stage 9.8), and
-the manual browser checks have not been performed. See
-[docs/application-completion-report.md](docs/application-completion-report.md) for the full
-status, results and the deferred-work list, and
-[docs/stage-11-manual-testing-guide.md](docs/stage-11-manual-testing-guide.md) for the manual
-checks.
+Clinical training is full of compliance questions that are hard to answer from spreadsheets
+and e-mail:
 
-## Tech stack
+- Has this clinician completed every required course and module?
+- Did they pass the trainer's assessment, and who marked it?
+- Is their certificate still valid, and can a third party check that it is genuine?
+- Can we show an auditor exactly who approved what, and when?
 
-| Area           | Technology                                                          |
-| -------------- | ------------------------------------------------------------------- |
-| App            | Next.js 16 (App Router), React 19, TypeScript 5, Tailwind CSS 4     |
-| Authentication | Amazon Cognito (Managed Login), OAuth 2.0 / OpenID Connect          |
-| Infrastructure | AWS CDK (TypeScript) in [`infra/`](infra/), region `ap-southeast-2` |
-| Database       | PostgreSQL 17 (Docker locally), Drizzle ORM + node-postgres         |
-| Secrets        | AWS Secrets Manager                                                 |
-| Quality        | ESLint, Prettier, Vitest, GitHub Actions CI                         |
-| Local dev      | Node.js 24, Docker Desktop                                          |
+CredentialTrack keeps these answers in one place. Each **organization** is an isolated tenant,
+and every rule that matters (who may see a record, whether a learner is eligible, whether a
+certificate is valid) is enforced by the database itself, not only by the user interface.
+
+## Who uses it
+
+| Role                | Typical person                      | Main tasks                                                                    |
+| ------------------- | ----------------------------------- | ----------------------------------------------------------------------------- |
+| Owner / Admin       | Head of education, training manager | Set up the organization, invite staff and learners, settings                  |
+| Coordinator         | Program coordinator                 | Programs, requirements, cohorts, enrollments, issuing certificates, reports   |
+| Assessor (trainer)  | Clinical educator, supervisor       | Write and mark assessments, mark practical sessions complete in their cohorts |
+| Learner (clinician) | Nurse, junior doctor, allied health | Study materials, ask for and answer assessments, download certificates        |
+| Public verifier     | Employer, regulator                 | Check a certificate code online, without signing in                           |
+| Platform Admin      | Service operator                    | Suspend or reactivate organizations; **no access** to training records        |
+
+## Core workflow
+
+1. An owner creates the organization and invites staff and learners.
+2. A coordinator creates a **program** with ordered **courses** and **modules**, uploads
+   **learning materials** (PDF, Word, Excel, PowerPoint, PNG/JPEG images, MP4 video) and sets the certificate title and
+   validity. Every course and the **trainer's assessment** are required automatically; single
+   modules can be required as well.
+3. The coordinator opens a **cohort**, assigns a trainer (an assessor) and enrolls learners.
+4. **Course completion is automatic.** A learner opens each file and presses **Mark as done**, or
+   watches each video to the end. When every material of a course is done, the course and its
+   modules complete themselves. A course marked **practical** is completed by the trainer or
+   staff instead; learners cannot mark it.
+5. **Trainer-written assessment.** When every course is complete, the learner clicks **Ask for
+   assessment** → the trainer is notified, writes the questions with marks per question and the
+   passing marks → the learner is notified and sends the answers → the trainer is notified and
+   marks each answer (partial marks allowed).
+6. A total at or above the passing marks is a **pass**. PostgreSQL then finds the learner
+   **eligible** (every requirement met) and **issues the certificate automatically**. Staff can
+   also issue it from the learner's progress page if the learner is eligible and has none yet.
+7. The learner downloads the certificate PDF, and anyone can verify it at `/verify/<code>`.
+8. Certificates **expire** or are **revoked**, and staff track them in the certificate register.
+9. Staff run **reports** and download per-learner **evidence packs** (CSV, PDF and ZIP)
+   through short-lived, audited links.
+
+Each step of the assessment creates an **in-app notification** (the bell in the header and
+`/org/{slug}/notifications`). No e-mail is sent.
+
+## What is built, and how far
+
+The status labels are strict:
+
+- **Live on AWS:** part of the version deployed to the dev environment on AWS (commit
+  `509a5ec`, image `app-v8`). Sign-in, organization creation and the dashboard were checked
+  in a browser there. The other deployed features were checked by automated tests and in a
+  browser locally, not yet end-to-end on AWS.
+- **Built and tested:** code and automated tests are in `main`, and CI passes, but it is not
+  deployed.
+- **Local only:** verified on a developer machine, often with simulated outside services.
+- **Not started.**
+
+| Area                                                                                                                                                                                                                     | Status                                                                                                                             | Evidence                                                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign-in (Amazon Cognito, OAuth 2.0 + PKCE), sessions, profile                                                                                                                                                            | **Live on AWS**                                                                                                                    | [src/server/auth/](src/server/auth/), `e199c1c`, `72a4419`                                                                                                             |
+| Organizations, invitations, five roles, permission matrix, Platform Admin                                                                                                                                                | **Live on AWS**                                                                                                                    | [permissions.ts](src/server/authz/permissions.ts), `4826da1`                                                                                                           |
+| Tenant isolation with PostgreSQL row-level security (RLS)                                                                                                                                                                | **Live on AWS**                                                                                                                    | [drizzle/](drizzle/), [tests/authz/](tests/authz/), `dc781de`                                                                                                          |
+| Programs, requirements, courses, modules, cohorts, trainer assignment, enrollments                                                                                                                                       | **Live on AWS**                                                                                                                    | `7729079`, `e807e2f`, `0b49191`                                                                                                                                        |
+| Automatic course completion from materials (files marked done, videos watched to the end); practical courses completed by the trainer                                                                                    | **Live on AWS**                                                                                                                    | `509a5ec`, [docs/user-guides/](docs/user-guides/)                                                                                                                      |
+| Learning materials with secure file storage (S3 + signed CloudFront links)                                                                                                                                               | **Live on AWS**                                                                                                                    | `d3b91cb`, [infra/lib/file-storage.ts](infra/lib/file-storage.ts)                                                                                                      |
+| Cohort progress, with optional real-time updates (Convex)                                                                                                                                                                | Progress is **live on AWS**. The Convex part is **built and tested** but not set up on AWS, and the app works without it           | `e5302bc`, [convex/](convex/)                                                                                                                                          |
+| Trainer-written assessments (request → questions → answers → marks) with in-app notifications; eligibility; automatic certificate on a pass; certificates (PDF, public verification, expiry state, revocation, register) | **Live on AWS**, except the scheduled expiry job, which is built but not scheduled (screens work out expiry live)                  | `509a5ec`, `e312059`, [src/server/training/](src/server/training/)                                                                                                     |
+| Reports, CSV/PDF exports and ZIP evidence packs (export worker Lambda)                                                                                                                                                   | **Live on AWS**                                                                                                                    | `2c3e243`, [docs/stage-12-design.md](docs/stage-12-design.md)                                                                                                          |
+| External API and integrations: API Gateway, Lambda authorizer, signed webhooks, DynamoDB idempotency, event processor and replay, KMS                                                                                    | **Built and tested**, not deployed (the infrastructure is written as CDK code)                                                     | `5659df6`, `56bb847`, `79adc33`, `858f670`, [docs/stage-13-integrations-design.md](docs/stage-13-integrations-design.md), [integrator guide](docs/integrator-guide.md) |
+| AI training assistant: answers from approved materials (RAG) with citations and refusals, through Amazon Bedrock                                                                                                         | **Built and tested with a simulated model.** Bedrock has never been called, and live use stays off until real answers are reviewed | `ff64dcc`, [docs/stage-14.8-verification-report.md](docs/stage-14.8-verification-report.md)                                                                            |
+| In-app reminders (expiring certificates, cohorts ending)                                                                                                                                                                 | **Built and tested**, not deployed                                                                                                 | `5a0fd0b`                                                                                                                                                              |
+| n8n automation: Automation API, overdue notices, scheduled reports, outgoing signed webhooks, 10 workflows                                                                                                               | **Local only**. Workflows are committed but inactive, and e-mail uses a fake sender. Off by default (`AUTOMATION_FEATURES`)        | `fca5762`, `257aea3`, [docs/stage-15.10-verification-report.md](docs/stage-15.10-verification-report.md)                                                               |
+| n8n hosting on AWS, real e-mail (SES)                                                                                                                                                                                    | **Not started**                                                                                                                    | [docs/progress-report.md](docs/progress-report.md)                                                                                                                     |
+| Monitoring (Datadog, Sentry, CloudWatch alarms), CloudTrail set-up, content security policy, final security review                                                                                                       | **Not started.** Logs are structured JSON (Pino) with secret redaction and go to CloudWatch Logs                                   | [docs/stage-14-16-preparation.md](docs/stage-14-16-preparation.md)                                                                                                     |
+
+**What runs on AWS today.** A dev environment in `ap-southeast-2` runs the Stage 12 version of
+the app (image `app-v8`, database at migration 0047). It has one ECS Fargate task behind
+CloudFront and an Application Load Balancer, with RDS PostgreSQL 17, Cognito, an S3 file
+bucket with signed CloudFront links, and the export and file-processing Lambdas. Stages 13–15
+are not deployed yet. The `migrate-v9` image for the next release has been built, scanned and
+pushed to ECR, and each deployment step is approved separately.
+
+This is a **dev environment, not a production service**: no real users or data, no monitoring
+alarms yet, and the remaining hardening is listed in
+[Known limitations](#known-limitations-and-production-considerations).
+
+## Architecture
+
+```
+                 Browser (React 19, Next.js App Router pages, Server Actions)
+                                   │ HTTPS
+                          Amazon CloudFront ──► S3 (files, exports; signed links only)
+                                   │
+                    Application Load Balancer
+                                   │
+               ECS Fargate: Next.js 16 server (Node.js 24)
+        ┌──────────────┬───────────┴─────────┬──────────────────────┐
+        │              │                     │                      │
+  Amazon Cognito  RDS PostgreSQL 17     Secrets Manager        Convex (optional,
+  (sign-in, PKCE) (source of truth,     (database and          derived progress
+                   forced RLS)           app secrets)           snapshots only)
+
+  Lambdas: file processor (S3 events), export worker (EventBridge, every minute)
+  ── written as code, not deployed yet ──
+  API Gateway HTTP API ─► Lambda authorizer ─► integration API / webhook intake
+        └─► DynamoDB (idempotency, rate limits) ─► event processor ─► PostgreSQL
+  Reminder Lambda (EventBridge), assistant reader Lambda (Bedrock), n8n ─► Automation API
+```
+
+- **One codebase, two halves.** React pages and Server Actions run in the Next.js App Router,
+  and all business logic lives in server-only modules in [src/server/](src/server/). The same
+  service functions serve the pages, the versioned JSON API ([src/app/api/v1/](src/app/api/v1/))
+  and the Lambdas, so the rules are written once.
+- **PostgreSQL is the single source of truth.** Course completion, eligibility and
+  certificate state are worked out in the database. Convex, DynamoDB and n8n hold only derived
+  or operational data, so none of them can make an official decision.
+- **Infrastructure as code.** Everything on AWS is AWS CDK (TypeScript) in [infra/](infra/),
+  split into separate stacks (Auth, App, Integrations, Reminders) so each can be deployed and
+  rolled back on its own. The infrastructure has its own tests, and CI synthesizes it offline.
+
+## Tech stack and status
+
+| Technology                                    | What it is used for                                                                                              | Status                                                      |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Next.js 16 (App Router), React 19, TypeScript | Whole web app: 44 pages, 41 route handlers, Server Actions                                                       | Live on AWS                                                 |
+| Tailwind CSS 4                                | User interface                                                                                                   | Live on AWS                                                 |
+| PostgreSQL 17, Drizzle ORM, node-postgres     | 51 tables, 62 migrations (0000–0061), forced RLS, trusted `SECURITY DEFINER` functions, separate database roles  | Live on AWS (database at 0047; later migrations not yet)    |
+| Amazon Cognito                                | Managed Login, OAuth 2.0 code flow with PKCE, a machine-to-machine client for the external API                   | Sign-in live; machine client written as code                |
+| Amazon ECS Fargate, ECR, ALB, CloudFront      | Container hosting, image registry, HTTPS                                                                         | Live on AWS (rollback-safe ECR rules written, not yet live) |
+| Amazon RDS                                    | PostgreSQL 17 in private subnets, verified TLS; deletion protection and snapshot-on-delete written, not yet live | Live on AWS                                                 |
+| Amazon S3                                     | Learning materials, certificate PDFs, report exports; private bucket, signed CloudFront links                    | Live on AWS                                                 |
+| AWS Lambda, EventBridge                       | File processor, export worker (live); certificate expiry, reminders, integrations, assistant reader              | Partly live; the rest written as code                       |
+| API Gateway (HTTP API), DynamoDB, KMS         | External API, webhook intake, idempotency keys, encrypted signing secrets                                        | Written as code, tested, not deployed                       |
+| AWS Secrets Manager                           | Database credentials, session keys, file-signing key                                                             | Live on AWS                                                 |
+| Amazon Bedrock                                | AI training assistant (Claude through an Australian inference profile)                                           | Simulated model in tests only; never called                 |
+| Convex                                        | Real-time cohort progress snapshots (no names or e-mails stored)                                                 | Built and tested; not set up on AWS                         |
+| n8n (self-hosted)                             | Reminders, overdue notices, scheduled reports, webhook delivery                                                  | Local only                                                  |
+| Pino                                          | Structured JSON logs with secret and e-mail redaction, request IDs                                               | Live on AWS (CloudWatch Logs)                               |
+| Datadog, Sentry                               | Monitoring and error tracking                                                                                    | **Not implemented**                                         |
+| AWS CloudTrail                                | Default account event history used as evidence during deployment work; no trail is set up in code                | **Not configured**                                          |
+| Vitest, GitHub Actions, Docker                | Unit, database and infrastructure tests; CI with a PostgreSQL 17 service; multi-stage images                     | In use                                                      |
+
+## Key engineering decisions
+
+1. **Tenant isolation in three layers.** Every request goes through an application permission
+   check, explicit `organization_id` filters, and PostgreSQL row-level security. The app's
+   database role cannot bypass RLS. If no tenant context is set, nothing is visible.
+   [Multi-tenancy and access control](#multi-tenancy-and-access-control).
+2. **The database owns compliance decisions.** Course completion, assessment results,
+   eligibility and certificate state are worked out by trusted database functions, so a bug in one page or API
+   cannot issue a certificate the rules don't allow.
+3. **Append-only evidence.** Completions and certificates are revoked, not deleted, and who did
+   it is recorded. Marked assessments are kept. Members who leave keep their history, and each
+   sensitive action writes an audit event.
+4. **Secure integrations.** External calls are signed with HMAC, protected against replays and
+   made idempotent through DynamoDB. Signing secrets are encrypted with KMS, and outgoing
+   webhooks are blocked from private addresses.
+5. **AI with guardrails.** The assistant answers only from materials that staff have approved,
+   cites page or slide, refuses unsupported or clinical questions, screens questions for
+   personal data, and is off by default.
+6. **Safe deployments.** Migrations run as a separate ECS task in stages. Images are built
+   from a clean worktree at an approved commit and scanned with Trivy, and ECR rules (written,
+   not yet deployed) keep rollback images from expiring. A CloudFormation change set is checked for database replacement before any change.
+
+## Engineering evidence
+
+- **67 commits** from 2026-11-27 to 2026-12-20, each a reviewed stage or step (`git log`).
+- **217 test files.** The last full run had **213 files and 4,526 tests, 0 failed**
+  (2026-12-19). The CDK infrastructure has 114 tests of its own. Tests cover cross-tenant
+  isolation, RLS, permission guards on every route, and concurrency.
+- **Deliberate-break testing.** For example, 73 of 73 database security breaks were caught in
+  Stage 14, and 11 of 11 tampered n8n workflows were rejected in Stage 15.
+- **CI** ([ci.yml](.github/workflows/ci.yml)): format, lint, type check, migration drift and
+  append-only check, all tests against PostgreSQL 17, a guard that fails if any test was
+  skipped, production build and health check, infrastructure tests and offline `cdk synth`,
+  and a Docker build. The latest run on `fd17334` passed.
+- **Security scanning.** Release images are scanned with pinned Trivy before they are
+  published. Findings without a fix are recorded, not hidden.
+- **Documentation.** Each stage has a design, implementation report and verification report
+  in [docs/](docs/). There is also a step-by-step [deployment guide](docs/DEPLOYMENT.md), an
+  [integration runbook](docs/integration-runbook.md) whose recovery steps were rehearsed on
+  AWS, and [user guides](docs/user-guides/).
 
 ## Project structure
 
@@ -52,15 +221,17 @@ src/
     profile/           Protected: view profile, edit full name (Server Action)
     orgs/              /orgs (organization picker), /orgs/new (create an organization)
     org/[slug]/        Tenant pages: dashboard, members, staff, settings, programs, cohorts,
-                       courses, assessments, hours review and audit, certificates (staff);
-                       my-training, my-progress, my-hours, my-certificates (learners)
+                       courses, assessment requests, certificates, reports, notifications
+                       (staff); my-training, my-progress, my-assessments, my-certificates,
+                       my-report (learners)
     verify/            Public certificate verification: /verify and /verify/<code> (no sign-in)
     admin/             /admin (Platform Admin only)
     access/            "Access denied" and "Organization suspended" pages
     api/health/        GET /api/health (liveness), GET /api/health/ready (database readiness)
     api/files/         Local-development file storage links (signed, short-lived)
     api/v1/            Versioned JSON API (see "API" below)
-  lambda/              AWS Lambda handlers (not deployed yet): file processing, certificate expiry
+  lambda/              AWS Lambda handlers: file processing and report exports (deployed); certificate
+                       expiry, reminders, integrations, automation API, assistant reader (not deployed)
   components/          Reusable UI (header, organization list, invitations)
   lib/env.ts           Public settings (NEXT_PUBLIC_*), validated with zod
   server/              Server-only code (never sent to the browser)
@@ -74,15 +245,20 @@ src/
     orgs/              Organizations, members, invitations
     admin/             Platform Admin operations
     users/             User sync at sign-in, "who am I" (getMe)
-    training/          Programs, cohorts, enrollments, hours, materials, progress, assessments,
-                       attempts, eligibility, certificates (issue, PDF, verify, expiry, revoke,
-                       register)
-    storage/           File storage: "local" (development) or "s3" (needs approved AWS SDK packages)
+    training/          Programs, cohorts, enrollments, materials, automatic completion,
+                       progress, trainer assessments, notifications, eligibility,
+                       certificates (issue, PDF, verify, expiry, revoke, register)
+    storage/           File storage: "local" (development) or "s3" (AWS)
     realtime/          Live cohort progress (optional, Convex)
+    exports/           Reports, CSV/PDF exports, evidence packs (export worker)
+    integrations/      External API, signed webhooks, event processing (not deployed)
+    assistant/         AI training assistant (simulated model; not deployed)
+    reminders/         In-app reminders (not deployed)
+    automation/        Automation API for n8n (local only, off by default)
     rate-limit.ts      In-memory, per-process request limits (verification, downloads)
   proxy.ts             "Door guard" for protected routes
 convex/                Convex functions for live progress (optional)
-drizzle/               SQL migrations 0000-0034 (tables generated; RLS, guards and trusted
+drizzle/               SQL migrations 0000-0061 (tables generated; RLS, guards and trusted
                        functions hand-written)
 scripts/db/            Database setup, checks, deploy-time migration and Platform Admin scripts
 scripts/ci/            CI guard: fails if any test was skipped
@@ -183,22 +359,27 @@ The app refuses to start if `DATABASE_URL` uses the owner or a superuser account
 ### Organization roles and permissions
 
 Defined in one place: [`src/server/authz/permissions.ts`](src/server/authz/permissions.ts).
-Stage 5 uses the organization and member permissions; the others are reserved for later stages.
+This table shows the permissions of the live version (`509a5ec`). Later stages add permissions
+for integrations and the AI assistant, which are not deployed.
 
-| Permission                                            | owner | admin | coordinator | assessor | learner |
-| ----------------------------------------------------- | :---: | :---: | :---------: | :------: | :-----: |
-| View organization                                     |  ✅   |  ✅   |     ✅      |    ✅    |   ✅    |
-| Update organization                                   |  ✅   |  ✅   |             |          |         |
-| View members                                          |  ✅   |  ✅   |     ✅      |    ✅    |         |
-| Manage members (invite, change role, remove)          |  ✅   |  ✅   |             |          |         |
-| Manage owners (grant, change, remove the owner role)  |  ✅   |       |             |          |         |
-| View programs and cohorts                             |  ✅   |  ✅   |     ✅      |    ✅    |         |
-| Create and edit programs and cohorts                  |  ✅   |  ✅   |     ✅      |          |         |
-| View all enrollments                                  |  ✅   |  ✅   |     ✅      |    ✅    |         |
-| Enrol, withdraw and complete learners                 |  ✅   |  ✅   |     ✅      |          |         |
-| View own enrollments (and their cohorts and programs) |       |       |             |          |   ✅    |
-| Log, edit and withdraw own training hours             |       |       |             |          |   ✅    |
-| Approve or reject training hours (never your own)     |  ✅   |  ✅   |     ✅      |    ✅    |         |
+| Permission                                                         | owner | admin | coordinator | assessor | learner |
+| ------------------------------------------------------------------ | :---: | :---: | :---------: | :------: | :-----: |
+| View organization                                                  |  ✅   |  ✅   |     ✅      |    ✅    |   ✅    |
+| Update organization                                                |  ✅   |  ✅   |             |          |         |
+| View members                                                       |  ✅   |  ✅   |     ✅      |    ✅    |         |
+| Manage members (invite, change role, remove)                       |  ✅   |  ✅   |             |          |         |
+| Manage owners (grant, change, remove the owner role)               |  ✅   |       |             |          |         |
+| View programs and cohorts                                          |  ✅   |  ✅   |     ✅      |    ✅    |         |
+| Create and edit programs and cohorts                               |  ✅   |  ✅   |     ✅      |          |         |
+| View all enrollments                                               |  ✅   |  ✅   |     ✅      |    ✅    |         |
+| Enrol, withdraw and complete learners                              |  ✅   |  ✅   |     ✅      |          |         |
+| Write and mark assessments, mark practical sessions                |  ✅   |  ✅   |     ✅      |    ✅    |         |
+| Issue and revoke certificates                                      |  ✅   |  ✅   |     ✅      |          |         |
+| View reports and create exports                                    |  ✅   |  ✅   |     ✅      |          |         |
+| Own records: training, progress, assessments, certificates, report |       |       |             |          |   ✅    |
+
+Assessors write and mark assessments, and mark practical sessions, only for cohorts they train
+(or for programs where they are the program's assessor).
 
 Learners see a cohort and its program only through an **active or completed** enrollment made
 during their **current** membership (withdrawn enrollments, and anything from an earlier
@@ -272,27 +453,36 @@ owner, nobody changes their own membership, and every action re-checks permissio
 
 ### Training screens
 
-Server-rendered pages with Server Actions, built only on the Stage 6 services (every rule stays
+Server-rendered pages with Server Actions, built on the shared training services (every rule stays
 there and in the database). Each action re-checks the same permission the API uses
 (`src/server/training/ui-permissions.ts`).
 
-| Page                             | Who                   | What                                                                                                                                           |
-| -------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/org/{slug}/programs`           | staff                 | List programs; owners, admins and coordinators create them                                                                                     |
-| `/org/{slug}/programs/{id}`      | staff                 | Cohorts; edit, archive or unarchive the program; create cohorts                                                                                |
-| `/org/{slug}/cohorts/{id}`       | staff                 | Enrollments; enrol learners (picker), complete or withdraw; edit the cohort and change its status (planned → active → completed, or cancelled) |
-| `/org/{slug}/cohorts/{id}/hours` | staff (hours:approve) | Review queue: approve, or reject with a required reason; reviewed entries and totals per learner                                               |
-| `/org/{slug}/my-training`        | learners              | Own enrollments; log hours, edit or withdraw submitted entries; approved/pending totals and rejection notes                                    |
+| Page                                           | Who                          | What                                                                                                                           |
+| ---------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `/org/{slug}/programs`                         | staff                        | List programs (owners, admins and coordinators create them); assessors see **My cohorts (trainer)**                            |
+| `/org/{slug}/programs/{id}`                    | staff                        | Courses, credential requirements, certificate settings, program assessor, cohorts; edit, archive or unarchive                  |
+| `/org/{slug}/courses/{id}`                     | staff                        | Modules, learning materials (upload, replace, archive), **Practical session** setting                                          |
+| `/org/{slug}/cohorts/{id}`                     | staff                        | Trainers, enrollments (enrol, complete, withdraw); edit the cohort and its status (planned → active → completed, or cancelled) |
+| `/org/{slug}/cohorts/{id}/progress`            | staff                        | Cohort summary, requirements and each learner's progress                                                                       |
+| `/org/{slug}/enrollments/{id}/progress`        | staff                        | One learner: progress, eligibility, completion history, practical sessions, assessments, certificate, evidence pack            |
+| `/org/{slug}/assessment-requests` and `/{id}`  | staff who assess             | Tabs **To do**, **Waiting for answers**, **Marked**; write the questions, mark the answers                                     |
+| `/org/{slug}/certificates` and `/{id}`         | owners, admins, coordinators | Certificate register with filters; detail, PDF, revocation                                                                     |
+| `/org/{slug}/reports` and `/reports/exports`   | owners, admins, coordinators | Reports, CSV/PDF exports, **My exports** (downloads only for the requester)                                                    |
+| `/org/{slug}/notifications`                    | everyone                     | In-app notifications (also the bell in the header)                                                                             |
+| `/org/{slug}/my-training` and `/programs/{id}` | learners                     | Own programs, courses in order, materials (open, **Mark as done**, watch video), **Ask for assessment**                        |
+| `/org/{slug}/my-assessments/{id}`              | learners                     | Answer the questions, see the result                                                                                           |
+| `/org/{slug}/my-progress`                      | learners                     | Own progress, completion history and eligibility                                                                               |
+| `/org/{slug}/my-certificates`                  | learners                     | Own certificates and PDF download                                                                                              |
+| `/org/{slug}/my-report`                        | learners                     | Own report and evidence packs                                                                                                  |
 
-Nobody reviews their own hours. Refusals from the services and database guards are shown as
-friendly messages.
+Refusals from the services and database guards are shown as friendly messages.
 
 ### Courses and modules (Stage 7.4)
 
 A program contains ordered **courses**; a course contains ordered **modules** (migration
 `0011_courses_modules`). Staff view them on the program page and `/org/{slug}/courses/{id}`;
 owners, admins and coordinators (`programs:manage`) create, edit, reorder (↑/↓) and archive or
-unarchive them. Learners see none of them yet.
+unarchive them. Learners see the courses of their own programs, in order, on **My training**.
 
 - Never deleted (no DELETE privilege); the organization and parent can never change.
 - Two-column foreign keys: a course/module can only belong to a program/course of the same
@@ -305,11 +495,14 @@ unarchive them. Learners see none of them yet.
 
 ### Credential requirements (Stage 7.5)
 
-On the program page, owners, admins and coordinators configure what a learner must achieve to
-earn the program's credential (migration `0012_credential_requirements`): a **minimum of
-approved training hours** (one per program, quarter hours), **required courses** and **required
-modules**. Staff can view them; learners cannot (yet). Evaluation against a learner's record
-comes with eligibility in a later stage.
+On the program page, owners, admins and coordinators see and configure what a learner must
+achieve to earn the program's credential. **Every active course** of the program and **the
+trainer's assessment** are required automatically; **single modules** can be required by hand.
+Learners see their requirements and progress on their own pages.
+
+Older requirement types (minimum approved training hours, minimum duration, criteria-based
+assessments) were retired in Stage 12.12 / 13. Their rows stay in the database as archived
+history and are never evaluated.
 
 - Foreign keys guarantee a required course belongs to that program and a required module to
   that course (and the same organization).
@@ -353,36 +546,33 @@ Recorded in the same transaction as the change: `organization.created`,
 change or delete them.
 
 Later stages add training events, written by the database functions in the same transaction:
-`hours.submitted`, `hours.updated`, `hours.withdrawn`, `hours.reviewer_assigned`,
-`hours.approved`, `hours.rejected`, `hours.approval_revoked`, `trainer.removed`,
-`assessment.created`, `assessment.updated`, `assessment.criteria_changed`,
-`assessment.archived`, `assessment.reactivated`, `assessment.attempt_recorded`,
-`assessment.attempt_voided` (older assessments, kept as history), `assessment.requested`,
-`assessment.questions_sent`, `assessment.answers_submitted`, `assessment.marked` (Stage 13
-trainer assessments; never the questions, answers or feedback), `certificate.issued`, `certificate.document_created`,
-`certificate.downloaded`, `certificate.download_denied`, `certificate.expiring_soon`,
-`certificate.expired` and `certificate.revoked`. Certificate events never contain verification
-codes or revocation reasons.
+`trainer.assigned`, `trainer.removed`, `assessment.requested`, `assessment.questions_sent`,
+`assessment.answers_submitted`, `assessment.marked` (never the questions, answers or feedback),
+`certificate.issued`, `certificate.document_created`, `certificate.downloaded`,
+`certificate.download_denied`, `certificate.expiring_soon`, `certificate.expired` and
+`certificate.revoked`. Certificate events never contain verification codes or revocation
+reasons. Events of the retired hours and criteria-assessment features stay in the log as
+history.
 
-## Features added in Stages 8–11
+## Features added in Stages 8–13
 
 Every rule below is enforced in PostgreSQL (forced row-level security plus `SECURITY DEFINER`
 functions owned by the restricted `credentialtrack_rls` role with `search_path = pg_catalog`).
 Pages and API endpoints check the **same** permission (`src/server/training/ui-permissions.ts`).
 
-| Area                                 | What it does                                                                                                                                                                                                                       |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Live progress (8)                    | Optional live cohort progress through Convex. The server publishes snapshots; browsers never talk to Convex directly. Off when `CONVEX_URL` is unset.                                                                              |
-| Learning materials (9.1–9.7)         | Upload, verify, open, replace and archive files per program. Storage is `local` (development only) or `s3`; S3 mode needs AWS SDK packages that are not installed yet.                                                             |
-| Hours (10)                           | Hour categories, reviewer assignment, approve / reject / revoke approval, an approved-hours ledger, review queue with filters and paging, and hours audit history.                                                                 |
-| Assessments (13)                     | Trainer assessments: when every course is complete the learner asks; the trainer writes questions with marks and the passing marks; the learner answers; the trainer marks. A pass issues the certificate. In-app notifications.   |
-| Requirements (13)                    | Every course of a program is required automatically, plus the trainer's assessment. Older assessment, hours and minimum-duration rules are kept as history only. Programs store a certificate title and validity.                  |
-| Eligibility (11.5)                   | `app.evaluate_eligibility` gives one verdict per enrollment from the database; the page shows the database verdict.                                                                                                                |
-| Certificates (11.6)                  | Coordinators, admins and owners issue a certificate to an eligible learner. The database re-checks eligibility under locks; one valid certificate per enrollment.                                                                  |
-| PDF and verification (11.7)          | The PDF is created on first download (pdf-lib) and stored privately. Anyone can check a certificate at `/verify` with the code printed on the PDF; the page shows only what is needed (holder, organization, title, state, dates). |
-| Expiry (11.8)                        | Valid / expiring (30 / 60 / 90 days) / expired is calculated live with the database clock. A Lambda handler flags thresholds and writes audit events; it is **not scheduled yet** (Stage 9.8).                                     |
-| Revocation (11.9)                    | Managers revoke with a private reason (5–500 characters). Revocation is permanent. The public page shows "revoked" and the date, never the reason.                                                                                 |
-| Register and My certificates (11.10) | Staff register with filters, sorting and database paging; certificate detail and history; learners see their own certificates at `/org/{slug}/my-certificates`.                                                                    |
+| Area                                 | What it does                                                                                                                                                                                                                                              |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Live progress (8)                    | Optional live cohort progress through Convex. The server publishes snapshots; browsers never talk to Convex directly. Off when `CONVEX_URL` is unset.                                                                                                     |
+| Learning materials (9, 12)           | Upload, check, open, replace and archive files and MP4 videos per course or module. Storage is `local` (development) or `s3` with signed CloudFront links (AWS).                                                                                          |
+| Automatic completion (12)            | A course completes when every material is done (file opened and **Mark as done**, video watched to the end). Practical courses are completed by the trainer or staff. Completions can be revoked and are kept as history.                                 |
+| Assessments (13)                     | Trainer assessments: when every course is complete the learner asks; the trainer writes questions with marks and the passing marks; the learner answers; the trainer marks. A pass issues the certificate. In-app notifications.                          |
+| Requirements (13)                    | Every course of a program is required automatically, plus the trainer's assessment; single modules can be added. Retired requirement types are kept as history only. Programs store a certificate title and validity.                                     |
+| Eligibility (11.5)                   | `app.evaluate_eligibility` gives one verdict per enrollment from the database; the page shows the database verdict.                                                                                                                                       |
+| Certificates (11.6, 13)              | Issued **automatically** when the learner passes the trainer's assessment. Staff (owners, admins, coordinators) can also issue to an eligible learner who has none. The database re-checks eligibility under locks; one valid certificate per enrollment. |
+| PDF and verification (11.7)          | The PDF is created on first download (pdf-lib) and stored privately. Anyone can check a certificate at `/verify` with the code printed on the PDF; the page shows only what is needed (holder, organization, title, state, dates).                        |
+| Expiry (11.8)                        | Valid / expiring (30 / 60 / 90 days) / expired is calculated live with the database clock. A Lambda handler flags thresholds and writes audit events; it is **not scheduled yet** (not deployed).                                                         |
+| Revocation (11.9)                    | Managers revoke with a private reason (5–500 characters). Revocation is permanent. The public page shows "revoked" and the date, never the reason.                                                                                                        |
+| Register and My certificates (11.10) | Staff register with filters, sorting and database paging; certificate detail and history; learners see their own certificates at `/org/{slug}/my-certificates`.                                                                                           |
 
 Who may do what with certificates:
 
@@ -534,41 +724,11 @@ Rules (checked by the service for clear messages, and again by PostgreSQL):
   never the note). Automatic withdrawals are audited by the database, with the person who removed
   the member or cancelled the cohort as the actor.
 
-### Training hours
+### Training hours (removed)
 
-A learner logs training time (an **hour entry**) against their own enrollment; staff approve or
-reject it. Nothing is deleted.
-
-| Method and path (under `/api/v1/orgs/{slug}`)    | Permission         | Notes                                               |
-| ------------------------------------------------ | ------------------ | --------------------------------------------------- |
-| `GET  /my/enrollments/{enrollmentId}/hours`      | `hours:submit-own` | Own entries + `{ approvedMinutes, pendingMinutes }` |
-| `POST /my/enrollments/{enrollmentId}/hours`      | `hours:submit-own` | `{ activityDate, minutes, description }` -> 201     |
-| `PATCH /my/hours/{entryId}`                      | `hours:submit-own` | `{ activityDate?, minutes?, description? }`         |
-| `POST /my/hours/{entryId}/withdraw`              | `hours:submit-own` | No body                                             |
-| `GET  /enrollments/{enrollmentId}/hours?status=` | `enrollments:view` | All entries + totals                                |
-| `GET  /cohorts/{cohortId}/hours?status=`         | `hours:approve`    | Review queue (default `submitted`), oldest first    |
-| `GET  /hours/{entryId}`                          | `enrollments:view` |                                                     |
-| `POST /hours/{entryId}/approve`                  | `hours:approve`    | `{}` or `{ "note": "..." }`                         |
-| `POST /hours/{entryId}/reject`                   | `hours:approve`    | `{ "note": "..." }` (required)                      |
-
-- **Logging:** only on the learner's **own active** enrollment of an **active** cohort, made
-  during their current membership. `minutes`: whole number 1-720. `activityDate`: within the
-  cohort's dates and at most one day after today's UTC date (organizations have no time zone yet).
-- **Statuses:** `submitted` -> `approved` | `rejected` (note required; final - the learner submits
-  a new entry) | `withdrawn` (by the learner). Final entries never change.
-- **Totals** are calculated, never stored: `approvedMinutes` = approved entries,
-  `pendingMinutes` = **submitted** entries only.
-- **Nobody reviews their own hours** - also a learner later promoted to assessor. Refused by the
-  service, the database functions, the guard trigger and a CHECK constraint.
-- Withdrawing the enrollment or removing the member changes no entries: staff can still review
-  pending ones; the learner keeps read-only access while still a member, but never to entries
-  from an earlier membership.
-- Review notes are visible to the learner on their own entry. Audited: `hours.submitted`,
-  `hours.updated` (changed field names), `hours.withdrawn`, `hours.approved`, `hours.rejected` -
-  never the description or the note.
-- **The app database role cannot UPDATE hour entries at all.** Edits, withdrawals and reviews
-  run through security-definer functions (`app.hours_edit`, `app.hours_withdraw`,
-  `app.hours_review`) that check the caller themselves and lock rows in the order below.
+The training-hours feature (logging, review, approval and the approved-hours ledger) was removed
+in Stage 12.12, together with its pages and API endpoints. The old entries stay in the database
+as history; the app no longer reads or changes them.
 
 ### Trainer assessments (Stage 13)
 
@@ -582,7 +742,9 @@ Who is notified of a new request (Stage 13.1, migration 0047): the **program's a
 (`programs.assessor_user_id`, chosen on New program or in the program page's **Assessor**
 panel; only an active assessor), else the cohort's assessor trainers, else owners, admins and
 coordinators. The program's assessor may assess every cohort of that program.
-The Stage 11.2–11.3 assessment endpoints were removed; their tables stay as history.
+Marking: each answer gets 0 up to its question's marks; a total at or above the passing marks
+is a pass, which issues the certificate automatically. The Stage 11.2–11.3 assessment
+endpoints were removed; their tables stay as history.
 
 ### Certificates (Stage 11.10)
 
@@ -594,7 +756,8 @@ The Stage 11.2–11.3 assessment endpoints were removed; their tables stay as hi
 | `GET  /certificates/{certificateId}/download` | `org:view` + database check | `{ "url", "expiresAt" }` - a short-lived link; staff any certificate, learner own and not revoked                                    |
 | `GET  /my/certificates`                       | `records:view-own`          | Learner: own certificates                                                                                                            |
 
-Issuing is a Server Action on the learner's progress page (no API endpoint yet). Public
+Certificates are issued automatically on a pass, or by staff with a Server Action on the
+learner's progress page (no API endpoint). Public
 verification is a page, not an API: `/verify/{code}`. Responses never contain verification
 codes or storage keys; the revocation reason appears only in the staff detail response.
 If the database is unreachable, these endpoints answer `503` with a safe message.
@@ -604,19 +767,16 @@ If the database is unreachable, these endpoints answer `503` with a safe message
 Rows are always locked in this order, never backwards, so concurrent requests cannot deadlock:
 
 1. membership row (member removal) -> 2. advisory lock per (organization, learner) (enrolling,
-   member removal) -> 3. **cohort** -> 4. **enrollment** -> 5. **hour entry**.
+   member removal) -> 3. **cohort** -> 4. **enrollment**.
 
-| Operation                         | Locks                                                                |
-| --------------------------------- | -------------------------------------------------------------------- |
-| Log hours (INSERT + guard)        | cohort -> enrollment                                                 |
-| Edit / withdraw an entry          | cohort -> enrollment -> entry (`app.lock_for_hours`, then the entry) |
-| Approve / reject                  | entry only                                                           |
-| Withdraw / complete an enrollment | enrollment                                                           |
-| Remove a member                   | membership -> advisory -> enrollments                                |
-| Cancel a cohort                   | cohort -> its enrollments                                            |
-| Enrol a learner                   | advisory -> cohort                                                   |
+| Operation                         | Locks                                 |
+| --------------------------------- | ------------------------------------- |
+| Withdraw / complete an enrollment | enrollment                            |
+| Remove a member                   | membership -> advisory -> enrollments |
+| Cancel a cohort                   | cohort -> its enrollments             |
+| Enrol a learner                   | advisory -> cohort                    |
 
-New tables (assessments, certificates) must fit into this order. Existing rows of a table whose
+New tables must fit into this order. Existing rows of a table whose
 changes need parent locks must be changed only through definer functions that take the parent
 locks first - a plain `UPDATE` locks the row before any trigger runs.
 
@@ -792,7 +952,7 @@ Optional features (leave unset to turn them off; see the comments in `.env.examp
 | `FILE_STORAGE_DRIVER`                          | No      | `local` (development only; refused in production) or `s3`. Unset = files off |
 | `FILE_STORAGE_SIGNING_SECRET`                  | **Yes** | Signs local file links (≥ 32 characters)                                     |
 | `FILE_STORAGE_LOCAL_DIR`                       | No      | Local folder (default `.data/file-storage`, git-ignored)                     |
-| `FILE_STORAGE_S3_BUCKET` / `_S3_REGION`        | No      | S3 mode (not usable until the AWS SDK packages are approved)                 |
+| `FILE_STORAGE_S3_BUCKET` / `_S3_REGION`        | No      | S3 mode (used on AWS)                                                        |
 | `FILE_STORAGE_CLOUDFRONT_URL` / `_KEY_PAIR_ID` | No      | S3 mode: CloudFront signed-URL settings                                      |
 | `FILE_STORAGE_CLOUDFRONT_PRIVATE_KEY`          | **Yes** | S3 mode: CloudFront signing key                                              |
 
@@ -850,8 +1010,8 @@ synthetic fixtures automatically. Schema-integrity guards read PostgreSQL's cata
 a foreign key has no index, a tenant table is not protected by forced RLS, or a hot-path index
 changes (see [Database migrations](#database-migrations)).
 
-Later stages add database and service tests for hours, materials, live progress, assessments,
-attempts, eligibility, certificate issuance, PDF and verification, expiry (including the Lambda
+Later stages add database and service tests for materials, automatic completion, live progress,
+trainer assessments, notifications, eligibility, certificate issuance, PDF and verification, expiry (including the Lambda
 handler), revocation, the register and the certificate API - each checking roles, tenant
 isolation and that codes, keys and reasons never leak.
 
@@ -884,7 +1044,8 @@ every pull request:
    (`db:check:migrations`), then a **PostgreSQL 17 service container**: random per-run passwords for the owner and app roles (masked in logs),
    `db:bootstrap` (same script as local), migrations (owner role), `db:check`, all tests as
    `credentialtrack_app`, then build and the `/api/health` + `/api/health/ready` smoke test.
-2. **Infrastructure**: install, type check, `cdk synth` (no AWS credentials; never deploys)
+2. **Infrastructure**: install, type check, infrastructure tests, offline `cdk synth` (no AWS
+   credentials; never deploys)
 3. **Docker**: build the development image
 
 Database tests **cannot silently skip** in CI: `REQUIRE_DATABASE_TESTS=1` makes the test setup
@@ -894,56 +1055,81 @@ was skipped or any `tests/db/*.test.ts` file ran no tests. CI does not use any l
 
 ## Known limitations and production considerations
 
-- **Tenant tables** (programs, cohorts, enrollments, hour entries, materials, assessments,
-  attempts, certificates) must use the same membership helpers in their RLS policies (so suspension is enforced)
-  and must **not** include a Platform Admin exception - admins have no access to training or
-  compliance data. New tables must be locked down in the **same** migration that creates them:
-  the owner role's default privileges give the app role access to every new table.
-- **Platform Admins can still see every organization's name, URL and status, and the members of
-  an organization they open** (that is the admin feature). Each member-list view is audited.
-- **No rate limiting** on organization creation or invitations.
-- **Deleting an organization would delete its audit events** (cascade). There is no delete
-  feature in the app; use soft deletion before adding one.
-- **Granting/revoking Platform Admin is not in the audit log** (the log is per organization);
-  the CLI prints what it changed.
-- **Production database:** use a managed PostgreSQL with the same three roles, keep the owner
-  and administrator credentials out of the application (e.g. AWS Secrets Manager), and protect
-  `.env.db`-equivalents: the owner role can switch to the RLS helper role.
-- Organization URLs are unique, so trying a taken slug reveals that it exists.
-- **Request limits are in memory, per process** (public verification, certificate downloads,
-  uploads): with several app instances each has its own limit, and limits reset on restart.
-- **Certificates:** PDFs print Western European characters only (others become "?"); the
-  expiry job is not scheduled (screens still calculate the state live); no email
-  notifications; issuing has no API endpoint; register paging uses offsets (fine up to 100,000
-  rows deep).
-- **File storage in AWS is not wired yet** (S3 bucket, CloudFront signing, Lambda triggers -
-  Stage 9.8), so the CDK app stack runs without materials or certificate PDFs.
-- **Manual browser checks** for Stages 11.6–11.10 have not been performed.
+**Not production-ready.** Nothing below is hidden behind the status table at the top.
 
-The full list, with what blocks production, is in
-[docs/application-completion-report.md](docs/application-completion-report.md).
+Unfinished work:
+
+- **Not deployed:** Stage 13 integrations (API Gateway, DynamoDB, KMS), the reminder and
+  certificate-expiry schedules, the AI assistant, and n8n automation. The AWS database is at
+  migration 0047, and migrations 0048–0061 are not applied there.
+- **No real AI answers yet.** Bedrock model access has not been requested, and a person has
+  not reviewed real answers, so the assistant stays off.
+- **No real e-mail.** n8n uses a fake sender. SES production access and n8n hosting on AWS are
+  not started, and all 10 workflows are inactive.
+- **Stage 16 is not started:** content security policy, CloudWatch alarms and a cost alarm,
+  Datadog/Sentry, a CloudTrail trail, multi-factor sign-in for administrators, incident and
+  restore runbooks, and a full security review.
+- **Database protection and ECR rollback rules** are pushed as code but not yet deployed. Dev
+  backups are kept for 1 day; the change to 7 days is a separate step.
+
+Known weaknesses:
+
+- **Dependencies.** `convex` pulls in a `ws` version with a high advisory. Release images
+  still contain base-image findings with no available fix, and these are recorded in the scan
+  reports.
+- **Request limits are in memory, per process** (public verification, downloads, uploads).
+  With several app instances each has its own limit, and limits reset on restart.
+- **Certificates:** PDFs print Western European characters only (others become "?"), and
+  issuing has no API endpoint.
+- **Platform Admins** can see every organization's name, URL and status, and the members of an
+  organization they open. Each member-list view is audited. Granting or revoking Platform Admin
+  is not in the audit log, because the log is per organization.
+- **No rate limiting** on organization creation or invitations. Organization URLs are unique,
+  so trying a taken slug reveals that it exists.
+- **Deleting an organization would delete its audit events** (cascade). There is no delete
+  feature; add soft deletion before building one.
+- **Manual browser checks** are recorded per stage in [docs/](docs/), but a full end-to-end
+  manual pass on AWS has not been done.
+
+Rules for new tenant tables: use the same membership helpers in their RLS policies, so
+suspension is enforced. Lock them down in the **same** migration that creates them, because
+the owner role's default privileges give the app role access to every new table.
+
+Older deferred-work details are in
+[docs/application-completion-report.md](docs/application-completion-report.md), and the daily
+status is in [docs/progress-report.md](docs/progress-report.md).
 
 ## Deployment (AWS)
 
-Step-by-step guide for deploying by hand: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
-CloudFront (HTTPS) → Application Load Balancer → ECS Fargate (production image, `Dockerfile`
-target `runner`) → RDS PostgreSQL 17 in private subnets with verified TLS. A one-off ECS task
-(target `migrator`, `scripts/db/deploy-migrate.mts`) creates the database roles and applies the
-migrations. Secrets come from Secrets Manager.
+Step-by-step guide: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
 
-The CDK app stack does **not** yet include file storage (S3 + CloudFront signing), the Lambda
-functions, the EventBridge expiry schedule, Convex settings or monitoring; these are deferred
-(Stage 9.8). This README does not claim that any environment is currently deployed.
+CloudFront (HTTPS) → Application Load Balancer → ECS Fargate (production image, `Dockerfile`
+target `runner`) → RDS PostgreSQL 17 in private subnets with verified TLS.
+
+- **Migrations:** a one-off ECS task (target `migrator`, `scripts/db/deploy-migrate.mts`)
+  creates the database roles and applies the migrations in stages.
+- **Secrets** come from Secrets Manager.
+- **Files** live in a private S3 bucket, and the browser reaches them only through signed,
+  short-lived CloudFront links.
+
+The stacks are separate CDK apps:
+
+| Stack                                  | Contents                                                                       | State               |
+| -------------------------------------- | ------------------------------------------------------------------------------ | ------------------- |
+| `CredentialTrack-Auth-<stage>`         | Cognito user pool, Managed Login, app client secret                            | Deployed (dev)      |
+| `CredentialTrack-App-<stage>`          | VPC, RDS, ECR, ECS Fargate, ALB, CloudFront, S3 files, export and file Lambdas | Deployed (dev)      |
+| `CredentialTrack-Integrations-<stage>` | API Gateway, authorizer, DynamoDB, KMS, webhook and processor Lambdas          | Code and tests only |
+| `CredentialTrack-Reminders-<stage>`    | Reminder Lambda and schedule                                                   | Code and tests only |
 
 ## Cost and cleanup (dev)
 
-- Auth stack only: about **US$0.40/month** (one Secrets Manager secret); Cognito is free up to
+- **Auth stack:** about **US$0.40/month** (one Secrets Manager secret). Cognito is free up to
   10,000 monthly active users.
-- App hosting stack (`CredentialTrack-App-dev`): about **US$75–80/month** while it exists.
+- **App stack:** about **US$75–80/month** while it exists. The Integrations stack
+  is estimated at about US$12/month more while idle.
 
-Remove the app hosting (deletes the AWS database) and then everything else:
-
-```bash
-cd infra && npx cdk destroy CredentialTrack-App-dev --profile credentialtrack
-cd infra && npx cdk destroy --all --profile credentialtrack
-```
+Use `cdk destroy` with care. Once the database protection in `c40f04a` is deployed, the dev
+and prod databases have deletion protection, and deleting the stack leaves a final snapshot.
+Several keys, secrets and log groups are kept on purpose.
+[docs/integration-runbook.md](docs/integration-runbook.md) explains how to recover or fully
+remove them.
