@@ -239,9 +239,11 @@ export class AppStack extends Stack {
     );
 
     // ------------------------------------------------------------------ Database
-    // dev and prod (RETAINED_STAGES; dev holds the production data): seven days of automated
-    // backups, deletion protection, a final snapshot when the stack deletes the instance, and the
-    // automated backups kept after the instance is gone. Other stages are throwaway.
+    // dev and prod (RETAINED_STAGES; dev holds the production data): deletion protection, a final
+    // snapshot when the stack deletes the instance, and the automated backups kept after the
+    // instance is gone. Other stages are throwaway.
+    // Backup retention stays as before (prod 7 days, others 1 day): CloudFormation rates a
+    // BackupRetentionPeriod change as a conditional replacement, so it is a separate, later step.
     const protectDatabase = RETAINED_STAGES.includes(stage);
     const database = new rds.DatabaseInstance(this, "Database", {
       engine: rds.DatabaseInstanceEngine.postgres({ version: rds.PostgresEngineVersion.VER_17 }),
@@ -258,7 +260,7 @@ export class AppStack extends Stack {
       multiAz: false,
       publiclyAccessible: false,
       parameters: { "rds.force_ssl": "1" }, // TLS required for every connection
-      backupRetention: Duration.days(protectDatabase ? 7 : 1),
+      backupRetention: Duration.days(isProd ? 7 : 1),
       deleteAutomatedBackups: !protectDatabase,
       deletionProtection: protectDatabase,
       removalPolicy: protectDatabase ? RemovalPolicy.SNAPSHOT : RemovalPolicy.DESTROY,

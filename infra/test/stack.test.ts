@@ -1481,17 +1481,18 @@ describe("database protection (C1b: dev holds the production data)", () => {
   });
   const db = (t: Template) => one(t, "AWS::RDS::DBInstance", "Database");
 
-  for (const [name, t] of [
-    ["dev", () => dev],
-    ["prod", () => prod],
+  for (const [name, t, retention] of [
+    ["dev", () => dev, 1],
+    ["prod", () => prod, 7],
   ] as const) {
-    it(`${name}: seven days of backups, deletion protection, snapshot on delete, backups kept`, () => {
+    it(`${name}: deletion protection, snapshot on delete, backups kept; retention unchanged (${retention} d)`, () => {
       const r = db(t());
-      assert.equal(r.Properties.BackupRetentionPeriod, 7);
       assert.equal(r.Properties.DeletionProtection, true);
       assert.equal(r.Properties.DeleteAutomatedBackups, false);
       assert.equal(r.DeletionPolicy, "Snapshot");
       assert.equal(r.UpdateReplacePolicy, "Snapshot");
+      // Not part of this change: CloudFormation rates a retention change a conditional replacement.
+      assert.equal(r.Properties.BackupRetentionPeriod, retention);
     });
   }
 
@@ -1501,17 +1502,28 @@ describe("database protection (C1b: dev holds the production data)", () => {
     assert.equal(r.Properties.DeletionProtection, false);
     assert.equal(r.Properties.DeleteAutomatedBackups, true);
     assert.equal(r.DeletionPolicy, "Delete");
+    assert.equal(r.UpdateReplacePolicy, "Delete");
   });
 
-  it("only the protection settings differ from the throwaway stage's database", () => {
-    const strip = (r: Json) => {
-      const p = { ...r.Properties };
-      for (const k of ["BackupRetentionPeriod", "DeletionProtection", "DeleteAutomatedBackups"])
-        delete p[k];
-      // The master secret's logical id embeds the stack name (and a hash of it).
-      return JSON.stringify(p).replace(/"Ref":"[A-Za-z]+DatabaseSecret[0-9A-Fa-f]+"/g, '"Ref":"S"');
-    };
-    assert.equal(strip(db(dev)), strip(db(throwaway)));
+  it("dev differs from a throwaway stage only in the three protections", () => {
+    // The master secret's logical id embeds the stack name (and a hash of it).
+    const norm = (v: unknown) =>
+      JSON.stringify(v).replace(/"Ref":"[A-Za-z]+DatabaseSecret[0-9A-Fa-f]+"/g, '"Ref":"S"');
+    const a = db(dev);
+    const b = db(throwaway);
+    const differing = [...new Set([...Object.keys(a.Properties), ...Object.keys(b.Properties)])]
+      .filter((k) => norm(a.Properties[k]) !== norm(b.Properties[k]))
+      .sort();
+    assert.deepEqual(differing, ["DeleteAutomatedBackups", "DeletionProtection"]);
+    const attrs = (r: Json) =>
+      Object.keys(r)
+        .filter((k) => k !== "Properties")
+        .sort();
+    assert.deepEqual(attrs(a), attrs(b));
+    for (const k of attrs(a)) {
+      if (k === "DeletionPolicy" || k === "UpdateReplacePolicy") continue;
+      assert.equal(norm(a[k]), norm(b[k]), k);
+    }
   });
 });
 
