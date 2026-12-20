@@ -13,6 +13,8 @@ import {
   AppStack,
   checkIntegrationsKmsKeyArn,
   resolveMigrateImageTag,
+  ROLLBACK_IMAGE_TAGS,
+  ROLLBACK_KEEP_COUNT,
   type AppStackProps,
 } from "../lib/app-stack";
 import { AuthStack } from "../lib/auth-stack";
@@ -1510,5 +1512,139 @@ describe("database protection (C1b: dev holds the production data)", () => {
       return JSON.stringify(p).replace(/"Ref":"[A-Za-z]+DatabaseSecret[0-9A-Fa-f]+"/g, '"Ref":"S"');
     };
     assert.equal(strip(db(dev)), strip(db(throwaway)));
+  });
+});
+
+describe("ECR lifecycle policy (C1c: rollback images app-v8 and migrate-v8)", () => {
+  interface Rule {
+    rulePriority: number;
+    description?: string;
+    selection: {
+      tagStatus: "tagged" | "untagged" | "any";
+      tagPatternList?: string[];
+      countType: string;
+      countNumber: number;
+    };
+    action: { type: string };
+  }
+  interface Image {
+    tags: string[];
+    pushed: number;
+  }
+  const policy = (t: Template): { rules: Rule[] } =>
+    JSON.parse(
+      one(t, "AWS::ECR::Repository", "Repository").Properties.LifecyclePolicy.LifecyclePolicyText,
+    );
+
+  /**
+   * A small model of ECR's documented evaluation: rules run from the lowest rulePriority; a
+   * "tagged" rule selects only images carrying EVERY tag of its tagPatternList (exact tags here:
+   * the policy uses no wildcards); an image selected by a rule is never considered by a
+   * lower-priority rule; imageCountMoreThan keeps the newest countNumber of its selection.
+   */
+  function expired(rules: Rule[], images: Image[]): string[] {
+    const claimed = new Set<Image>();
+    const gone: string[] = [];
+    for (const r of [...rules].sort((a, b) => a.rulePriority - b.rulePriority)) {
+      const sel = r.selection;
+      assert.equal(sel.countType, "imageCountMoreThan");
+      assert.equal(r.action.type, "expire");
+      const selected = images.filter((img) => {
+        if (claimed.has(img)) return false;
+        if (sel.tagStatus === "untagged") return img.tags.length === 0;
+        if (sel.tagStatus === "tagged") {
+          return (
+            img.tags.length > 0 && (sel.tagPatternList ?? []).every((p) => img.tags.includes(p))
+          );
+        }
+        return true;
+      });
+      for (const img of selected) claimed.add(img);
+      const newestFirst = [...selected].sort((a, b) => b.pushed - a.pushed);
+      for (const img of newestFirst.slice(sel.countNumber)) gone.push(img.tags.join(",") || "-");
+    }
+    return gone;
+  }
+
+  for (const [name, t] of [
+    ["dev", () => dev],
+    ["prod", () => prod],
+  ] as const) {
+    it(`${name}: rules 1-2 keep app-v8 and migrate-v8 (one tag each); rule 3 is the old rule`, () => {
+      const rules = [...policy(t()).rules].sort((a, b) => a.rulePriority - b.rulePriority);
+      assert.equal(rules.length, 3);
+      for (const [i, tag] of ["app-v8", "migrate-v8"].entries()) {
+        assert.deepEqual(rules[i], {
+          rulePriority: i + 1,
+          description: `Keep the rollback image ${tag}`,
+          selection: {
+            tagStatus: "tagged",
+            tagPatternList: [tag],
+            countType: "imageCountMoreThan",
+            countNumber: ROLLBACK_KEEP_COUNT,
+          },
+          action: { type: "expire" },
+        });
+      }
+      // The rest is unchanged: any tag status, more than 10, expire - and it runs last.
+      assert.deepEqual(rules[2], {
+        rulePriority: 3,
+        description: "Keep the last 10 images",
+        selection: { tagStatus: "any", countType: "imageCountMoreThan", countNumber: 10 },
+        action: { type: "expire" },
+      });
+    });
+  }
+
+  it("the protected tags are exactly the two v8 rollback images, kept generously", () => {
+    assert.deepEqual([...ROLLBACK_IMAGE_TAGS], ["app-v8", "migrate-v8"]);
+    assert.ok(ROLLBACK_KEEP_COUNT >= 50);
+  });
+
+  it("pushing v9 and many more images never expires app-v8 or migrate-v8", () => {
+    const images: Image[] = [
+      { tags: ["migrate-v5"], pushed: 1 },
+      { tags: ["migrate-v6"], pushed: 2 },
+      { tags: ["app-v7", "app-v8"], pushed: 3 }, // app-v7 and app-v8 share one image today
+      { tags: ["migrate-v7"], pushed: 4 },
+      { tags: ["migrate-v8"], pushed: 5 },
+      { tags: ["app-v9"], pushed: 6 },
+      { tags: ["migrate-v9"], pushed: 7 },
+      ...Array.from({ length: 30 }, (_, i) => ({ tags: [`app-x${i}`], pushed: 10 + i })),
+      ...Array.from({ length: 5 }, (_, i) => ({ tags: [], pushed: 50 + i })),
+    ];
+    for (const t of [dev, prod]) {
+      const gone = expired(policy(t).rules, images);
+      assert.ok(!gone.some((g) => g.split(",").includes("app-v8")), "app-v8 kept");
+      assert.ok(!gone.some((g) => g.split(",").includes("migrate-v8")), "migrate-v8 kept");
+      // Everything else still follows "keep the newest 10": 42 - 2 protected - 10 = 30 expire.
+      assert.equal(gone.length, images.length - 2 - 10);
+      assert.ok(gone.includes("app-v9") && gone.includes("migrate-v5"));
+    }
+  });
+
+  it("the model is not vacuous: a single two-tag rule, or no rule, WOULD lose them", () => {
+    const old = policy(dev).rules.filter((r) => r.selection.tagStatus === "any");
+    const images: Image[] = [
+      { tags: ["app-v8"], pushed: 1 },
+      { tags: ["migrate-v8"], pushed: 2 },
+      ...Array.from({ length: 12 }, (_, i) => ({ tags: [`app-v9-${i}`], pushed: 10 + i })),
+    ];
+    const lost = (rules: Rule[]) => {
+      const gone = expired(rules, images);
+      return gone.includes("app-v8") && gone.includes("migrate-v8");
+    };
+    assert.ok(lost(old));
+    const combined: Rule = {
+      rulePriority: 1,
+      selection: {
+        tagStatus: "tagged",
+        tagPatternList: ["app-v8", "migrate-v8"],
+        countType: "imageCountMoreThan",
+        countNumber: ROLLBACK_KEEP_COUNT,
+      },
+      action: { type: "expire" },
+    };
+    assert.ok(lost([combined, { ...old[0], rulePriority: 2 }]));
   });
 });

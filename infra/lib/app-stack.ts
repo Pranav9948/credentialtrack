@@ -31,6 +31,14 @@ import {
 } from "./integration-stack";
 import { resolveOriginMigration, type OriginMigration } from "./origin-migration";
 
+/**
+ * Image tags the ECR lifecycle policy must never expire: the known-good images to roll back to
+ * while v9 (Stage 13) is pushed and deployed. Exact tags, no wildcards.
+ */
+export const ROLLBACK_IMAGE_TAGS: readonly string[] = ["app-v8", "migrate-v8"];
+/** A tag names at most one image at a time, so a rule keeping 100 never expires its image. */
+export const ROLLBACK_KEEP_COUNT = 100;
+
 export interface AppStackProps extends StackProps {
   stage: string;
   auth: AuthStack;
@@ -260,7 +268,24 @@ export class AppStack extends Stack {
     const repository = new ecr.Repository(this, "Repository", {
       repositoryName: `credentialtrack-${stage}`,
       imageScanOnPush: true,
-      lifecycleRules: [{ maxImageCount: 10, description: "Keep the last 10 images" }],
+      // The first rules claim the rollback images: an image matched by a higher-priority rule is
+      // never expired by a lower-priority one, and each keeps up to ROLLBACK_KEEP_COUNT. One rule
+      // per tag, because ECR selects only images carrying EVERY tag of a tagPatternList. The last
+      // rule is the old "Keep the last 10 images" for everything else.
+      lifecycleRules: [
+        ...ROLLBACK_IMAGE_TAGS.map((tag, i) => ({
+          rulePriority: i + 1,
+          description: `Keep the rollback image ${tag}`,
+          tagStatus: ecr.TagStatus.TAGGED,
+          tagPatternList: [tag],
+          maxImageCount: ROLLBACK_KEEP_COUNT,
+        })),
+        {
+          rulePriority: ROLLBACK_IMAGE_TAGS.length + 1,
+          maxImageCount: 10,
+          description: "Keep the last 10 images",
+        },
+      ],
       removalPolicy,
       emptyOnDelete: !isProd,
     });
