@@ -60,6 +60,11 @@ const auth = new AuthStack(app, `CredentialTrack-Auth-${stage}`, {
 //   -c imageTag=v1      run app-v1 / migrate-v1 from ECR (without it: 0 containers)
 //   -c desiredCount=1   number of web containers (default 1)
 //   -c originStep=1     private load balancer migration step (default 1)
+//   -c migrateImageTag=v9          migrate-v9 for the migration task only (default: imageTag)
+//   -c integrationsKmsKeyArn=arn:… Stage 13: the integrations stack's KmsKeyArn output. Gives the
+//                                  web container its INTEGRATIONS_* settings and the migration task
+//                                  the four database passwords (default: none, template unchanged)
+const integrationsKmsKeyArn: unknown = app.node.tryGetContext("integrationsKmsKeyArn");
 const appStack = new AppStack(app, `CredentialTrack-App-${stage}`, {
   env,
   description: `CredentialTrack application hosting (ECS Fargate, RDS, CloudFront) - ${stage}`,
@@ -70,6 +75,11 @@ const appStack = new AppStack(app, `CredentialTrack-App-${stage}`, {
   filesPublicKeyPem,
   lambdaCode,
   originMigration,
+  migrateImageTag: app.node.tryGetContext("migrateImageTag"),
+  integrations:
+    integrationsKmsKeyArn === undefined
+      ? undefined
+      : { kmsKeyArn: integrationsKmsKeyArn as string },
 });
 if (originStepContext === undefined) {
   Annotations.of(appStack).addWarningV2(

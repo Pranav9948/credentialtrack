@@ -5,6 +5,7 @@ import {
   Fn,
   RemovalPolicy,
   Stack,
+  Token,
   type StackProps,
 } from "aws-cdk-lib";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
@@ -23,6 +24,7 @@ import { ExportWorker } from "./export-worker";
 import { FileProcessor } from "./file-processor";
 import { FileStorage } from "./file-storage";
 import type { LambdaCodeMode } from "./lambda-code";
+import { databasePasswordSecretName, type DatabasePasswordRole } from "./integration-stack";
 import { resolveOriginMigration, type OriginMigration } from "./origin-migration";
 
 export interface AppStackProps extends StackProps {
@@ -41,6 +43,60 @@ export interface AppStackProps extends StackProps {
    * -c vpcOriginSgId). Default: step 1.
    */
   originMigration?: OriginMigration;
+  /**
+   * Image tag of the migration task only (-c migrateImageTag), e.g. "v9" while the web service
+   * still runs "v8": the new migrations run BEFORE the new web image starts. Default: imageTag.
+   */
+  migrateImageTag?: string;
+  /**
+   * Stage 13: the integrations stack (bin/integrations.ts) is deployed. Without it, this template
+   * is unchanged. With it: the web container gets the INTEGRATIONS_* settings, and the migration
+   * task gets the four database passwords that stack created (scripts/db/bootstrap.mts gives the
+   * roles their logins).
+   */
+  integrations?: AppIntegrations;
+}
+
+export interface AppIntegrations {
+  /** The integrations stack's KmsKeyArn output (-c integrationsKmsKeyArn): a key ARN, no alias. */
+  kmsKeyArn: string;
+}
+
+/** Same rule as src/server/integrations/config.ts: a key ARN (not an alias) and its region. */
+const KMS_KEY_ARN = /^arn:aws:kms:([a-z0-9-]+):([0-9]{12}):key\/[A-Za-z0-9-]{1,128}$/;
+/** An ECR tag as used here (app-<tag>, migrate-<tag>). */
+const IMAGE_TAG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
+/** Migration task variable -> the integrations stack's password (fixed names, retained in dev/prod). */
+const MIGRATION_PASSWORDS: [string, DatabasePasswordRole][] = [
+  ["CT_INTEGRATION_INGEST_DB_PASSWORD", "ingest"],
+  ["CT_INTEGRATION_API_DB_PASSWORD", "api"],
+  ["CT_INTEGRATION_PROCESSOR_DB_PASSWORD", "processor"],
+  ["CT_AUTOMATION_DB_PASSWORD", "automation"],
+];
+
+/** -c migrateImageTag: undefined (= imageTag) or a tag; only together with -c imageTag. */
+export function resolveMigrateImageTag(imageTag?: string, migrateImageTag?: unknown): string {
+  if (migrateImageTag === undefined) return imageTag ?? "none";
+  if (typeof migrateImageTag !== "string" || !IMAGE_TAG.test(migrateImageTag)) {
+    throw new Error(
+      `migrateImageTag must be an image tag like v9 (got: ${JSON.stringify(migrateImageTag)})`,
+    );
+  }
+  if (!imageTag) throw new Error("migrateImageTag needs -c imageTag as well");
+  return migrateImageTag;
+}
+
+/** Checks -c integrationsKmsKeyArn against the stack's region (and account, when known). */
+export function checkIntegrationsKmsKeyArn(arn: unknown, region: string, account?: string): string {
+  const match = typeof arn === "string" ? KMS_KEY_ARN.exec(arn) : null;
+  if (!match) {
+    throw new Error("integrationsKmsKeyArn must be a KMS key ARN (not an alias)");
+  }
+  if (match[1] !== region) throw new Error(`integrationsKmsKeyArn must be in ${region}`);
+  if (account !== undefined && match[2] !== account) {
+    throw new Error("integrationsKmsKeyArn must be in this stack's AWS account");
+  }
+  return arn as string;
 }
 
 const DB_NAME = "credentialtrack";
@@ -80,6 +136,14 @@ export class AppStack extends Stack {
     const { stage, auth } = props;
     const isProd = stage === "prod";
     const imageTag = props.imageTag ?? "none";
+    const migrateImageTag = resolveMigrateImageTag(props.imageTag, props.migrateImageTag);
+    const integrations = props.integrations && {
+      kmsKeyArn: checkIntegrationsKmsKeyArn(
+        props.integrations.kmsKeyArn,
+        this.region,
+        Token.isUnresolved(this.account) ? undefined : this.account,
+      ),
+    };
     const desiredCount = props.imageTag ? props.desiredCount : 0;
     const removalPolicy = isProd ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
     // Validated again here, so a stack built directly (tests) obeys the same rules as bin/.
@@ -340,6 +404,16 @@ export class AppStack extends Stack {
         FILE_STORAGE_S3_REGION: this.region,
         FILE_STORAGE_CLOUDFRONT_URL: storage.filesUrl,
         FILE_STORAGE_CLOUDFRONT_KEY_PAIR_ID: storage.publicKey.publicKeyId,
+        // Stage 13 (src/server/integrations/config.ts). The user pool id is the last part of the
+        // issuer URL that already comes from the Auth stack: no new cross-stack export. The
+        // resource server keeps its default (credentialtrack-api). The web role's KMS and Cognito
+        // rights come from the integrations stack (WebTaskPolicy).
+        ...(integrations && {
+          INTEGRATIONS_DRIVER: "aws",
+          INTEGRATIONS_AWS_REGION: this.region,
+          INTEGRATIONS_KMS_KEY_ARN: integrations.kmsKeyArn,
+          INTEGRATIONS_COGNITO_USER_POOL_ID: Fn.select(3, Fn.split("/", auth.issuerUrl)),
+        }),
       },
       secrets: {
         PGPASSWORD: ecs.Secret.fromSecretsManager(appPassword),
@@ -432,7 +506,7 @@ export class AppStack extends Stack {
       },
     });
     migrateTask.addContainer("migrate", {
-      image: ecs.ContainerImage.fromEcrRepository(repository, `migrate-${imageTag}`),
+      image: ecs.ContainerImage.fromEcrRepository(repository, `migrate-${migrateImageTag}`),
       logging: ecs.LogDrivers.awsLogs({ streamPrefix: "migrate", logGroup }),
       environment: {
         DB_HOST: database.dbInstanceEndpointAddress,
@@ -446,6 +520,21 @@ export class AppStack extends Stack {
         DB_MASTER_PASSWORD: ecs.Secret.fromSecretsManager(database.secret!, "password"),
         CT_OWNER_DB_PASSWORD: ecs.Secret.fromSecretsManager(ownerPassword),
         CT_APP_DB_PASSWORD: ecs.Secret.fromSecretsManager(appPassword),
+        // Stage 13/15: the integrations stack's passwords, by their fixed names. ECS reads them
+        // when the task starts; a missing secret stops the task before it connects anywhere.
+        ...(integrations &&
+          Object.fromEntries(
+            MIGRATION_PASSWORDS.map(([variable, role]) => [
+              variable,
+              ecs.Secret.fromSecretsManager(
+                secretsmanager.Secret.fromSecretNameV2(
+                  this,
+                  `MigrationPassword-${role}`,
+                  databasePasswordSecretName(stage, role),
+                ),
+              ),
+            ]),
+          )),
       },
     });
 

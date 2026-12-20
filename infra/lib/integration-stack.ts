@@ -109,6 +109,30 @@ const OUTGOING_SECRET_CONTEXT = {
   "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": OUTGOING_CONTEXT_KEYS },
 };
 
+/**
+ * Stages whose signing key, database passwords, log groups and Cognito resource server outlive the
+ * stack (DeletionPolicy and UpdateReplacePolicy Retain). "dev" is the live environment with the
+ * production database (decided 2026-12-20). After a deletion, a new deployment must import them
+ * (`cdk import`, docs/integration-runbook.md Section 9): the passwords, log groups and resource
+ * server have fixed names, and the sealed signing secrets need the SAME key. The automation app
+ * client is not retained. Other stages delete everything.
+ */
+export const RETAINED_STAGES: readonly string[] = ["dev", "prod"];
+
+/** The four database roles whose passwords this stack creates (scripts/db/bootstrap.mts). */
+export const DATABASE_PASSWORD_ROLES = ["ingest", "api", "processor", "automation"] as const;
+export type DatabasePasswordRole = (typeof DATABASE_PASSWORD_ROLES)[number];
+
+/**
+ * The fixed Secrets Manager name of a role's password. The App stack's migration task reads the
+ * same names (CT_INTEGRATION_*_DB_PASSWORD, CT_AUTOMATION_DB_PASSWORD), so they are defined once.
+ */
+export function databasePasswordSecretName(stage: string, role: DatabasePasswordRole): string {
+  return role === "automation"
+    ? `credentialtrack/${stage}/db-automation`
+    : `credentialtrack/${stage}/db-integration-${role}`;
+}
+
 export interface IntegrationStackProps extends StackProps {
   stage: string;
   settings: IntegrationSettings;
@@ -131,7 +155,11 @@ export class IntegrationStack extends Stack {
   constructor(scope: Construct, id: string, props: IntegrationStackProps) {
     super(scope, id, props);
     const { stage, settings, lambdaCode } = props;
-    const removalPolicy = stage === "prod" ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
+    // Key, passwords, logs and the resource server only. The edge table (rate counters and recent
+    // ids) and the automation app client are always deleted.
+    const removalPolicy = RETAINED_STAGES.includes(stage)
+      ? RemovalPolicy.RETAIN
+      : RemovalPolicy.DESTROY;
 
     // ------------------------------------------------------------- network
     const vpc = ec2.Vpc.fromVpcAttributes(this, "Vpc", {
@@ -248,16 +276,13 @@ export class IntegrationStack extends Stack {
       LOG_FORMAT: "json",
     };
     /** The database settings of one role, and the right to read exactly its password. */
-    const databaseAccess = (role: "ingest" | "api" | "processor" | "automation") => {
+    const databaseAccess = (role: DatabasePasswordRole) => {
       const user =
         role === "automation"
           ? "credentialtrack_automation"
           : `credentialtrack_integration_${role}`;
       const password = new secretsmanager.Secret(this, `${role}DbPassword`, {
-        secretName:
-          role === "automation"
-            ? `credentialtrack/${stage}/db-automation`
-            : `credentialtrack/${stage}/db-integration-${role}`,
+        secretName: databasePasswordSecretName(stage, role),
         description: `Password of ${user}`,
         generateSecretString: { passwordLength: 32, excludePunctuation: true },
         removalPolicy,
@@ -385,6 +410,9 @@ export class IntegrationStack extends Stack {
           new cognito.ResourceServerScope({ scopeName, scopeDescription }),
       ),
     });
+    // The app clients that the web app creates for integrations use these scopes: in the retained
+    // stages, deleting the stack must not take them away (docs/integration-runbook.md, Section 9).
+    resourceServer.applyRemovalPolicy(removalPolicy);
     // Stage 15.4: the ONE platform automation client (n8n). Client credentials only, the two
     // automation scopes only, same token lifetime as integration clients. Its secret is read once
     // at deployment time into n8n's own secret (Stage 15.12); it is never an output.
@@ -545,7 +573,9 @@ export class IntegrationStack extends Stack {
 
     // ------------------------------------------------------------ web container
     // The pages under Settings > Integrations: create signing secrets (never read them back), and
-    // manage the app clients of this user pool.
+    // manage the app clients of this user pool. Inbound and outgoing (Stage 15.4) secrets are
+    // sealed under different contexts: one statement each, because the conditions inside one
+    // statement must ALL match. Still GenerateDataKey only, on this key only.
     new iam.CfnPolicy(this, "WebTaskPolicy", {
       policyName: `credentialtrack-${stage}-integrations`,
       roles: [settings.webTaskRoleName],
@@ -556,6 +586,12 @@ export class IntegrationStack extends Stack {
             actions: ["kms:GenerateDataKey"],
             resources: [key.keyArn],
             conditions: SIGNING_SECRET_CONTEXT,
+          }),
+          new iam.PolicyStatement({
+            sid: "SealOutgoingSigningSecrets",
+            actions: ["kms:GenerateDataKey"],
+            resources: [key.keyArn],
+            conditions: OUTGOING_SECRET_CONTEXT,
           }),
           new iam.PolicyStatement({
             sid: "ManageApiClients",

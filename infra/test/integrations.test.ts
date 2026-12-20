@@ -17,7 +17,10 @@ import {
   AUTOMATION_SCOPES,
   AUTOMATION_THROTTLE,
   CONCURRENCY,
+  DATABASE_PASSWORD_ROLES,
+  databasePasswordSecretName,
   IntegrationStack,
+  RETAINED_STAGES,
   WEBHOOK_ROUTE_KEY,
 } from "../lib/integration-stack";
 
@@ -352,6 +355,53 @@ describe("rights", () => {
       assert.ok(Object.values(c.Null).every((v) => v === "false"));
     }
   });
+  it("the web container also seals OUTGOING webhook secrets: GenerateDataKey only, the full outgoing context", () => {
+    const web = one("AWS::IAM::Policy", "WebTaskPolicy")[1];
+    const all = web.PolicyDocument.Statement as Json[];
+    // Exactly three statements: seal inbound, seal outgoing, manage app clients.
+    assert.deepEqual(all.map((s) => s.Sid).sort(), [
+      "ManageApiClients",
+      "SealOutgoingSigningSecrets",
+      "SealSigningSecrets",
+    ]);
+    // The web container never decrypts, and every KMS right is GenerateDataKey on the one key.
+    const [keyId] = one("AWS::KMS::Key");
+    for (const s of all) {
+      for (const action of list<string>(s.Action)) {
+        assert.ok(!/^kms:/.test(action) || action === "kms:GenerateDataKey", action);
+      }
+      if (list<string>(s.Action).some((a) => a.startsWith("kms:"))) {
+        assert.deepEqual(s.Resource, { "Fn::GetAtt": [keyId, "Arn"] }, s.Sid);
+      }
+    }
+    const seal = all.find((s) => s.Sid === "SealOutgoingSigningSecrets")!;
+    assert.equal(seal.Action, "kms:GenerateDataKey");
+    // Same five keys as the application code (src/server/integrations/kms.ts), and no other.
+    const inCode = repoFile("src/server/integrations/kms.ts").match(
+      /OUTGOING_CONTEXT_KEYS = \[([\s\S]*?)\] as const/,
+    )![1];
+    const names = [...inCode.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+    const c = seal.Condition;
+    assert.deepEqual(c["ForAllValues:StringEquals"]["kms:EncryptionContextKeys"].sort(), names);
+    assert.deepEqual(c.StringEquals, {
+      "kms:EncryptionContext:app": "credentialtrack",
+      "kms:EncryptionContext:purpose": "outgoing-webhook-signing-secret",
+    });
+    const present = [...Object.keys(c.StringEquals), ...Object.keys(c.Null)]
+      .map((k) => k.replace("kms:EncryptionContext:", ""))
+      .sort();
+    assert.deepEqual(present, names);
+    assert.ok(Object.values(c.Null).every((v) => v === "false"));
+    // The SAME condition the Automation Lambda decrypts under: what the web seals, it can open.
+    const open = statements("Automation").find((s) => s.Sid === "DecryptOutgoingSecrets")!;
+    assert.deepEqual(seal.Condition, open.Condition);
+    // The inbound statement keeps the inbound purpose (the two are never mixed).
+    const inbound = all.find((s) => s.Sid === "SealSigningSecrets")!;
+    assert.equal(
+      inbound.Condition.StringEquals["kms:EncryptionContext:purpose"],
+      "webhook-signing-secret",
+    );
+  });
   it("the web container manages app clients of this user pool only, and cannot list them", () => {
     const s = one("AWS::IAM::Policy", "WebTaskPolicy")[1].PolicyDocument.Statement.find(
       (x: Json) => x.Sid === "ManageApiClients",
@@ -507,10 +557,110 @@ describe("what a template must not contain", () => {
       }
     }
   });
-  it("production keeps its key, passwords and logs when the stack is deleted", () => {
-    const prod = synth("prod");
-    for (const type of ["AWS::KMS::Key", "AWS::SecretsManager::Secret", "AWS::Logs::LogGroup"]) {
-      for (const [id, r] of ofType(type, prod)) assert.equal(r.DeletionPolicy, "Retain", id);
+  const KEPT = {
+    "AWS::KMS::Key": 1,
+    "AWS::SecretsManager::Secret": 4,
+    "AWS::Logs::LogGroup": 6,
+    "AWS::Cognito::UserPoolResourceServer": 1,
+  };
+  it("dev (the live environment) and prod keep the key, passwords, logs and resource server", () => {
+    assert.deepEqual([...RETAINED_STAGES].sort(), ["dev", "prod"]);
+    for (const stage of RETAINED_STAGES) {
+      const t = stage === "dev" ? dev : synth(stage);
+      for (const [type, count] of Object.entries(KEPT)) {
+        const found = ofType(type, t);
+        assert.equal(found.length, count, `${stage} ${type}`);
+        for (const [id, r] of found) {
+          assert.equal(r.DeletionPolicy, "Retain", `${stage} ${id}`);
+          assert.equal(r.UpdateReplacePolicy, "Retain", `${stage} ${id}`);
+        }
+      }
+      // Retained, never scheduled for deletion; it keeps rotating.
+      assert.equal(one("AWS::KMS::Key", "", t)[1].EnableKeyRotation, true);
+      // The log groups keep their 30 days.
+      for (const [id, r] of ofType("AWS::Logs::LogGroup", t)) {
+        assert.equal(r.Properties.RetentionInDays, 30, id);
+      }
+      // The resource server keeps its name and all eight scopes (6 API + 2 automation).
+      const server = one("AWS::Cognito::UserPoolResourceServer", "", t)[1];
+      assert.equal(server.Identifier, "credentialtrack-api");
+      assert.deepEqual(server.Scopes.map((s: Json) => s.ScopeName).sort(), [
+        "automation.jobs",
+        "automation.webhooks",
+        "certificates.read",
+        "enrollments.read",
+        "enrollments.write",
+        "events.read",
+        "events.replay",
+        "members.read",
+      ]);
+      // The edge table only holds counters and recent ids: always deleted with the stack.
+      const [, table] = ofType("AWS::DynamoDB::Table", t)[0];
+      assert.equal(table.DeletionPolicy, "Delete", stage);
+      // The automation app client is NOT retained (recreated: runbook Section 10).
+      const [, client] = ofType("AWS::Cognito::UserPoolClient", t)[0];
+      assert.equal(client.DeletionPolicy, undefined, stage);
+    }
+  });
+  // The import after a deletion maps THESE logical ids (docs/integration-runbook.md Section 9; the
+  // 2026-12-20 recovery rehearsal imported exactly these 12). Renaming a construct changes its id
+  // and silently breaks the recovery: change this list only together with the runbook.
+  const RETAINED_LOGICAL_IDS = [
+    "AccessLogs8B620ECA",
+    "ApiLogs3D05D88B",
+    "AuthorizerLogsBA5DABC9",
+    "AutomationLogsA36F3564",
+    "ProcessorLogs811939FE",
+    "ResourceServerF27E5189",
+    "SigningSecretsKey364FEA75",
+    "WebhookLogs0B55926B",
+    "apiDbPassword8A3275B5",
+    "automationDbPassword5B2018CB",
+    "ingestDbPassword67EFA48A",
+    "processorDbPassword99554B28",
+  ];
+  it("the 12 retained resources keep the logical ids the recovery import maps", () => {
+    for (const stage of RETAINED_STAGES) {
+      const t = stage === "dev" ? dev : synth(stage);
+      const retained = Object.entries(t.Resources as Json)
+        .filter(([, r]) => (r as Json).DeletionPolicy === "Retain")
+        .map(([id]) => id)
+        .sort();
+      assert.deepEqual(retained, RETAINED_LOGICAL_IDS, stage);
+    }
+    // ...and the same ids exist (deleted with the stack) in every other stage.
+    const other = synth("test");
+    for (const id of RETAINED_LOGICAL_IDS) assert.ok(other.Resources[id], id);
+    // The import identifies them by these fixed names (the key by its id, the server by pool + name).
+    const props = (id: string) => (dev.Resources[id] as Json).Properties;
+    assert.equal(props("ResourceServerF27E5189").Identifier, "credentialtrack-api");
+    for (const role of ["ingest", "api", "processor"]) {
+      const id = RETAINED_LOGICAL_IDS.find((x) => x.startsWith(`${role}DbPassword`))!;
+      assert.equal(props(id).Name, `credentialtrack/dev/db-integration-${role}`);
+    }
+    assert.equal(props("automationDbPassword5B2018CB").Name, "credentialtrack/dev/db-automation");
+    const logNames = RETAINED_LOGICAL_IDS.filter((id) => /Logs[0-9A-F]{8}$/.test(id)).map(
+      (id) => props(id).LogGroupName,
+    );
+    assert.deepEqual(logNames.sort(), [
+      "/credentialtrack/dev/automation-api",
+      "/credentialtrack/dev/event-processor",
+      "/credentialtrack/dev/external-api",
+      "/credentialtrack/dev/integration-authorizer",
+      "/credentialtrack/dev/integrations-access",
+      "/credentialtrack/dev/webhook-ingest",
+    ]);
+  });
+  it("databasePasswordSecretName gives the names the stack creates (the App stack reads the same)", () => {
+    for (const role of DATABASE_PASSWORD_ROLES) {
+      const [, secret] = one("AWS::SecretsManager::Secret", `${role}DbPassword`);
+      assert.equal(secret.Name, databasePasswordSecretName("dev", role), role);
+    }
+  });
+  it("other stages delete everything with the stack", () => {
+    const other = synth("test");
+    for (const type of Object.keys(KEPT)) {
+      for (const [id, r] of ofType(type, other)) assert.equal(r.DeletionPolicy, "Delete", id);
     }
   });
 });

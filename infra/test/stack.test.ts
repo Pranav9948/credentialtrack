@@ -6,11 +6,17 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
-import { AppStack } from "../lib/app-stack";
+import {
+  AppStack,
+  checkIntegrationsKmsKeyArn,
+  resolveMigrateImageTag,
+  type AppStackProps,
+} from "../lib/app-stack";
 import { AuthStack } from "../lib/auth-stack";
+import { DATABASE_PASSWORD_ROLES, databasePasswordSecretName } from "../lib/integration-stack";
 import { CORP_FUNCTION_CODE } from "../lib/file-storage";
 import { parseFilesPublicKeyPem } from "../lib/files-public-key";
 import {
@@ -1058,5 +1064,237 @@ describe("private load balancer migration (H1)", () => {
     }
     assert.equal(outputs(step1).OriginMigrationStep.Value, "1");
     assert.equal(outputs(step3).OriginMigrationStep.Value, "3");
+  });
+});
+
+// ------------------------------------------------------------------------------------------------
+// Stage 13: integrations wiring (-c integrationsKmsKeyArn) and the migration image (-c migrateImageTag)
+// ------------------------------------------------------------------------------------------------
+describe("Stage 13 integrations wiring and migration image", () => {
+  const KEY_ARN =
+    "arn:aws:kms:ap-southeast-2:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+  /** Auth + App with the given extra props (image v8 and one web container, like the live stack). */
+  function build(extra: Partial<AppStackProps> = {}, account?: string) {
+    const cdkJson = JSON.parse(readFileSync(path.join(__dirname, "..", "cdk.json"), "utf8"));
+    const app = new App({ context: { ...cdkJson.context, stage: "dev" } });
+    const env = { region: "ap-southeast-2", account };
+    const auth = new AuthStack(app, "CredentialTrack-Auth-dev", {
+      env,
+      stage: "dev",
+      appUrl: "http://localhost:3000",
+    });
+    const stack = new AppStack(app, "CredentialTrack-App-dev", {
+      env,
+      stage: "dev",
+      auth,
+      imageTag: "v8",
+      desiredCount: 1,
+      filesPublicKeyPem: PUBLIC_PEM,
+      lambdaCode: "stub",
+      ...extra,
+    });
+    return {
+      app: Template.fromStack(stack).toJSON() as Json,
+      auth: Template.fromStack(auth).toJSON() as Json,
+    };
+  }
+  // Built in a hook, not while the tests are being defined: a build error must FAIL these tests
+  // (an error at definition time makes node:test skip the whole block and still report 0 failures).
+  let base: ReturnType<typeof build>;
+  let wired: ReturnType<typeof build>;
+  before(() => {
+    base = build();
+    wired = build({ integrations: { kmsKeyArn: KEY_ARN } });
+  });
+  const container = (t: Json, prefix: string): Json => {
+    const found = Object.entries(t.Resources as Json).filter(
+      ([id, r]) => id.startsWith(prefix) && (r as Json).Type === "AWS::ECS::TaskDefinition",
+    );
+    assert.equal(found.length, 1, prefix);
+    return (found[0][1] as Json).Properties.ContainerDefinitions[0];
+  };
+  const names = (list: Json[] | undefined) => (list ?? []).map((e) => e.Name as string).sort();
+  /** Ids of resources that differ between two templates (added, removed or changed). */
+  const changed = (a: Json, b: Json) =>
+    [...new Set([...Object.keys(a.Resources), ...Object.keys(b.Resources)])]
+      .filter((id) => JSON.stringify(a.Resources[id]) !== JSON.stringify(b.Resources[id]))
+      .sort();
+
+  it("without the new settings nothing changes: no INTEGRATIONS_*, the same three migration secrets", () => {
+    assert.deepEqual(build({ migrateImageTag: undefined, integrations: undefined }), base);
+    // The default migration image IS the web image: naming it explicitly changes nothing.
+    assert.deepEqual(build({ migrateImageTag: "v8" }), base);
+    const web = container(base.app, "WebTask");
+    assert.ok(!names(web.Environment).some((n) => n.startsWith("INTEGRATIONS_")));
+    assert.deepEqual(names(container(base.app, "MigrateTask").Secrets), [
+      "CT_APP_DB_PASSWORD",
+      "CT_OWNER_DB_PASSWORD",
+      "DB_MASTER_PASSWORD",
+    ]);
+  });
+
+  it("migrateImageTag changes ONLY the migration task's image", () => {
+    const t = build({ migrateImageTag: "v9" });
+    assert.deepEqual(changed(base.app, t.app), [
+      Object.keys(base.app.Resources).find(
+        (id) =>
+          id.startsWith("MigrateTask") &&
+          base.app.Resources[id].Type === "AWS::ECS::TaskDefinition",
+      ),
+    ]);
+    assert.match(JSON.stringify(container(t.app, "MigrateTask").Image), /migrate-v9/);
+    assert.match(JSON.stringify(container(t.app, "WebTask").Image), /app-v8/);
+    assert.deepEqual(t.auth, base.auth);
+  });
+
+  it("migrateImageTag must be a tag, and only together with imageTag", () => {
+    assert.equal(resolveMigrateImageTag("v8", undefined), "v8");
+    assert.equal(resolveMigrateImageTag(undefined, undefined), "none");
+    assert.equal(resolveMigrateImageTag("v8", "v9"), "v9");
+    for (const bad of ["", "-v9", "v9 ", "v9/x", 9, null]) {
+      assert.throws(
+        () => resolveMigrateImageTag("v8", bad),
+        /migrateImageTag must be/,
+        String(bad),
+      );
+    }
+    assert.throws(() => resolveMigrateImageTag(undefined, "v9"), /needs -c imageTag/);
+  });
+
+  it("the web container gets exactly the four INTEGRATIONS_* settings, all from known values", () => {
+    const env = container(wired.app, "WebTask").Environment as Json[];
+    const value = (name: string) => env.find((e) => e.Name === name)?.Value;
+    assert.deepEqual(
+      names(env).filter((n) => n.startsWith("INTEGRATIONS_")),
+      [
+        "INTEGRATIONS_AWS_REGION",
+        "INTEGRATIONS_COGNITO_USER_POOL_ID",
+        "INTEGRATIONS_DRIVER",
+        "INTEGRATIONS_KMS_KEY_ARN",
+      ],
+    );
+    assert.equal(value("INTEGRATIONS_DRIVER"), "aws");
+    assert.equal(value("INTEGRATIONS_AWS_REGION"), "ap-southeast-2");
+    assert.equal(value("INTEGRATIONS_KMS_KEY_ARN"), KEY_ARN);
+    // The pool id is the last part of the issuer URL the Auth stack already exports.
+    const pool = value("INTEGRATIONS_COGNITO_USER_POOL_ID");
+    assert.equal(pool["Fn::Select"][0], 3);
+    assert.equal(pool["Fn::Select"][1]["Fn::Split"][0], "/");
+    assert.ok(JSON.stringify(pool["Fn::Select"][1]["Fn::Split"][1]).includes("Fn::ImportValue"));
+    // Every other web setting and secret is unchanged.
+    const before = container(base.app, "WebTask");
+    const after = container(wired.app, "WebTask");
+    assert.deepEqual(
+      env.filter((e) => !e.Name.startsWith("INTEGRATIONS_")),
+      before.Environment,
+    );
+    assert.deepEqual(after.Secrets, before.Secrets);
+  });
+
+  it("the migration task gets the four passwords by their fixed names (same names as the integrations stack)", () => {
+    const secrets = container(wired.app, "MigrateTask").Secrets as Json[];
+    assert.deepEqual(names(secrets), [
+      "CT_APP_DB_PASSWORD",
+      "CT_AUTOMATION_DB_PASSWORD",
+      "CT_INTEGRATION_API_DB_PASSWORD",
+      "CT_INTEGRATION_INGEST_DB_PASSWORD",
+      "CT_INTEGRATION_PROCESSOR_DB_PASSWORD",
+      "CT_OWNER_DB_PASSWORD",
+      "DB_MASTER_PASSWORD",
+    ]);
+    const variable: Record<string, string> = {
+      ingest: "CT_INTEGRATION_INGEST_DB_PASSWORD",
+      api: "CT_INTEGRATION_API_DB_PASSWORD",
+      processor: "CT_INTEGRATION_PROCESSOR_DB_PASSWORD",
+      automation: "CT_AUTOMATION_DB_PASSWORD",
+    };
+    assert.deepEqual(Object.keys(variable).sort(), [...DATABASE_PASSWORD_ROLES].sort());
+    for (const role of DATABASE_PASSWORD_ROLES) {
+      const from = JSON.stringify(secrets.find((s) => s.Name === variable[role])!.ValueFrom);
+      assert.ok(
+        from.endsWith(`:secret:${databasePasswordSecretName("dev", role)}"]]}`),
+        `${role}: ${from}`,
+      );
+    }
+    // The migration container still has no password in its plain settings.
+    for (const e of container(wired.app, "MigrateTask").Environment as Json[]) {
+      assert.ok(!/PASSWORD/.test(e.Name), e.Name);
+    }
+  });
+
+  it("the migration task's execution role may read exactly those four more secrets", () => {
+    const policies = (t: Json) =>
+      Object.entries(t.Resources as Json)
+        .filter(
+          ([id, r]) =>
+            id.startsWith("MigrateTaskExecutionRoleDefaultPolicy") &&
+            (r as Json).Type === "AWS::IAM::Policy",
+        )
+        .flatMap(([, r]) => (r as Json).Properties.PolicyDocument.Statement as Statement[]);
+    const reads = (t: Json) =>
+      policies(t)
+        .filter((s) => asList(s.Action).includes("secretsmanager:GetSecretValue"))
+        .flatMap((s) => asList(s.Resource as unknown[]))
+        .map((r) => JSON.stringify(r));
+    const added = reads(wired.app).filter((r) => !reads(base.app).includes(r));
+    assert.equal(added.length, 4);
+    for (const role of DATABASE_PASSWORD_ROLES) {
+      assert.equal(
+        added.filter((r) => r.includes(`:secret:${databasePasswordSecretName("dev", role)}-??????`))
+          .length,
+        1,
+        role,
+      );
+    }
+    for (const r of added) assert.ok(!/\*/.test(r), r);
+    // Nothing else is granted: same actions as before.
+    const actions = (t: Json) => [...new Set(policies(t).flatMap((s) => asList(s.Action)))].sort();
+    assert.deepEqual(actions(wired.app), actions(base.app));
+  });
+
+  it("the integrations setting changes only the two task definitions and the migration execution policy", () => {
+    const ids = changed(base.app, wired.app);
+    assert.equal(ids.length, 3, ids.join(", "));
+    assert.ok(ids.some((id) => id.startsWith("WebTask")));
+    assert.ok(ids.some((id) => id.startsWith("MigrateTaskExecutionRoleDefaultPolicy")));
+    assert.ok(ids.some((id) => id.startsWith("MigrateTask") && !id.includes("ExecutionRole")));
+    // No new resources or outputs, and the web task role (S3 rights) is untouched.
+    assert.deepEqual(
+      Object.keys(wired.app.Resources).sort(),
+      Object.keys(base.app.Resources).sort(),
+    );
+    assert.deepEqual(wired.app.Outputs, base.app.Outputs);
+    // The Auth stack is byte for byte the same: no new cross-stack export.
+    assert.deepEqual(wired.auth, base.auth);
+  });
+
+  it("integrationsKmsKeyArn must be a key ARN in this region (and account, when known)", () => {
+    assert.equal(checkIntegrationsKmsKeyArn(KEY_ARN, "ap-southeast-2"), KEY_ARN);
+    assert.equal(checkIntegrationsKmsKeyArn(KEY_ARN, "ap-southeast-2", "123456789012"), KEY_ARN);
+    const bad: [unknown, RegExp][] = [
+      [undefined, /must be a KMS key ARN/],
+      ["", /must be a KMS key ARN/],
+      ["arn:aws:kms:ap-southeast-2:123456789012:alias/signing", /must be a KMS key ARN/],
+      ["1234abcd-12ab-34cd-56ef-1234567890ab", /must be a KMS key ARN/],
+      [KEY_ARN.replace("ap-southeast-2", "us-east-1"), /must be in ap-southeast-2/],
+    ];
+    for (const [value, error] of bad) {
+      assert.throws(
+        () => checkIntegrationsKmsKeyArn(value, "ap-southeast-2"),
+        error,
+        String(value),
+      );
+    }
+    assert.throws(
+      () => checkIntegrationsKmsKeyArn(KEY_ARN, "ap-southeast-2", "210987654321"),
+      /this stack's AWS account/,
+    );
+    // The stack itself refuses them (not only bin/).
+    assert.throws(() => build({ integrations: { kmsKeyArn: "alias/x" } }), /must be a KMS key ARN/);
+    assert.throws(
+      () => build({ integrations: { kmsKeyArn: KEY_ARN } }, "210987654321"),
+      /this stack's AWS account/,
+    );
+    build({ integrations: { kmsKeyArn: KEY_ARN } }, "123456789012");
   });
 });
