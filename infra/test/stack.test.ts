@@ -1527,7 +1527,7 @@ describe("database protection (C1b: dev holds the production data)", () => {
   });
 });
 
-describe("ECR lifecycle policy (C1c: rollback images app-v8 and migrate-v8)", () => {
+describe("ECR lifecycle policy (C1c: rollback images v8 and the Stage 13 images s13)", () => {
   interface Rule {
     rulePriority: number;
     description?: string;
@@ -1582,10 +1582,10 @@ describe("ECR lifecycle policy (C1c: rollback images app-v8 and migrate-v8)", ()
     ["dev", () => dev],
     ["prod", () => prod],
   ] as const) {
-    it(`${name}: rules 1-2 keep app-v8 and migrate-v8 (one tag each); rule 3 is the old rule`, () => {
+    it(`${name}: rules 1-4 keep the v8 and s13 images (one tag each); rule 5 is the old rule`, () => {
       const rules = [...policy(t()).rules].sort((a, b) => a.rulePriority - b.rulePriority);
-      assert.equal(rules.length, 3);
-      for (const [i, tag] of ["app-v8", "migrate-v8"].entries()) {
+      assert.equal(rules.length, 5);
+      for (const [i, tag] of ["app-v8", "migrate-v8", "app-s13", "migrate-s13"].entries()) {
         assert.deepEqual(rules[i], {
           rulePriority: i + 1,
           description: `Keep the rollback image ${tag}`,
@@ -1599,8 +1599,8 @@ describe("ECR lifecycle policy (C1c: rollback images app-v8 and migrate-v8)", ()
         });
       }
       // The rest is unchanged: any tag status, more than 10, expire - and it runs last.
-      assert.deepEqual(rules[2], {
-        rulePriority: 3,
+      assert.deepEqual(rules[4], {
+        rulePriority: 5,
         description: "Keep the last 10 images",
         selection: { tagStatus: "any", countType: "imageCountMoreThan", countNumber: 10 },
         action: { type: "expire" },
@@ -1608,12 +1608,12 @@ describe("ECR lifecycle policy (C1c: rollback images app-v8 and migrate-v8)", ()
     });
   }
 
-  it("the protected tags are exactly the two v8 rollback images, kept generously", () => {
-    assert.deepEqual([...ROLLBACK_IMAGE_TAGS], ["app-v8", "migrate-v8"]);
+  it("the protected tags are exactly the v8 rollback images and the s13 images, kept generously", () => {
+    assert.deepEqual([...ROLLBACK_IMAGE_TAGS], ["app-v8", "migrate-v8", "app-s13", "migrate-s13"]);
     assert.ok(ROLLBACK_KEEP_COUNT >= 50);
   });
 
-  it("pushing v9 and many more images never expires app-v8 or migrate-v8", () => {
+  it("pushing the s13 images and many more never expires the v8 or s13 images", () => {
     const images: Image[] = [
       { tags: ["migrate-v5"], pushed: 1 },
       { tags: ["migrate-v6"], pushed: 2 },
@@ -1622,16 +1622,21 @@ describe("ECR lifecycle policy (C1c: rollback images app-v8 and migrate-v8)", ()
       { tags: ["migrate-v8"], pushed: 5 },
       { tags: ["app-v9"], pushed: 6 },
       { tags: ["migrate-v9"], pushed: 7 },
+      { tags: ["migrate-s13"], pushed: 8 },
+      { tags: ["app-s13"], pushed: 9 },
       ...Array.from({ length: 30 }, (_, i) => ({ tags: [`app-x${i}`], pushed: 10 + i })),
       ...Array.from({ length: 5 }, (_, i) => ({ tags: [], pushed: 50 + i })),
     ];
     for (const t of [dev, prod]) {
       const gone = expired(policy(t).rules, images);
-      assert.ok(!gone.some((g) => g.split(",").includes("app-v8")), "app-v8 kept");
-      assert.ok(!gone.some((g) => g.split(",").includes("migrate-v8")), "migrate-v8 kept");
-      // Everything else still follows "keep the newest 10": 42 - 2 protected - 10 = 30 expire.
-      assert.equal(gone.length, images.length - 2 - 10);
-      assert.ok(gone.includes("app-v9") && gone.includes("migrate-v5"));
+      for (const tag of ROLLBACK_IMAGE_TAGS) {
+        assert.ok(!gone.some((g) => g.split(",").includes(tag)), `${tag} kept`);
+      }
+      // Everything else still follows "keep the newest 10": 44 - 4 protected - 10 = 30 expire.
+      assert.equal(gone.length, images.length - 4 - 10);
+      assert.ok(
+        gone.includes("app-v9") && gone.includes("migrate-v5") && gone.includes("migrate-v9"),
+      );
     }
   });
 

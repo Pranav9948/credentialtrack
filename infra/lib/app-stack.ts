@@ -32,10 +32,17 @@ import {
 import { resolveOriginMigration, type OriginMigration } from "./origin-migration";
 
 /**
- * Image tags the ECR lifecycle policy must never expire: the known-good images to roll back to
- * while v9 (Stage 13) is pushed and deployed. Exact tags, no wildcards.
+ * Image tags the ECR lifecycle policy must never expire: the known-good v8 images to roll back to
+ * while Stage 13 is pushed and deployed, and the Stage 13 images themselves (app-s13 and
+ * migrate-s13, built from 0f59cbc). Exact tags, no wildcards. Remove the v8 tags only after
+ * Stage 13 is accepted.
  */
-export const ROLLBACK_IMAGE_TAGS: readonly string[] = ["app-v8", "migrate-v8"];
+export const ROLLBACK_IMAGE_TAGS: readonly string[] = [
+  "app-v8",
+  "migrate-v8",
+  "app-s13",
+  "migrate-s13",
+];
 /** A tag names at most one image at a time, so a rule keeping 100 never expires its image. */
 export const ROLLBACK_KEEP_COUNT = 100;
 
